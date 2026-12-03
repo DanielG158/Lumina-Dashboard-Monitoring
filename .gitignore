@@ -20,3 +20,6 @@ data/
 setup-code
 config.json
 *.tsbuildinfo
+
+# local design-review notes
+.impeccable/

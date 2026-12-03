@@ -46,7 +46,7 @@ export function KumaCard(props: CardProps) {
               </thead>
               <tbody>
                 {monitors.map((m, i) => (
-                  <tr key={`${m.name}-${i}`}>
+                  <tr key={`${m.name}-${i}`} data-row={m.name}>
                     <td><span className={`dot ${m.status}`} /></td>
                     <td>{m.name}</td>
                     <td><span className="tag">{m.type}</span></td>

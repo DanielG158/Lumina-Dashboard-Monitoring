@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api";
 import { LuminaMark } from "./Icons";
+import { Modal } from "./Dialog";
 
 export function LoginDialog({ onClose, onDone, notice }: { onClose: () => void; onDone: () => void; notice?: string }) {
   const [username, setUsername] = useState("");
@@ -26,8 +27,8 @@ export function LoginDialog({ onClose, onDone, notice }: { onClose: () => void; 
   }
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <form className="dialog stack" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+    <Modal label="Sign in" onClose={onClose}>
+      <form className="dialog stack" onSubmit={submit}>
         <div>
           <div style={{ marginBottom: 10 }}><LuminaMark size={40} /></div>
           <h2>Sign in</h2>
@@ -47,7 +48,7 @@ export function LoginDialog({ onClose, onDone, notice }: { onClose: () => void; 
           <button className="btn primary" disabled={busy || !username || !password || (needsCode && !code.trim())}>{busy ? "Signing in…" : "Sign in"}</button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -152,7 +153,7 @@ export function SetupScreen({ onDone, codeRequired }: { onDone: () => void; code
           </form>
         ) : (
           <form className="stack" onSubmit={restore}>
-            <div className="sub">Choose the backup file you downloaded from another Lumina (Settings → Backup &amp; restore) and enter its passphrase. Your modules, users, notification channels and credentials come across.</div>
+            <div className="sub">Choose the backup file you downloaded from another Lumina (Settings → Backup &amp; restore) and enter its passphrase. Your devices, users, notification channels and credentials come across.</div>
             <input className="field" type="file" accept=".json,application/json" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
             <input className="field" type="password" placeholder="Backup passphrase" value={pass} onChange={(e) => setPass(e.target.value)} />
             {error && <div className="error">{error}</div>}

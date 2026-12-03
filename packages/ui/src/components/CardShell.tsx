@@ -2,6 +2,9 @@ import { useContext, useEffect, useState, type ReactNode } from "react";
 import { api, type InstanceUpdate } from "../api";
 import { RemoteView, useLumina } from "../context";
 import { ago, every, summarize } from "../summaries";
+import { instanceDot, isRetrying, isStale, plainError } from "../status";
+import { ask } from "./Dialog";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { HistorySection } from "./charts";
 import { ModuleIcon } from "./Icons";
 
@@ -69,7 +72,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
       <div className="card-head">
         <button className="card-title" onClick={toggle} aria-expanded={open}>
           <ModuleIcon moduleId={instance.moduleId} />
-          <span className={`dot ${instance.status}`} />
+          <span className={`dot ${instanceDot(instance)}`} title={instance.status} />
           {instance.instanceId}
           <span className="tag">{tag}</span>
           {instance.protected && <span className="tag" title="Protected: nothing on it can be stopped, restarted or deleted from Lumina" style={{ borderColor: "var(--accent)" }}>protected</span>}
@@ -83,13 +86,20 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
           )}
           {!remote && can.admin && (
             <>
-              <button className="btn sm" disabled={busy} onClick={() => run("toggle", async () => { await api.setEnabled(instance.instanceId, !instance.enabled); await reloadInstances(); })}>
+              <button className="btn sm" disabled={busy} title={instance.enabled ? "Stop checking this device; it no longer counts toward the health status" : "Start checking this device again"} onClick={() => run("toggle", async () => {
+                const was = instance.enabled;
+                await api.setEnabled(instance.instanceId, !was);
+                await reloadInstances();
+                if (was) notify(`${instance.instanceId} paused: it is not checked and does not count toward the health status`, false, { label: "Undo", run: () => void run("resume", async () => { await api.setEnabled(instance.instanceId, true); await reloadInstances(); }) });
+              })}>
                 {instance.enabled ? "Pause" : "Resume"}
               </button>
-              <button className="btn sm" disabled={busy} title={instance.protected ? "Allow stop, restart and delete actions on this instance again" : "Switch off every stop, restart, shutdown and delete action for this instance (buttons, API and schedules)"}
+              <button className="btn sm" disabled={busy} title={instance.protected ? "Allow stop, restart and delete actions on this device again" : "Switch off every stop, restart, shutdown and delete action for this device (buttons, API and schedules)"}
                 onClick={() => {
-                  if (instance.protected && !confirm(`Unprotect "${instance.instanceId}"? Its stop, restart and shutdown buttons come back.`)) return;
-                  void run("protect", async () => { await api.setProtected(instance.instanceId, !instance.protected); await reloadInstances(); notify(instance.protected ? "Unprotected" : "Protected: stop, restart and delete actions are switched off"); });
+                  void (async () => {
+                    if (instance.protected && !(await ask({ title: `Unprotect ${instance.instanceId}?`, body: <span>Its stop, restart and shutdown buttons come back.</span>, confirm: "Unprotect", danger: true }))) return;
+                    await run("protect", async () => { await api.setProtected(instance.instanceId, !instance.protected); await reloadInstances(); notify(instance.protected ? "Unprotected" : "Protected: stop, restart and delete actions are switched off"); });
+                  })();
                 }}>{instance.protected ? "Unprotect" : "Protect"}</button>
               <button className="btn sm icon" title="Move up" disabled={busy || idx <= 0} onClick={() => move(-1)}>▲</button>
               <button className="btn sm icon" title="Move down" disabled={busy || idx === ids.length - 1} onClick={() => move(1)}>▼</button>
@@ -98,8 +108,10 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
                 className="btn sm danger"
                 disabled={busy}
                 onClick={() => {
-                  if (!confirm(`Remove "${instance.instanceId}"? Its history is deleted too.`)) return;
-                  void run("remove", async () => { await api.removeInstance(instance.instanceId); await reloadInstances(); notify("Instance removed"); });
+                  void (async () => {
+                    if (!(await ask({ title: `Remove ${instance.instanceId}?`, body: <span>Its settings and all of its history are deleted. This cannot be undone. To only stop checking it, use Pause.</span>, confirm: "Remove", danger: true, typeName: instance.instanceId }))) return;
+                    await run("remove", async () => { await api.removeInstance(instance.instanceId); await reloadInstances(); notify("Device removed"); });
+                  })();
                 }}
               >Remove</button>
             </>
@@ -121,12 +133,24 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
         </div>
       )}
 
-      {instance.enabled && instance.status !== "connected" && instance.error && <div className="error">Can't reach this service: {instance.error}</div>}
-      {!instance.enabled && open && <div className="empty">This instance is paused, so nothing is being polled. Resume it to see data again.</div>}
+      {instance.enabled && instance.status !== "connected" && instance.error && (() => {
+        const why = plainError(instance.error);
+        return (
+          <div className={isRetrying(instance) ? "problem warn" : "problem"}>
+            <b>{why.cause}.</b> {isRetrying(instance) ? "Lumina is trying again." : why.next}
+            {instance.okAt ? ` Last good data ${ago(instance.okAt)}.` : " No data has been read from it yet."}
+            {instance.error !== why.cause && instance.error !== "unreachable" && <details><summary>Technical detail</summary><code>{instance.error}</code></details>}
+          </div>
+        );
+      })()}
+      {open && isStale(instance) && <div className="problem warn">The figures below are the last ones received{instance.okAt ? `, ${ago(instance.okAt)}` : ""}. They are not live.</div>}
+      {!instance.enabled && open && <div className="empty">This device is paused, so nothing is being checked. Resume it to see data again.</div>}
 
       {open && instance.enabled && (
         <>
-          {children}
+          <div className={isStale(instance) ? "is-old" : undefined}>
+            <ErrorBoundary what={`The details of ${instance.instanceId}`}>{children}</ErrorBoundary>
+          </div>
           {!viewRemote && <HistorySection instanceId={instance.instanceId} prefer={historyPrefer} />}
         </>
       )}

@@ -62,6 +62,13 @@ await app.register(rateLimit, { max: 600, timeWindow: "1 minute" });
 
 const store = openDb(DB_PATH);
 
+const muteUntil = () => store.settings.get<Record<string, number>>("muteUntil", {});
+/** `until` is in seconds; null means until someone unmutes it. */
+function setMuteUntil(entry: string, until: number | null) {
+  const all = { ...muteUntil() };
+  if (until === null) delete all[entry]; else all[entry] = until;
+  store.settings.set("muteUntil", all);
+}
 const settings = () => ({
   sessionIdleMinutes: store.settings.get("sessionIdleMinutes", 480),
   alertConfirmPolls: store.settings.get("alertConfirmPolls", 2),
@@ -69,7 +76,8 @@ const settings = () => ({
   forecastWarnDays: store.settings.get("forecastWarnDays", 14),
   eventRetentionDays: store.settings.get("eventRetentionDays", 365),
   siteName: store.settings.get<string>("siteName", ""),
-  muted: store.settings.get<string[]>("muted", []),
+  // a mute with an end time stops counting once that time has passed
+  muted: store.settings.get<string[]>("muted", []).filter((m) => !((muteUntil()[m] ?? Infinity) <= Date.now() / 1000)),
   publicView: store.settings.get("publicView", true),
 });
 // "Skip setup": until the first account exists, everyone is treated as an admin. Creating any account ends it.
@@ -309,7 +317,9 @@ app.put("/api/instances/:id/name", { preHandler: admin }, async (req, reply) => 
   await registry.drop(id);
   store.instances.rename(id, name);
   if (protectedSet().has(id)) store.settings.set("protected", [...protectedSet()].map((x) => (x === id ? name : x)));
-  store.settings.set("muted", settings().muted.map((m) => (m.startsWith(`${id}\t`) ? `${name}\t${m.slice(id.length + 1)}` : m)));
+  const moved = (m: string) => (m.startsWith(`${id}\t`) ? `${name}\t${m.slice(id.length + 1)}` : m);
+  store.settings.set("muted", settings().muted.map(moved));
+  store.settings.set("muteUntil", Object.fromEntries(Object.entries(muteUntil()).map(([m, t]) => [moved(m), t])));
   engine.rename(id, name);
   await registry.start(row.moduleId, name, row.config, { intervalMs: row.pollIntervalMs, enabled: row.enabled, position: row.position });
   audit(req, "instance-renamed", id, `${id} -> ${name}`);
@@ -437,8 +447,8 @@ app.get("/api/alerts", async (req) => {
   const active: ActiveAlert[] = engine.active();
   const recent = store.events.recent(100);
   return seesAll(req)
-    ? { active, recent, muted: settings().muted }
-    : { active: active.map((a) => forViewer({ ...a, acknowledged: a.acknowledged && { ...a.acknowledged, by: "" } })), recent: recent.map(forViewer), muted: [] };
+    ? { active, recent, muted: settings().muted, muteUntil: muteUntil() }
+    : { active: active.map((a) => forViewer({ ...a, acknowledged: a.acknowledged && { ...a.acknowledged, by: "" } })), recent: recent.map(forViewer), muted: [], muteUntil: {} };
 });
 
 // The full alert history, with filters and paging. Anonymous visitors may read it, exactly like the recent list.
@@ -466,11 +476,13 @@ app.get("/api/speedtests", async (req) => {
 
 app.post("/api/alerts/mute", { preHandler: operator }, async (req) => {
   // With an instance the mute applies to that device only; without one (older clients) to that alert everywhere.
-  const { key, instanceId } = z.object({ key: z.string().min(1).max(200), instanceId: z.string().min(1).max(64).optional() }).parse(req.body);
+  const { key, instanceId, hours } = z.object({ key: z.string().min(1).max(200), instanceId: z.string().min(1).max(64).optional(), hours: z.number().min(1).max(24 * 90).nullish() }).parse(req.body);
+  const entry = instanceId ? muteEntry(instanceId, key) : key;
   const muted = new Set(settings().muted);
-  muted.add(instanceId ? muteEntry(instanceId, key) : key);
+  muted.add(entry);
   store.settings.set("muted", [...muted]);
-  audit(req, "alert-muted", instanceId ? `${instanceId}: ${key}` : key);
+  setMuteUntil(entry, hours ? Math.floor(Date.now() / 1000 + hours * 3600) : null);
+  audit(req, "alert-muted", instanceId ? `${instanceId}: ${key}` : key, hours ? `${hours} h` : "until unmuted");
   io.emit("alerts:changed");
   return { ok: true };
 });
@@ -494,6 +506,7 @@ app.delete("/api/alerts/mute", { preHandler: operator }, async (req) => {
   const { key, instanceId } = z.object({ key: z.string().min(1), instanceId: z.string().min(1).max(64).optional() }).parse(req.query);
   const entry = instanceId ? muteEntry(instanceId, key) : key;
   store.settings.set("muted", settings().muted.filter((k) => k !== entry));
+  setMuteUntil(entry, null);
   audit(req, "alert-unmuted", instanceId ? `${instanceId}: ${key}` : key);
   io.emit("alerts:changed");
   return { ok: true };

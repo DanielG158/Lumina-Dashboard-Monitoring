@@ -30,6 +30,8 @@ export interface InstanceState {
   data: unknown;
   error: string | null;
   at: number | null;
+  /** when data was last read successfully; `at` is the last attempt */
+  okAt: number | null;
   intervalMs: number;
   defaultIntervalMs: number;
   minIntervalMs: number;
@@ -51,6 +53,7 @@ interface RunningInstance {
   lastError: string | null;
   failures: number;
   at: number | null;
+  okAt: number | null;
 }
 
 interface Meta {
@@ -154,6 +157,7 @@ export class ModuleRegistry {
       lastError: null,
       failures: 0,
       at: null,
+      okAt: null,
     };
     this.running.set(instanceId, entry);
     await this.tick(entry);
@@ -186,6 +190,7 @@ export class ModuleRegistry {
       entry.lastStatus = await entry.instance.status();
       entry.lastError = null;
       entry.failures = 0;
+      entry.okAt = Date.now();
       try {
         const raised = entry.instance.alerts?.(entry.lastData) ?? [];
         conditions = Array.isArray(raised) ? raised : raised.conditions;
@@ -270,6 +275,7 @@ export class ModuleRegistry {
       data: meta.enabled ? entry?.lastData ?? null : null,
       error: meta.enabled ? entry?.lastError ?? null : null,
       at: entry?.at ?? null,
+      okAt: entry?.okAt ?? null,
       intervalMs: this.effectiveInterval(meta, def),
       defaultIntervalMs: def.pollIntervalMs,
       minIntervalMs: def.minPollIntervalMs ?? DEFAULT_MIN_MS,

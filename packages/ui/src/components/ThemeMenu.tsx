@@ -15,13 +15,15 @@ export function ThemeMenu() {
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); ref.current?.querySelector("button")?.focus(); } };
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", key); };
   }, [open]);
 
   return (
     <div className="relative" ref={ref}>
-      <button className="btn sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>Theme</button>
+      <button className="btn sm" onClick={() => setOpen((o) => !o)} aria-expanded={open} title="Theme, wall display and units">Display</button>
       {open && (
         <div className="popover stack">
           <div className="themes">
@@ -56,7 +58,7 @@ export function ThemeMenu() {
                 {[10, 15, 30, 60].map((n) => <option key={n} value={n}>every {n} s</option>)}
               </select>
             </div>
-            <span className="hint">Rearranges the tiles and panels and nudges them a few pixels, so a screen left on all day never shows the same picture for long.</span>
+            <span className="hint">Rearranges tiles and lower panels and nudges everything a few pixels. The banner and “Needs attention” stay where they are.</span>
           </label>
           <label className="row" style={{ justifyContent: "space-between" }}><span>Network speed units</span><UnitToggle /></label>
           <div className="hint">Saved in this browser only.</div>

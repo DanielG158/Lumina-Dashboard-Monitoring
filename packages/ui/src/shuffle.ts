@@ -23,9 +23,10 @@ export interface BurnInLayout {
   sig: string;
 }
 
+// The banner, the tiles row and "Needs attention" never trade places: someone glancing at the wall has to know where to look.
 const BLOCKS = ["banner", "kpis", "cols"];
 const LEFT = ["guests", "hosts", "servers", "monitors", "storage"];
-const RIGHT = ["alerts", "devices", "recent"];
+const RIGHT = ["devices", "recent"];
 
 function shuffled<T>(items: T[]): T[] {
   const a = [...items];
@@ -44,10 +45,10 @@ export function identityLayout(kpis: string[]): BurnInLayout {
 
 /** A new arrangement that differs from the previous one, nudged a few pixels so even unchanged edges move. */
 function nextLayout(prev: BurnInLayout, kpis: string[]): BurnInLayout {
-  const nudge = () => Math.round((Math.random() * 2 - 1) * 14);
+  const nudge = () => Math.round((Math.random() * 2 - 1) * 8);
   let l = identityLayout(kpis);
   for (let i = 0; i < 12; i++) {
-    const c = { blocks: shuffled(BLOCKS), kpis: shuffled(kpis), left: shuffled(LEFT), right: shuffled(RIGHT), swap: Math.random() < 0.5, dx: nudge(), dy: nudge() };
+    const c = { blocks: BLOCKS, kpis: shuffled(kpis), left: shuffled(LEFT), right: shuffled(RIGHT), swap: false, dx: nudge(), dy: nudge() };
     l = { ...c, sig: sigOf(c) };
     if (l.sig !== prev.sig) break;
   }

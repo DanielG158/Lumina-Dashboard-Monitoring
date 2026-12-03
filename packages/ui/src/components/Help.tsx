@@ -1,0 +1,41 @@
+import { Modal } from "./Dialog";
+
+const DOCS = "https://github.com/DanielG158/Lumina-Dashboard-Monitoring/blob/main/docs/DOCUMENTATION.md";
+
+const PAGES: Record<string, [string, string[]]> = {
+  overview: ["Overview", [
+    "The banner names what is wrong. Red means a device cannot be reached or there is a critical alert; amber means a warning, or a device that missed a check and is being asked again.",
+    "Numbers from a device that cannot be reached are left out of the totals and marked “last seen”.",
+    "Click a guest, monitor, device or alert to open it. Paused devices are not counted.",
+  ]],
+  instances: ["Devices", [
+    "Each card is one thing Lumina watches. Open a card for the details.",
+    "Pause stops checking a device and takes it out of the health status. Protect switches off every stop, restart and delete action for it.",
+  ]],
+  alerts: ["Alerts", [
+    "Acknowledge says you know about a problem: daily reminders skip it and it stays listed.",
+    "Mute stops raising a problem at all, for the time you choose. Tick several rows to handle them together.",
+  ]],
+  energy: ["Energy", ["Usage is measured from the UPS or the server's power readings. Prices and settings (admins) sets the tariff and calibrates against your meter."]],
+  network: ["Network", ["Checks ping, ports, DNS, web pages and internet speed. SNMP devices add traffic per link."]],
+  maintenance: ["Maintenance", ["While maintenance is on, alerts are recorded but nobody is notified. Scheduled actions run a snapshot, backup or power action at a set time."]],
+  settings: ["Settings", ["Accounts, notifications, HTTPS, access tokens and backups. Two-step sign-in is optional and is switched on under My account."]],
+  audit: ["Audit log", ["Who did what, and from which address."]],
+};
+
+export function HelpDialog({ page, onClose }: { page: string; onClose: () => void }) {
+  const [title, lines] = PAGES[page] ?? PAGES.overview;
+  return (
+    <Modal label={`Help: ${title}`} onClose={onClose}>
+      <div className="dialog stack">
+        <h2>{title}</h2>
+        {lines.map((l) => <div key={l}>{l}</div>)}
+        <div className="sub">Keys: 1–8 switch pages · / search · T TV mode · ? this help · Esc closes.</div>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <a href={DOCS} target="_blank" rel="noopener noreferrer">Full documentation</a>
+          <button className="btn primary" autoFocus onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

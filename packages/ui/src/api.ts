@@ -30,6 +30,8 @@ export interface InstanceUpdate {
   data: unknown;
   error: string | null;
   at: number | null;
+  /** when data was last read successfully */
+  okAt?: number | null;
   intervalMs: number;
   defaultIntervalMs: number;
   minIntervalMs: number;
@@ -74,6 +76,8 @@ export interface AlertsPayload {
   active: ActiveAlert[];
   recent: EventRow[];
   muted: string[];
+  /** mutes that end by themselves: entry -> time in seconds */
+  muteUntil?: Record<string, number>;
 }
 
 export interface AuthStatus {
@@ -322,7 +326,7 @@ export const api = {
     for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== "") p.set(k, String(v));
     return req<{ events: EventRow[]; hasMore: boolean; total: number; instances: string[] }>(`/alerts/history?${p}`);
   },
-  mute: (key: string, instanceId?: string) => req("/alerts/mute", json("POST", { key, instanceId })),
+  mute: (key: string, instanceId?: string, hours?: number | null) => req("/alerts/mute", json("POST", { key, instanceId, hours })),
   acknowledge: (key: string, instanceId: string, hours: number | null) => req("/alerts/ack", json("POST", { key, instanceId, hours })),
   unacknowledge: (key: string, instanceId: string) => req(`/alerts/ack?key=${enc(key)}&instanceId=${enc(instanceId)}`, { method: "DELETE" }),
   unmute: (key: string, instanceId?: string) => req(`/alerts/mute?key=${enc(key)}${instanceId ? `&instanceId=${enc(instanceId)}` : ""}`, { method: "DELETE" }),

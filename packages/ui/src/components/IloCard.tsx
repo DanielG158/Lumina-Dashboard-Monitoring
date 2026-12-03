@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { api } from "../api";
 import { confirmTyped } from "../confirm";
+import { useConfirmed } from "./useConfirmed";
+import { healthDot } from "../status";
 import { useLumina } from "../context";
 import { Spark } from "./charts";
 import { CardShell, barClass, clamp, type CardProps } from "./CardShell";
@@ -40,7 +42,7 @@ interface IloData {
   warnings: string[];
 }
 
-const healthDot = (h: string | null) => (h === "OK" || h === "Ok" || h === "Enabled" ? "up" : h ? "down" : "unknown");
+const dimm = (s: string | null) => (s === "GoodInUse" ? "In use" : s ? s.replace(/([a-z])([A-Z])/g, "$1 $2") : "—");
 const sevDot = (s: string) => (s === "Critical" ? "down" : s === "Warning" ? "pending" : "up");
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
 const count = (n: number | null) => (n === null ? "—" : n.toLocaleString());
@@ -74,24 +76,41 @@ const POWER_CONFIRM: Record<string, string> = {
 
 export function IloCard(props: CardProps) {
   const d = props.instance.data as IloData | null;
-  const { can } = useLumina();
+  const { can, instances } = useLumina();
+  const track = useConfirmed(props.instance);
   const locked = props.instance.protected === true;
   const [busy, setBusy] = useState<string | null>(null);
   const notify = useLumina().notify;
 
   async function power(action: string, label: string) {
     const warning = POWER_CONFIRM[action];
-    if (warning && !confirmTyped(warning, props.instance.instanceId)) return;
+    if (warning && !(await confirmTyped(`${label}: ${props.instance.instanceId}?`, props.instance.instanceId, label, <><span>{warning}</span>{affected()}</>))) return;
     setBusy(action);
     try {
       await api.action(props.instance.instanceId, action, {});
-      notify(`${label} sent — the status updates within a few seconds`);
+      notify(`${label} sent`);
+      const want = action === "power-on" ? "On" : action === "restart" ? null : "Off";
+      if (want) track.expect("power", { doing: want === "On" ? "powering on" : "powering off", success: `${props.instance.instanceId} is ${want.toLowerCase()}`, done: (x) => (x as IloData | null)?.powerState === want }, action === "shutdown" ? 600 : 180);
       setTimeout(() => void api.refresh(props.instance.instanceId).catch(() => undefined), 5000);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
     } finally {
       setBusy(null);
     }
+  }
+  /** What runs on this machine, as far as Lumina can tell: a Proxmox node with the same host name. */
+  function affected() {
+    const host = ((props.instance.data as IloData | null)?.hostName ?? "").split(".")[0].toLowerCase();
+    const guests = instances.filter((i) => i.moduleId === "proxmox" && i.enabled).flatMap((i) => ((i.data as { guests?: { name: string; node: string; status: string; template: boolean }[] } | null)?.guests ?? []).filter((g) => !g.template && g.status === "running"));
+    const here = host ? guests.filter((g) => g.node.toLowerCase() === host) : [];
+    const list = here.length ? here : guests;
+    if (!list.length) return null;
+    return (
+      <div className="affected">
+        <b>{here.length ? `${here.length} running guest${here.length === 1 ? "" : "s"} on this server:` : "Lumina cannot tell which guests run on this server. Running right now:"}</b>
+        <div>{list.map((g) => `${g.name}${here.length ? "" : ` (${g.node})`}`).join(", ")}</div>
+      </div>
+    );
   }
   const sid = (name: string) => `ilo:${props.instance.instanceId}:${name}`;
   const hottest = d && d.temperatures.length ? Math.max(...d.temperatures.map((t) => t.celsius)) : null;
@@ -118,7 +137,8 @@ export function IloCard(props: CardProps) {
                 <div className="sub" style={{ color: "var(--warn)" }}>{d.healthParts.filter((x) => x.health !== "OK").map((x) => `${x.name}: ${x.health}`).join(" · ")}</div>
               )}
               <div className="sub">{d.sku ?? ""}{d.serial ? ` · S/N ${d.serial}` : ""}</div>
-              <div className="actions" style={{ justifyContent: "flex-start", margin: "8px 0 2px", flexWrap: "wrap" }}>
+              <div className="actions power" style={{ justifyContent: "flex-start", margin: "8px 0 2px", flexWrap: "wrap" }}>
+                {track.waiting("power") && <span className="sub" role="status">{track.waiting("power")}…</span>}
                 {can.operate && d.powerState === "Off" && <button className="btn sm primary" disabled={!!busy} onClick={() => power("power-on", "Power on")}>{busy === "power-on" ? "…" : "Power on"}</button>}
                 {can.operate && !locked && d.powerState === "On" && <button className="btn sm" disabled={!!busy} onClick={() => power("shutdown", "Shutdown")}>{busy === "shutdown" ? "…" : "Shut down"}</button>}
                 {can.operate && !locked && d.powerState === "On" && <button className="btn sm danger" disabled={!!busy} onClick={() => power("restart", "Hard reset")}>{busy === "restart" ? "…" : "Hard reset"}</button>}
@@ -145,7 +165,7 @@ export function IloCard(props: CardProps) {
             <div className="stat">
               <div className="label"><span className={`dot ${healthDot(d.memory.health)}`} />Memory</div>
               <div className="value">{d.memory.totalGiB ?? "—"} <span className="sub">GiB</span></div>
-              {d.memory.dimms && <div className="sub">{d.memory.dimms.length} DIMM{d.memory.dimms.length === 1 ? "" : "s"} · {d.memory.dimms[0]?.type} {d.memory.dimms[0]?.mhz} MHz</div>}
+              {d.memory.dimms && <div className="sub">{[`${d.memory.dimms.length} DIMM${d.memory.dimms.length === 1 ? "" : "s"}`, [d.memory.dimms[0]?.type, d.memory.dimms[0]?.mhz ? `${d.memory.dimms[0].mhz} MHz` : null].filter(Boolean).join(" ")].filter(Boolean).join(" · ")}</div>}
             </div>
             <div className="stat">
               <div className="label"><span className={`dot ${healthDot(d.ilo?.health ?? null)}`} />iLO</div>
@@ -250,7 +270,7 @@ export function IloCard(props: CardProps) {
                         <td>
                           {l.state}{l.rebuilding && l.percent !== null ? ` · ${l.percent}%` : ""}{l.reasons.length ? <small className="warn"> {l.reasons.join(", ")}</small> : null}
                           {l.rebuildingOn?.length ? <div className="sub">rebuilding onto bay {l.rebuildingOn.join(", ")}</div> : null}
-                          {l.members?.length ? <div className="sub">{l.members.length} drives: {l.members.join(", ")}</div> : null}
+                          {l.members?.length ? <div className="sub">{l.members.length} drive{l.members.length === 1 ? "" : "s"}: {l.members.join(", ")}</div> : null}
                         </td>
                       </tr>
                     ))}
@@ -314,7 +334,7 @@ export function IloCard(props: CardProps) {
                       <td className="num">{m.mhz ? `${m.mhz} MHz` : "—"}</td>
                       <td className="num">{m.rank ?? "—"}</td>
                       <td className="sub">{m.ecc ?? "—"}</td>
-                      <td className="sub">{m.status ?? "—"}</td>
+                      <td className="sub" title={m.status ?? ""}>{dimm(m.status)}</td>
                     </tr>
                   ))}
                 </tbody>

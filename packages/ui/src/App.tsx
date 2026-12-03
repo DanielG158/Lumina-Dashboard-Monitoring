@@ -5,7 +5,11 @@ import { api, type AlertsPayload, type AuthStatus, type InstanceUpdate, type Mai
 import { LoginDialog, SetupScreen } from "./components/AuthDialogs";
 import { Icon, LuminaMark } from "./components/Icons";
 import { ThemeMenu } from "./components/ThemeMenu";
-import { LuminaContext, canOf, roleOf, type Lumina } from "./context";
+import { LuminaContext, canOf, roleOf, type Load, type Lumina } from "./context";
+import { DialogHost } from "./components/Dialog";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { HelpDialog } from "./components/Help";
+import { hasUnsaved, okToLeave } from "./unsaved";
 import { AlertsPage } from "./pages/AlertsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { NetworkPage } from "./pages/NetworkPage";
@@ -36,7 +40,9 @@ export function App() {
   const [alerts, setAlerts] = useState<AlertsPayload>(EMPTY_ALERTS);
   const [maintenance, setMaintenance] = useState<MaintenanceStatus | null>(null);
   const [connected, setConnected] = useState(false);
-  const [toast, setToast] = useState<{ msg: string; bad?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ msg: string; bad?: boolean; action?: { label: string; run: () => void } } | null>(null);
+  const [loaded, setLoaded] = useState<{ instances: Load; alerts: Load }>({ instances: "loading", alerts: "loading" });
+  const [help, setHelp] = useState(false);
   const [tab, setTab] = useState<Tab>(readTab());
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -47,15 +53,17 @@ export function App() {
   const role = roleOf(auth);
   const can = canOf(role);
 
-  const notify = useCallback((msg: string, bad = false) => {
-    setToast({ msg, bad });
+  const notify = useCallback((msg: string, bad = false, action?: { label: string; run: () => void }) => {
+    setToast({ msg, bad, action });
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), bad ? 7000 : 4000);
+    toastTimer.current = window.setTimeout(() => setToast(null), action ? 10_000 : bad ? 7000 : 4000);
   }, []);
 
-  const reloadAlerts = useCallback(async () => { try { setAlerts(await api.alerts()); } catch { /* not allowed or offline */ } }, []);
+  // A failed first load is shown as such; a later failure keeps what was already there.
+  const mark = useCallback((k: "instances" | "alerts", v: Load) => setLoaded((l) => (l[k] === v || (l[k] === "ok" && v === "failed") ? l : { ...l, [k]: v })), []);
+  const reloadAlerts = useCallback(async () => { try { setAlerts(await api.alerts()); mark("alerts", "ok"); } catch { mark("alerts", "failed"); } }, [mark]);
   const reloadMaintenance = useCallback(async () => { try { setMaintenance(await api.maintenance()); } catch { /* not allowed or offline */ } }, []);
-  const reloadInstances = useCallback(async () => { try { setInstances((await api.instances()).sort(byPosition)); } catch { /* not allowed or offline */ } }, []);
+  const reloadInstances = useCallback(async () => { try { setInstances((await api.instances()).sort(byPosition)); mark("instances", "ok"); } catch { mark("instances", "failed"); } }, [mark]);
   const reloadAuth = useCallback(async () => {
     try { setAuth(await api.authStatus()); } catch { setAuth({ setupRequired: false, setupCodeRequired: false, openAccess: false, publicView: true, user: null }); }
   }, []);
@@ -69,8 +77,8 @@ export function App() {
   const everConnected = useRef(false);
   useEffect(() => {
     if (connected) { everConnected.current = true; setLostAt(null); return; }
-    if (!everConnected.current) return;
-    const t = window.setTimeout(() => setLostAt(Date.now()), 8_000);
+    // a page that never managed to connect at all has to say so too, only a little later
+    const t = window.setTimeout(() => setLostAt(Date.now()), everConnected.current ? 8_000 : 20_000);
     return () => window.clearTimeout(t);
   }, [connected]);
   useEffect(() => {
@@ -117,7 +125,8 @@ export function App() {
     return () => window.removeEventListener("lumina:unauthorized", onUnauthorized);
   }, [auth?.user, notify, reloadAuth]);
 
-  const allowed = !!auth && !auth.setupRequired && (auth.publicView || !!auth.user);
+  // With account setup skipped there is no account to wait for: open access must load data like any other install.
+  const allowed = !!auth && (auth.openAccess || (!auth.setupRequired && (auth.publicView || !!auth.user)));
   const identity = auth?.user?.username ?? "";
 
   useEffect(() => {
@@ -130,7 +139,9 @@ export function App() {
     let timer: number | undefined;
     socket.on("connect", () => setConnected(true));
     socket.on("disconnect", () => setConnected(false));
-    socket.on("snapshot", (list: InstanceUpdate[]) => setInstances([...list].sort(byPosition)));
+    socket.on("snapshot", (list: InstanceUpdate[]) => { setInstances([...list].sort(byPosition)); mark("instances", "ok"); });
+    // while the first load has not succeeded, keep asking
+    const retry = window.setInterval(() => { if (!socket.connected) { void reloadInstances(); void reloadAlerts(); } }, 15_000);
     socket.on("module:update", (u: InstanceUpdate) =>
       setInstances((prev) => {
         const i = prev.findIndex((x) => x.instanceId === u.instanceId);
@@ -141,8 +152,8 @@ export function App() {
     socket.on("alerts:changed", () => { window.clearTimeout(timer); timer = window.setTimeout(() => void reloadAlerts(), 300); });
     socket.on("instances:reordered", () => void reloadInstances());
     socket.on("maintenance:changed", () => void reloadMaintenance());
-    return () => { window.clearTimeout(timer); socket.disconnect(); };
-  }, [allowed, identity, reloadAlerts, reloadInstances, reloadMaintenance]);
+    return () => { window.clearTimeout(timer); window.clearInterval(retry); socket.disconnect(); };
+  }, [allowed, identity, mark, reloadAlerts, reloadInstances, reloadMaintenance]);
 
   // A wall display should keep the screen awake and show problems in the tab title.
   useEffect(() => {
@@ -153,10 +164,22 @@ export function App() {
   }, [tab]);
   useEffect(() => { const n = alerts.active.filter((a) => !a.suppressed).length; document.title = n ? `(${n}) Lumina` : "Lumina"; }, [alerts.active]);
 
-  const go = useCallback((t: string, keepScroll = false) => { location.hash = `#/${t}`; setTab(t as Tab); if (!keepScroll) window.scrollTo({ top: 0 }); }, []);
+  const go = useCallback((t: string, keepScroll = false) => {
+    const move = () => { location.hash = `#/${t}`; setTab(t.split("/")[0] as Tab); if (!keepScroll) window.scrollTo({ top: 0 }); };
+    if (!hasUnsaved()) return move();
+    void okToLeave().then((ok) => { if (ok) move(); });
+  }, []);
+  const show = useCallback((id: string, row?: string) => {
+    // the card and its guest tables are opened before the page draws them
+    try {
+      localStorage.setItem(`lumina:card:${id}`, "1");
+      if (row) for (const s of ["vms", "cts"]) localStorage.setItem(`lumina:section:proxmox:${id}:${s}`, "0");
+    } catch { /* storage unavailable: the card just stays closed */ }
+    go(`instances/${encodeURIComponent(id)}${row ? `/${encodeURIComponent(row)}` : ""}`, true);
+  }, [go]);
 
   const ctx: Lumina = useMemo(() => ({
-    auth, role, can, modules, instances, alerts, connected, notify,
+    auth, role, can, modules, instances, alerts, connected, notify, loaded, show,
     alertsFor: (id) => alerts.active.filter((a) => a.instanceId === id),
     maintenance,
     maintenanceFor: (id) => maintenance?.active.find((a) => a.scope.includes("*") || a.scope.includes(id)) ?? null,
@@ -166,7 +189,7 @@ export function App() {
     go,
     edit: (id) => { setAdding(false); setEditing(id); if (location.hash !== "#/instances") go("instances"); },
     startAdding: () => { setEditing(null); setAdding(true); if (location.hash !== "#/instances") go("instances"); },
-  }), [auth, role, can, modules, instances, alerts, maintenance, connected, notify, reloadAuth, reloadAlerts, reloadInstances, reloadMaintenance, go]);
+  }), [auth, role, can, modules, instances, alerts, maintenance, connected, notify, loaded, show, reloadAuth, reloadAlerts, reloadInstances, reloadMaintenance, go]);
 
   async function enterTv() {
     try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed */ }
@@ -177,15 +200,30 @@ export function App() {
     go("overview");
   }
 
+  useEffect(() => {
+    if (tab === "tv") return;
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || document.querySelector(".overlay")) return;
+      if (e.key === "?") setHelp(true);
+      else if (e.key === "/") { const s = document.querySelector<HTMLInputElement>('input[type="search"]'); if (s) { e.preventDefault(); s.focus(); } }
+      else if (e.key.toLowerCase() === "t") void enterTv();
+      else if (/^[1-8]$/.test(e.key)) { const b = document.querySelectorAll<HTMLButtonElement>(".nav button")[Number(e.key) - 1]; b?.click(); }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
   if (!auth) return <div className="authscreen"><div className="sub">Loading…</div></div>;
   if (auth.setupRequired && !auth.openAccess) return <SetupScreen codeRequired={auth.setupCodeRequired} onDone={async () => { await reloadAuth(); }} />;
-  if (!auth.publicView && !auth.user) {
+  if (!auth.publicView && !auth.user && !auth.openAccess) {
     return <div className="authscreen"><LoginDialog notice="Sign in to view this dashboard." onClose={() => undefined} onDone={() => void reloadAuth()} /></div>;
   }
 
   const live = alerts.active.filter((a) => !a.suppressed);
   const crit = live.filter((a) => a.severity === "critical").length;
-  const tabs: [Tab, string][] = [["overview", "Overview"], ["instances", "Instances"], ["alerts", "Alerts"], ["energy", "Energy"], ["network", "Network"], ["maintenance", "Maintenance"]];
+  const tabs: [Tab, string][] = [["overview", "Overview"], ["instances", "Devices"], ["alerts", "Alerts"], ["energy", "Energy"], ["network", "Network"], ["maintenance", "Maintenance"]];
   if (auth.user || auth.openAccess) tabs.push(["settings", "Settings"]);
   if (can.admin) tabs.push(["audit", "Audit log"]);
 
@@ -194,7 +232,7 @@ export function App() {
   return (
     <LuminaContext.Provider value={ctx}>
       {tab === "tv" ? (
-        <Overview kiosk onExit={() => void exitTv()} />
+        <ErrorBoundary what="The wall display"><Overview kiosk onExit={() => void exitTv()} /></ErrorBoundary>
       ) : (
         <div className={`app ${tab === "overview" ? "fit" : ""}`}>
           <header className="topbar">
@@ -210,9 +248,10 @@ export function App() {
               ))}
             </nav>
             <div className="right">
-              <span className="live" title={connected ? "Receiving live updates" : "Reconnecting…"}><span className={`dot ${connected ? "up" : "down"}`} /><span>{connected ? "live" : "offline"}</span></span>
+              <span className="live" role="status" title={connected ? "Receiving live updates" : "Reconnecting…"}><span className={`dot ${connected ? "up" : "down"}`} /><span className="live-text">{connected ? "live" : "offline"}</span></span>
               <span className="clock">{new Date(clock).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
               <ThemeMenu />
+              <button className="btn sm" onClick={() => setHelp(true)} title="What this page shows, and keyboard shortcuts">Help</button>
               <button className="btn sm" onClick={() => void enterTv()} title="Full-screen wall display that stays awake">TV mode</button>
               {auth.user ? (
                 <button className="btn sm" onClick={() => go("settings")} title="Account and settings">{auth.user.username} · {auth.user.role}</button>
@@ -229,28 +268,32 @@ export function App() {
               <button className="btn sm primary" onClick={() => { go("settings"); }}>Create an admin account</button>
             </div>
           )}
-          {tab === "overview" && <Overview />}
-          {tab === "instances" && <InstancesPage adding={adding} editing={editing} onClose={() => { setAdding(false); setEditing(null); }} onDone={finish} />}
-          {tab === "alerts" && <AlertsPage />}
-          {tab === "energy" && <EnergyPage />}
-          {tab === "network" && <NetworkPage />}
-          {tab === "maintenance" && <MaintenancePage />}
-          {tab === "settings" && (auth.user || auth.openAccess) && <SettingsPage />}
-          {tab === "audit" && can.admin && <AuditPage />}
+          <ErrorBoundary key={tab} what="This page">
+            {tab === "overview" && <Overview />}
+            {tab === "instances" && <InstancesPage adding={adding} editing={editing} onClose={() => { setAdding(false); setEditing(null); }} onDone={finish} />}
+            {tab === "alerts" && <AlertsPage />}
+            {tab === "energy" && <EnergyPage />}
+            {tab === "network" && <NetworkPage />}
+            {tab === "maintenance" && <MaintenancePage />}
+            {tab === "settings" && (auth.user || auth.openAccess) && <SettingsPage />}
+            {tab === "audit" && can.admin && <AuditPage />}
+          </ErrorBoundary>
         </div>
       )}
 
       {login && <LoginDialog notice={login.notice} onClose={() => setLogin(null)} onDone={() => { setLogin(null); void reloadAuth(); notify("Signed in"); }} />}
       {stale && (
         <div className="stale-banner" role="alert">
-          {lostAt !== null ? "Connection to Lumina lost" : "No fresh data"}
+          {lostAt !== null ? (everConnected.current ? "Connection to Lumina lost" : "Cannot connect to Lumina") : "No fresh data"}
           <span className="sub">
             {lostAt !== null ? "Trying to reconnect. " : "Lumina is not receiving updates. "}
-            What you see is from {new Date(newest || lostAt || clock).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and may be out of date.
+            {newest ? <>What you see is from {new Date(newest).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and may be out of date.</> : "Nothing has been received yet."}
           </span>
         </div>
       )}
-      {toast && <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">{toast.msg}</div>}
+      {help && <HelpDialog page={tab} onClose={() => setHelp(false)} />}
+      <DialogHost />
+      {toast && <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">{toast.msg}{toast.action && <button className="btn sm" style={{ marginLeft: 10 }} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}</div>}
     </LuminaContext.Provider>
   );
 }

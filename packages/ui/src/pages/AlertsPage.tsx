@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type EventRow } from "../api";
 import { useLumina } from "../context";
 import { ago, every } from "../summaries";
+import { ask } from "../components/Dialog";
+import { humanKey, press } from "../status";
 
 const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 function length(a: number, b: number) {
@@ -12,12 +14,25 @@ function length(a: number, b: number) {
 export function AlertsPage() {
   const L = useLumina();
   const [busy, setBusy] = useState<string | null>(null);
-  const { active, recent, muted } = L.alerts;
+  const { active, recent, muted, muteUntil } = L.alerts;
+  const [picked, setPicked] = useState<number[]>([]);
+  const chosen = active.filter((a) => picked.includes(a.id));
 
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
     try { await fn(); await L.reloadAlerts(); } catch (err) { L.notify(err instanceof Error ? err.message : String(err), true); } finally { setBusy(null); }
   }
+  async function mute(list: typeof active, value: string) {
+    const hours = value === "forever" ? null : Number(value);
+    const what = list.length === 1 ? `“${list[0].title}”` : `${list.length} problems`;
+    if (hours === null && !(await ask({ title: `Mute ${what} until someone unmutes it?`, body: <span>It stops being raised and nobody is told about it, on {list.length === 1 ? list[0].instanceId : "the devices concerned"}. To only quieten the reminders, use Acknowledge.</span>, confirm: "Mute", danger: true }))) return;
+    await act("mute", async () => { for (const a of list) await api.mute(a.key, a.instanceId, hours); });
+    setPicked([]);
+  }
+  const acknowledge = (list: typeof active, v: string) => act("ack", async () => { for (const a of list) await api.acknowledge(a.key, a.instanceId, v === "fixed" ? null : Number(v)); });
+  const ackOptions = <><option value="">Acknowledge…</option><option value="4">for 4 hours</option><option value="24">for 24 hours</option><option value="168">for 7 days</option><option value="fixed">until it is fixed</option></>;
+  const muteOptions = <><option value="">Mute…</option><option value="1">for 1 hour</option><option value="24">for 24 hours</option><option value="168">for 7 days</option><option value="forever">until unmuted</option></>;
+  const titleOf = (key: string) => recent.find((e) => e.key === key)?.title ?? humanKey(key);
 
   return (
     <div className="stack">
@@ -25,27 +40,38 @@ export function AlertsPage() {
 
       <section className="panel">
         <div className="panel-head"><h2>Active <span className="tag">{active.length}</span></h2></div>
-        {active.length === 0 ? (
+        {L.can.operate && chosen.length > 0 && (
+          <div className="row bulk">
+            <b>{chosen.length} selected</b>
+            <select className="field" value="" disabled={busy !== null} aria-label="Acknowledge the selected problems" onChange={(e) => { if (e.target.value) void acknowledge(chosen, e.target.value).then(() => setPicked([])); }}>{ackOptions}</select>
+            <select className="field" value="" disabled={busy !== null} aria-label="Mute the selected problems" onChange={(e) => { if (e.target.value) void mute(chosen, e.target.value); }}>{muteOptions}</select>
+            <button className="btn sm" onClick={() => setPicked([])}>Clear selection</button>
+          </div>
+        )}
+        {L.loaded.alerts !== "ok" && active.length === 0 ? (
+          <div className="empty">{L.loaded.alerts === "failed" ? "Alerts could not be loaded. Lumina keeps trying." : "Loading alerts…"}</div>
+        ) : active.length === 0 ? (
           <div className="empty"><span className="dot up" style={{ marginRight: 8 }} />All clear — nothing needs attention.</div>
         ) : (
           <div className="table-wrap">
-            <table>
-              <thead><tr><th></th><th>Problem</th><th>Where</th><th>Since</th>{L.can.operate && <th className="num">Actions</th>}</tr></thead>
+            <table className="stacked">
+              <thead><tr>{L.can.operate && <th><input type="checkbox" aria-label="Select all problems" checked={chosen.length === active.length} onChange={(e) => setPicked(e.target.checked ? active.map((a) => a.id) : [])} /></th>}<th></th><th>Problem</th><th>Where</th><th>Since</th>{L.can.operate && <th className="num">Actions</th>}</tr></thead>
               <tbody>
                 {active.map((a) => (
                   <tr key={a.id}>
-                    <td><span className={`dot ${a.severity}`} title={a.severity} /></td>
+                    {L.can.operate && <td><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
+                    <td><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
                     <td style={{ whiteSpace: "normal" }}><b>{a.title}</b>{a.suppressed && <span className="tag" style={{ marginLeft: 6 }}>in maintenance</span>}{a.acknowledged && <span className="tag" style={{ marginLeft: 6 }} title="Daily reminder emails skip this problem">{`acknowledged${a.acknowledged.by ? ` by ${a.acknowledged.by}` : ""}${a.acknowledged.until ? `, until ${when(a.acknowledged.until)}` : ", until fixed"}`}</span>}{a.detail && <div className="sub">{a.detail}</div>}</td>
-                    <td>{a.instanceId}</td>
-                    <td className="sub">{ago(a.since * 1000)}</td>
+                    <td data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{a.instanceId}</span></td>
+                    <td className="sub" data-label="Since">{ago(a.since * 1000)}</td>
                     {L.can.operate && <td><div className="actions">
                       {a.acknowledged
                         ? <button className="btn sm" disabled={busy === a.key} title="Send the daily reminders for this problem again" onClick={() => act(a.key, () => api.unacknowledge(a.key, a.instanceId))}>Undo acknowledge</button>
                         : <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy === a.key} aria-label={`Acknowledge ${a.title}`} title="Say you know about it: the daily reminder emails skip it. It stays listed here, and you are still told when it is fixed."
                             onChange={(e) => { const v = e.target.value; if (v) void act(a.key, () => api.acknowledge(a.key, a.instanceId, v === "fixed" ? null : Number(v))); }}>
-                            <option value="">Acknowledge…</option><option value="4">for 4 hours</option><option value="24">for 24 hours</option><option value="168">for 7 days</option><option value="fixed">until it is fixed</option>
+                            {ackOptions}
                           </select>}
-                      <button className="btn sm" disabled={busy === a.key} title={`Stop raising and notifying about this on ${a.instanceId} until you unmute it`} onClick={() => act(a.key, () => api.mute(a.key, a.instanceId))}>Mute</button></div></td>}
+                      <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy !== null} aria-label={`Mute ${a.title}`} title={`Stop raising and notifying about this on ${a.instanceId}`} onChange={(e) => { if (e.target.value) void mute([a], e.target.value); }}>{muteOptions}</select></div></td>}
                   </tr>
                 ))}
               </tbody>
@@ -65,7 +91,7 @@ export function AlertsPage() {
               const key = t > 0 ? k.slice(t + 1) : k;
               return (
                 <span key={k} className="pill">
-                  <span>{key} <span className="sub">{inst ? `on ${inst}` : "on every device"}</span></span>
+                  <span title={key}>{titleOf(key)} <span className="sub">{inst ? `on ${inst}` : "on every device"}{muteUntil?.[k] ? `, until ${when(muteUntil[k])}` : ""}</span></span>
                   {L.can.operate && <button className="btn sm" style={{ padding: "0 7px" }} disabled={busy === k} onClick={() => act(k, () => api.unmute(key, inst))}>Unmute</button>}
                 </span>
               );
@@ -75,7 +101,7 @@ export function AlertsPage() {
       )}
 
       <History />
-      <div className="hint">Refresh rates are set per instance (Instances → Edit). Current: {L.instances.map((i) => `${i.instanceId} ${every(i.intervalMs)}`).join(" · ") || "—"}</div>
+      <div className="hint">Refresh rates are set per device (Devices → Edit). Current: {L.instances.map((i) => `${i.instanceId} ${every(i.intervalMs)}`).join(" · ") || "—"}</div>
     </div>
   );
 }
@@ -128,7 +154,7 @@ function History() {
   }, [L.alerts.active.length, L.alerts.recent[0]?.id]);
 
   function exportCsv() {
-    const head = ["raised", "severity", "state", "instance", "problem", "details", "resolved"];
+    const head = ["raised", "severity", "state", "device", "problem", "details", "resolved"];
     const lines = rows.map((e) => [new Date(e.ts * 1000).toISOString(), e.severity, e.state, e.instanceId, e.title, e.detail ?? "", e.resolvedTs ? new Date(e.resolvedTs * 1000).toISOString() : ""].map(csvCell).join(","));
     const blob = new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv" });
     const a = document.createElement("a");
@@ -146,7 +172,7 @@ function History() {
         <select className="field" value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period">{PERIODS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
         <select className="field" value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity"><option value="">Any severity</option><option value="critical">Critical</option><option value="warning">Warning</option><option value="info">Info</option></select>
         <select className="field" value={state} onChange={(e) => setState(e.target.value)} aria-label="State"><option value="">Active and resolved</option><option value="firing">Still active</option><option value="resolved">Resolved</option></select>
-        <select className="field" value={instance} onChange={(e) => setInstance(e.target.value)} aria-label="Instance"><option value="">All instances</option>{instances.map((n) => <option key={n} value={n}>{n}</option>)}</select>
+        <select className="field" value={instance} onChange={(e) => setInstance(e.target.value)} aria-label="Device"><option value="">All devices</option>{instances.map((n) => <option key={n} value={n}>{n}</option>)}</select>
         {filtered && <button className="btn sm" onClick={() => { setPeriod("all"); setSeverity(""); setState(""); setInstance(""); setText(""); }}>Show everything</button>}
         <button className="btn sm" disabled={rows.length === 0} onClick={exportCsv} title="Download the rows shown as a spreadsheet file">Export CSV</button>
       </div>

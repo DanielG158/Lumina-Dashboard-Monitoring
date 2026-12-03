@@ -63,7 +63,7 @@ judge yet (for example data still loading), so those are left alone instead of b
 
 ## 3. Modules
 
-Refresh rates: default and the lowest an admin may choose. Each instance can override its rate (Instances, Edit).
+Refresh rates: default and the lowest an admin may choose. Each instance can override its rate (Devices, Edit).
 
 | Module | Default / minimum | Needs |
 |---|---|---|
@@ -181,7 +181,7 @@ Periods: today, yesterday, 7 days, 30 days, this billing cycle (with a month-end
 If you run Lumina in more than one place (say, home and an office), one of them can show the other, so you do not need a VPN session just to see whether things are healthy.
 
 1. On the **remote** Lumina (the office), open **Settings → Access tokens → New token**, name it (for example "Home Lumina") and copy the token. It is shown once.
-2. On **this** Lumina (home), **Instances → Add → Another Lumina**. Enter the office address (for example `https://192.168.0.171`), a name for its alerts (for example "Office"), and the token. Use **Detect** to pin its certificate if it uses a self-signed one.
+2. On **this** Lumina (home), **Devices → Add device → Another Lumina**. Enter the office address (for example `https://192.168.0.171`), a name for its alerts (for example "Office"), and the token. Use **Detect** to pin its certificate if it uses a self-signed one.
    Tokens come in two kinds. A normal token sees what an anonymous visitor sees (counts and status, no logs, serials or addresses) and the card shows a table of devices. A token made with **Full detail** can read the same data as a signed-in user (still read-only: it cannot read users, settings or the audit log and cannot change anything), and the card then draws every device of the other Lumina with its own card (drives, guests, ports and so on), without charts of history, which stay on the other Lumina. That detail is removed again for anonymous viewers of this Lumina, and for a linked Lumina's own devices that are themselves linked Luminas (no echo loops).
 3. The card lists the office's devices with their status and the office's active alerts. Those alerts are also raised here, with the name in front ("Office: Drive 1I:3:4 is Critical"), so your notification channels cover both sites. If the office cannot be reached, you get an "unreachable" alert.
 
@@ -193,7 +193,7 @@ Two Luminas can watch each other: devices and alerts that came from another Lumi
 
 ## 4e. Network monitoring
 
-Two modules, both added under **Instances → Add**:
+Two modules, both added under **Devices → Add device**:
 
 **Network checks** (`netcheck`). Build the list in a form (name, type, address, and a port or DNS server where needed), on the Add dialog or later under **Network → Edit checks**. Underneath it is stored as one line per check, `Name | type | address`, which is what the examples below show:
 
@@ -285,7 +285,7 @@ each instance card has a **History** section with a metric picker and 1 h / 6 h 
 | Tab | What it is |
 |---|---|
 | **Overview** | The wall display. A status banner, up to 8 key tiles (devices online, active alerts, guests running, host load, server power, UPS, monitors, tunnels, fullest storage), every VM and container as a chip, every monitor, storage bars, alerts, devices, recent activity. It fits one screen and picks the largest text size that fits |
-| **Instances** | One card per module instance, collapsed to a single summary line. Open a card for full detail and history. Buttons (by role): refresh, pause/resume, move, edit, remove. Admins add modules here |
+| **Devices** | One card per module instance, collapsed to a single summary line. Open a card for full detail and history. Buttons (by role): refresh, pause/resume, move, edit, remove. Admins add devices here |
 | **Alerts** | Active alerts, muted alerts, history |
 | **Energy** | kWh and cost for today, yesterday, 7 and 30 days and the billing cycle, a bar chart, where the power goes, a typical day, and (admins) all the price settings |
 | **Maintenance** | Start or schedule maintenance windows; scheduled actions |
@@ -293,8 +293,13 @@ each instance card has a **History** section with a metric picker and 1 h / 6 h 
 | **Audit log** | Admin only |
 
 - **TV mode** (header button, or open `#/tv`): fullscreen, no menus, keeps the screen awake. Press **Esc**, or hover the bottom-right corner and click "Exit TV mode", to leave.
-- **Burn-in protection** (Theme menu, per browser): every 15 seconds (10, 15, 30 or 60) the Overview fades, rearranges and fades back in, so a screen left on all day never shows the same picture for long. It shuffles the status tiles, the order of the panels, which side the two columns are on, whether the banner is at the top or bottom, and nudges everything a few pixels. It never repeats the previous arrangement, and the text size re-fits after every change. Modes: TV mode only (default), Overview and TV mode, or Off.
-- **Theme** (header): Dark, Light, Catppuccin, Nord, plus an accent colour. Saved in that browser.
+- **Burn-in protection** (Display menu, per browser): every 15 seconds (10, 15, 30 or 60) the Overview fades, rearranges the status tiles and the lower panels, and nudges everything a few pixels. The banner, the tile row and *Needs attention* never trade places, and problem tiles stay first. Modes: TV mode only (default), Overview and TV mode, or Off.
+- **Display** (header): Dark, Light, Catppuccin, Nord, plus an accent colour. Saved in that browser.
+- **What the colours mean:** red is a device that cannot be reached or a critical alert; amber is a warning, or a device that missed a check and is being asked again. A diamond marks a warning and a square marks something broken, so colour is not the only sign. Numbers from a device that cannot be reached are left out of the totals and marked *last seen*; paused devices are counted separately.
+- **The Overview** shows at most six tiles (more only if more have a problem). Click a guest, monitor, device or alert to open it. Columns size their text separately, and show "+N more" rather than shrinking below a readable size.
+- **Alerts** can be acknowledged or muted (1 hour, 24 hours, 7 days, or until unmuted), also several at once.
+- **Safety:** stopping a guest, powering a server off and removing a device ask in a dialog that wants the name typed, and the result is followed until the device confirms it. Pausing can be undone from the message it shows.
+- **Keys:** 1-8 switch pages, `/` search, `T` TV mode, `?` help, Esc closes. In TV mode the Exit button appears when the mouse or screen is touched.
 - Works on phones: the layout stacks and scrolls normally on narrow screens.
 
 ### Several hosts and servers
@@ -304,7 +309,7 @@ Nothing is limited to one Proxmox node or one iLO.
 - **Overview, Proxmox:** with two or more nodes the *Host load* tile shows the average and names the busiest node, and its colour follows the worst node, not the average. A **Hosts** panel lists each node with CPU, RAM and guests running. Stopped guests, and storage rows, name the node they belong to. A stopped guest only shows as a crash if its own host raised the alert, so two hosts that both have a VM 101 are not confused.
 - **Overview, iLO:** with two or more servers the *Server power* tile adds up the draw and names any server that is unhealthy or off. A **Servers** panel lists each one (power, inlet temperature, health). Both iLO modules (Redfish and SNMP) count. With one server nothing changes.
 - **On a small TV** the wall display still fits on one screen; the new panels give way last, after the text shrinks and the alert list is shortened.
-- **Instances:** with four or more instances a bar appears with a search box, one chip per kind of module with its count, a *Needs attention* chip (an instance that is unreachable or has an alert), and *Collapse all* / *Expand all*. Moving a card up or down moves it in the full list even while a filter is on.
+- **Devices:** with four or more devices a bar appears with a search box, one chip per kind of module with its count, a *Needs attention* chip (an instance that is unreachable or has an alert), and *Collapse all* / *Expand all*. Moving a card up or down moves it in the full list even while a filter is on.
 - **Adding:** a new instance starts with a free name ("HPE iLO (4 and 5)", then "... 2") so a second server is one click.
 
 ## 8. Install and operate
@@ -448,6 +453,7 @@ The tests live in `tests/` and run with `pnpm test` (everything, needs Chromium)
 - **guest-cost.test.mjs:** how the server's electricity is split between guests, with hand-calculated answers.
 - **security.test.mjs:** setup code, a permission matrix over every API route, cross-site posts, injection payloads, size limits, error leakage, headers, redaction over HTTP and WebSocket, an XSS payload rendered in a real browser, file permissions, no secrets in logs.
 - **cloudflare.test.mjs, cloudflare-ui.test.mjs:** the Cloudflare module against a fake API and local HTTPS servers (certificate dates, HTTP errors, refused connections, reconnect counting, DNS actions, dynamic DNS, missing permissions, redaction), and its card in a real browser as a viewer and as an admin.
+- **wall-ui.test.mjs:** open access loads data, a single missed check is amber and a lost device red and named, old numbers are not counted, the guest table's columns, the confirmation dialog, phone widths and TV text sizes.
 - **multinode-ui.test.mjs:** two Proxmox hosts that both have a VM 101 and two iLOs: the Overview tiles and panels, the crash marker on the right host only, the TV wall fitting at 1920x1080 and 1366x768, the Instances filter bar and the suggested name.
 - **features-ui.test.mjs, snapshot-backup-ui.test.mjs:** the Energy, Maintenance, Overview and Proxmox pages in a real browser, including TV mode fitting at 1920x1080 and 1366x768 with nothing cut off.
 

@@ -179,7 +179,7 @@ await page.locator('.page-title button:has-text("Mbit/s")').click();
   check("the new checks start running", await until(async () => ((await api("GET", "/api/instances")).data.find((i) => i.instanceId === "LAN-Checks")?.data?.targets ?? []).some((t) => t.name === "Extra port" && t.ok), 40000));
   // the Add dialog uses the same form
   await ap.goto(`${base}/#/instances`);
-  await ap.getByRole("button", { name: "+ Add module" }).click();
+  await ap.getByRole("button", { name: "+ Add device" }).click();
   await ap.locator("select").first().selectOption({ label: "Network checks" });
   await ap.waitForTimeout(500);
   check("adding a Network checks instance shows the form too", (await ap.locator('input[aria-label="Check name"]').count()) >= 1 && (await ap.locator(".add textarea").count()) === 0);
@@ -219,14 +219,14 @@ await page.locator('.page-title button:has-text("Mbit/s")').click();
   const h1 = await ap.evaluate(() => document.documentElement.scrollHeight);
   check("opening Edit does not throw the page back to the top", y0 > 100 && Math.abs(y1 - y0) <= 30, `${y0} -> ${y1} (page height ${h0} -> ${h1})`);
   check("the edit form is a popup over the page", (await ap.locator(".overlay .modal-sheet input").count()) > 3);
-  const nameBox = ap.locator('.modal-sheet label:has-text("Instance name") input');
+  const nameBox = ap.locator('.modal-sheet label:has-text("Device name") input');
   check("the instance name can be edited", (await nameBox.isEditable()) === true);
   await ap.keyboard.press("Escape");
   await ap.waitForTimeout(300);
   check("Escape closes the popup and the page stays where it was", (await ap.locator(".overlay .modal-sheet").count()) === 0 && Math.abs((await ap.evaluate(() => window.scrollY)) - y0) <= 2);
   await ap.locator("#inst-Wi-Fi").getByRole("button", { name: "Edit", exact: true }).evaluate((el) => el.click());
   await ap.waitForSelector(".overlay .modal-sheet");
-  await ap.locator('.modal-sheet label:has-text("Instance name") input').fill("Edge Wi-Fi");
+  await ap.locator('.modal-sheet label:has-text("Device name") input').fill("Edge Wi-Fi");
   await ap.locator(".modal-sheet").getByRole("button", { name: /^(Save|Update|Save changes)/ }).first().click();
   check("renaming from the popup moves the instance to the new name", await until(async () => (await api("GET", "/api/instances")).data.some((i) => i.instanceId === "Edge Wi-Fi") && !(await api("GET", "/api/instances")).data.some((i) => i.instanceId === "Wi-Fi"), 20000));
   await api("PUT", "/api/instances/Edge%20Wi-Fi/name", { name: "Wi-Fi" }); // put it back for the rest of the test
