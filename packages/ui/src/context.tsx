@@ -6,7 +6,13 @@ export interface Can {
   admin: boolean;
 }
 
+export type Load = "loading" | "ok" | "failed";
+
 export interface Lumina {
+  /** whether the lists below have actually arrived: an empty list is not the same as "nothing wrong" */
+  loaded: { instances: Load; alerts: Load };
+  /** opens a device (and one row of it, such as a guest) on the Devices page */
+  show: (instanceId: string, row?: string) => void;
   auth: AuthStatus | null;
   role: Role;
   can: Can;
@@ -18,7 +24,7 @@ export interface Lumina {
   maintenanceFor: (instanceId: string) => ActiveMaintenance | null;
   reloadMaintenance: () => Promise<void>;
   connected: boolean;
-  notify: (msg: string, bad?: boolean) => void;
+  notify: (msg: string, bad?: boolean, action?: { label: string; run: () => void }) => void;
   reloadAuth: () => Promise<void>;
   reloadAlerts: () => Promise<void>;
   reloadInstances: () => Promise<void>;

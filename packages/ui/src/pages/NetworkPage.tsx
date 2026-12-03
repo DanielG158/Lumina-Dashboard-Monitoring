@@ -41,7 +41,7 @@ export function NetworkPage() {
       {allNets.length === 0 && snmps.length === 0 ? (
         <section className="panel">
           <div className="empty">
-            Nothing is monitoring the network yet. Add <b>Network checks</b> (ping, ports, DNS, web, and an internet speed test) or <b>Router / switch (SNMP)</b> under Instances.
+            Nothing is monitoring the network yet. Add <b>Network checks</b> (ping, ports, DNS, web, and an internet speed test) or <b>Router / switch (SNMP)</b> under Devices.
             {L.can.admin && <div style={{ marginTop: 10 }}><button className="btn primary" onClick={() => L.startAdding()}>Add one now</button></div>}
           </div>
         </section>

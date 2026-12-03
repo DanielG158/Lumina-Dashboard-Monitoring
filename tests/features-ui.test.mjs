@@ -161,7 +161,7 @@ const chipsEasy = await page.locator(".gchip .n").allInnerTexts();
 const guestTotal = (await api("GET", "/api/instances", { j: anon })).data.find((i) => i.instanceId === "PVEX").data.guests.filter((g) => !g.template).length;
 const notRunning = (await api("GET", "/api/instances", { j: anon })).data.find((i) => i.instanceId === "PVEX").data.guests.filter((g) => !g.template && g.status !== "running").length;
 check("...and lists only the guests that are not running, not all of them", chipsEasy.length === notRunning && chipsEasy.length < guestTotal, `${chipsEasy.length} listed, ${notRunning} not running, ${guestTotal} in total`);
-await page.getByRole("button", { name: "Theme" }).click();
+await page.getByRole("button", { name: "Display", exact: true }).click();
 await page.locator('select:has(option[value="full"])').selectOption("full");
 await page.waitForTimeout(600);
 const chipsFull = await page.locator(".gchip .n").allInnerTexts();
@@ -235,6 +235,8 @@ await ctx.close();
 ({ ctx, page } = await open(op, "maintenance"));
 t = await text(page);
 check("operator sees the start-maintenance form but cannot add schedules", /Start maintenance now/.test(t) && (await page.getByRole("button", { name: "+ Add" }).count()) === 0);
+check("maintenance cannot be started before saying what is being worked on", await page.getByRole("button", { name: "Start maintenance", exact: true }).isDisabled());
+await page.getByLabel("Everything (all devices)").check();
 await page.getByRole("button", { name: "30 min" }).click();
 await page.getByPlaceholder("Name (optional), e.g. Moving the rack").fill("UI test window");
 await page.getByRole("button", { name: "Start maintenance", exact: true }).click();
@@ -254,6 +256,7 @@ await ctx.close();
 ({ ctx, page } = await open(admin, "maintenance"));
 await page.locator("section", { hasText: "Scheduled windows" }).getByRole("button", { name: "+ Add" }).click();
 await page.getByPlaceholder("Name, e.g. Nightly backups").fill("Weekly backup quiet time");
+await page.getByLabel("Everything (all devices)").last().check();
 await page.locator('select').filter({ hasText: "Every week" }).selectOption("weekly");
 await page.getByRole("button", { name: "Save", exact: true }).click();
 await page.waitForSelector("text=Weekly backup quiet time");
@@ -262,7 +265,7 @@ const w = (await api("GET", "/api/maintenance", { j: admin })).data.windows.find
 check("the repeat setting reached the server", w && w.repeat === "weekly" && w.scope[0] === "*");
 
 await page.locator("section", { hasText: "Scheduled actions" }).getByRole("button", { name: "+ Add" }).click();
-await page.waitForSelector("text=Instance");
+await page.waitForSelector("text=Device");
 await page.locator("form select").first().selectOption("PVEX");
 await page.waitForTimeout(500);
 await page.getByPlaceholder("automatic").fill("ui-schedule");
@@ -303,7 +306,7 @@ for (const [w2, h2] of [[1920, 1080], [1366, 768]]) {
   ({ ctx, page } = await open(admin, "tv", w2, h2));
   await page.waitForTimeout(4500);
   const m = await page.evaluate(() => ({ over: [...document.querySelectorAll(".pbody")].filter((p) => p.scrollHeight > p.clientHeight + 1).length, scroll: document.documentElement.scrollHeight - innerHeight, kpis: document.querySelectorAll(".kpi").length, font: parseFloat(getComputedStyle(document.querySelector(".tv")).fontSize) }));
-  check(`TV mode ${w2}x${h2}: all ${m.kpis} tiles fit, nothing scrolls or is cut off`, m.over === 0 && m.scroll <= 1 && m.kpis >= 8, JSON.stringify(m));
+  check(`TV mode ${w2}x${h2}: all ${m.kpis} tiles fit, nothing scrolls or is cut off`, m.over === 0 && m.scroll <= 1 && m.kpis >= 3 && m.kpis <= 6, JSON.stringify(m));
   await ctx.close();
 }
 check("no browser errors on any page", errors.length === 0, errors.slice(0, 3).join(" | "));

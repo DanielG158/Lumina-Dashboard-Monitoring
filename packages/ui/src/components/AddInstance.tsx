@@ -93,7 +93,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
         onDone(current === editing ? `${editing} updated` : `Renamed to ${current} and updated`);
       } else {
         await api.addInstance(mod.id, instanceId.trim(), config, poll);
-        onDone("Instance added");
+        onDone("Device added");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -105,7 +105,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
   return (
     <section className="panel">
       <div className="panel-head">
-        <h2>{editing ? `Edit ${editing}` : "Add module instance"}</h2>
+        <h2>{editing ? `Edit ${editing}` : "Add a device"}</h2>
         <button className="btn sm" type="button" onClick={onClose}>Cancel</button>
       </div>
       {loading ? (
@@ -113,13 +113,13 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
       ) : (
         <form className="add" onSubmit={submit}>
           <label>
-            Module
-            <select value={moduleId} disabled={Boolean(editing)} onChange={(e) => pickModule(e.target.value)}>
+            Type
+            <select data-nodirty value={moduleId} disabled={Boolean(editing)} onChange={(e) => pickModule(e.target.value)}>
               {modules.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
           </label>
           <label>
-            Instance name
+            Device name
             <input required maxLength={64} value={instanceId} placeholder={mod?.id ?? ""} onChange={(e) => { setNamed(true); setInstanceId(e.target.value); }} />
             {editing && instanceId.trim() !== editing && <small>Renaming keeps its history, alerts, schedules and maintenance windows.</small>}
           </label>
@@ -198,7 +198,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
             </label>
           )}
           <div className="full">
-            <button className="btn primary" disabled={busy || !instanceId.trim()}>{busy ? "Saving…" : editing ? "Save changes" : "Add instance"}</button>
+            <button className="btn primary" disabled={busy || !instanceId.trim()}>{busy ? "Saving…" : editing ? "Save changes" : "Add device"}</button>
             {error && <div className="error">{error}</div>}
           </div>
         </form>

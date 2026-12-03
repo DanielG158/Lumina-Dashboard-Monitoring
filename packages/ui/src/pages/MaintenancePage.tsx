@@ -12,7 +12,7 @@ function ScopePicker({ value, onChange }: { value: string[]; onChange: (v: strin
   const all = value.includes("*");
   return (
     <div className="stack" style={{ gap: 6 }}>
-      <label className="row"><input type="checkbox" checked={all} onChange={(e) => onChange(e.target.checked ? ["*"] : [])} /> Everything (all instances)</label>
+      <label className="row"><input type="checkbox" checked={all} onChange={(e) => onChange(e.target.checked ? ["*"] : [])} /> Everything (all devices)</label>
       {!all && (
         <div className="chips" style={{ marginBottom: 0 }}>
           {instances.map((i) => <button type="button" key={i.instanceId} className={`chip ${value.includes(i.instanceId) ? "on" : ""}`} onClick={() => onChange(value.includes(i.instanceId) ? value.filter((x) => x !== i.instanceId) : [...value, i.instanceId])}>{i.instanceId}</button>)}
@@ -27,7 +27,7 @@ const scopeText = (scope: string[]) => (scope.includes("*") ? "everything" : sco
 export function MaintenancePage() {
   const L = useLumina();
   const { maintenance: m, reloadMaintenance, notify } = L;
-  const [scope, setScope] = useState<string[]>(["*"]);
+  const [scope, setScope] = useState<string[]>([]);
   const [minutes, setMinutes] = useState(60);
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
@@ -74,7 +74,7 @@ export function MaintenancePage() {
               <input className="field" placeholder="Name (optional), e.g. Moving the rack" style={{ flex: 1, minWidth: 220 }} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
               <input className="field" placeholder="Note (optional)" style={{ flex: 1, minWidth: 220 }} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
             </div>
-            <div><button className="btn primary" disabled={busy}>Start maintenance</button></div>
+            <div className="row"><button className="btn primary" disabled={busy || scope.length === 0}>Start maintenance</button>{scope.length === 0 && <span className="sub">Choose what is being worked on first.</span>}</div>
           </form>
         </section>
       ) : (
@@ -120,7 +120,7 @@ export function MaintenancePage() {
 function WindowForm({ initial, onClose, onSaved }: { initial: MaintenanceWindow | null; onClose: () => void; onSaved: () => void }) {
   const { notify } = useLumina();
   const [name, setName] = useState(initial?.name ?? "");
-  const [scope, setScope] = useState<string[]>(initial?.scope ?? ["*"]);
+  const [scope, setScope] = useState<string[]>(initial?.scope ?? []);
   const [start, setStart] = useState(toLocalInput(initial?.startTs ?? Math.floor(Date.now() / 1000) + 3600));
   const [mins, setMins] = useState(initial ? Math.round(initial.durationS / 60) : 60);
   const [repeat, setRepeat] = useState<"none" | "daily" | "weekly">(initial?.repeat ?? "none");
@@ -251,7 +251,7 @@ function ScheduleForm({ onSaved }: { onSaved: () => void }) {
   return (
     <form className="subpanel stack" onSubmit={save}>
       <div className="row" style={{ alignItems: "flex-end" }}>
-        <label className="stack" style={{ gap: 4 }}><span className="sub">Instance</span><select className="field" value={instanceId} onChange={(e) => { setInstanceId(e.target.value); setActionId(targets.find((t) => t.instanceId === e.target.value)?.actions[0]?.id ?? ""); setGuestKey(""); }}>{targets.map((t) => <option key={t.instanceId} value={t.instanceId}>{t.instanceId}</option>)}</select></label>
+        <label className="stack" style={{ gap: 4 }}><span className="sub">Device</span><select className="field" value={instanceId} onChange={(e) => { setInstanceId(e.target.value); setActionId(targets.find((t) => t.instanceId === e.target.value)?.actions[0]?.id ?? ""); setGuestKey(""); }}>{targets.map((t) => <option key={t.instanceId} value={t.instanceId}>{t.instanceId}</option>)}</select></label>
         <label className="stack" style={{ gap: 4 }}><span className="sub">Action</span><select className="field" value={actionId} onChange={(e) => setActionId(e.target.value)}>{target?.actions.map((a) => <option key={a.id} value={a.id}>{a.label}{a.dangerous ? " ⚠" : ""}</option>)}</select></label>
         {needsGuest && <label className="stack" style={{ gap: 4 }}><span className="sub">VM / container</span><select className="field" value={guestKey} onChange={(e) => setGuestKey(e.target.value)}>{guests.map((g) => <option key={g.key} value={g.key}>{g.vmid} · {g.name}</option>)}</select></label>}
         {needsGuest && actionId === "backup" && <>

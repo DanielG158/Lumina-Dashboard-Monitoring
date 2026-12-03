@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { api } from "../api";
+import { useConfirmed } from "./useConfirmed";
+import { isStale } from "../status";
 import { useLumina } from "../context";
 import { confirmTyped } from "../confirm";
 import { Spark } from "./charts";
 import { CardShell, barClass, clamp, type CardProps } from "./CardShell";
 import { Section } from "./Section";
 import { forecastText, useForecasts } from "../hooks";
+import { ask, Modal } from "./Dialog";
 
 interface NodeDetails {
   version: string | null; kernel: string | null; cpuModel: string | null; cpus: number | null; sockets: number | null;
@@ -65,6 +68,9 @@ interface GuestTableProps {
   canOperate: boolean;
   /** the instance is protected: no stop or reboot buttons */
   locked?: boolean;
+  /** guests an alert says stopped by themselves; any other stopped guest was stopped on purpose */
+  crashed: Set<string>;
+  waiting: (vmid: number) => string | null;
   onAction: (op: "start" | "stop" | "reboot", g: PveGuest) => void;
   onDialog: (kind: "snapshot" | "backup", g: PveGuest) => void;
 }
@@ -80,16 +86,25 @@ function backupCell(g: PveGuest, maxAgeDays: number) {
   return g.backupCovered ? <span style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
 }
 
-function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked, onAction, onDialog }: GuestTableProps) {
+function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog }: GuestTableProps) {
   const running = guests.filter((g) => g.status === "running").length;
-  const sorted = [...guests].sort((a, b) => a.node.localeCompare(b.node) || a.vmid - b.vmid);
+  const [q, setQ] = useState("");
+  const stale = (g: PveGuest) => !g.template && !g.backupExcluded && maxAgeDays > 0 && (g.lastBackup ? (Date.now() / 1000 - g.lastBackup) / 86400 > maxAgeDays : !!g.backupCovered);
+  // problems first: stopped by itself, then old or missing backups, then the rest by host and number
+  const score = (g: PveGuest) => (crashed.has(String(g.vmid)) && g.status !== "running" ? 0 : stale(g) ? 1 : 2);
+  const wanted = q.trim().toLowerCase();
+  const sorted = guests
+    .filter((g) => !wanted || `${g.vmid} ${g.name} ${g.node} ${g.status} ${g.pool ?? ""} ${g.tags.join(" ")}`.toLowerCase().includes(wanted))
+    .sort((a, b) => score(a) - score(b) || a.node.localeCompare(b.node) || a.vmid - b.vmid);
   return (
     <Section id={id} title={title} count={guests.length} meta={`${running} running`}>
-      <table>
+      {guests.length > 8 && <input type="search" className="field table-search" placeholder={`Find in ${title.toLowerCase()}…`} aria-label={`Find in ${title}`} value={q} onChange={(e) => setQ(e.target.value)} />}
+      {sorted.length === 0 && <div className="empty">Nothing matches.</div>}
+      <table className="stacked">
         <thead>
           <tr>
             <th></th><th>ID</th><th>Name</th><th>Node</th><th className="num">CPU</th><th className="num">RAM</th>
-            <th className="num">Disk</th><th className="num">Uptime</th><th className="num">Last backup</th>{canOperate && <th className="num">Actions</th>}
+            <th className="num">Disk</th><th className="num">Last backup</th><th className="num">Uptime</th>{canOperate && <th className="num">Actions</th>}
           </tr>
         </thead>
         <tbody>
@@ -97,9 +112,9 @@ function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked
             const up = g.status === "running";
             const busy = (op: string) => pending === `${g.vmid}:${op}`;
             return (
-              <tr key={`${g.node}-${g.vmid}`}>
-                <td><span className={`dot ${g.status}`} /></td>
-                <td>{g.vmid}</td>
+              <tr key={`${g.node}-${g.vmid}`} data-row={g.vmid}>
+                <td><span className={`dot ${up ? "running" : crashed.has(String(g.vmid)) ? "stopped" : "idle"}`} title={up ? "running" : crashed.has(String(g.vmid)) ? `${g.status}, by itself` : g.status} /></td>
+                <td data-label="ID">{g.vmid}</td>
                 <td>
                   {g.name}
                   {g.template && <span className="tag" style={{ marginLeft: 6 }}>template</span>}
@@ -107,17 +122,18 @@ function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked
                   {g.pool && <span className="tag" style={{ marginLeft: 6 }}>pool: {g.pool}</span>}
                   {g.tags.map((t) => <span className="tag" key={t} style={{ marginLeft: 6 }}>{t}</span>)}
                 </td>
-                <td>{g.node}</td>
-                <td className="num">{up ? pct(g.cpu) : "—"}</td>
-                <td className="num">{up ? `${gb(g.mem)} / ${gb(g.maxmem)} GB` : `${gb(g.maxmem)} GB`}</td>
-                <td className="num">{gb(g.maxdisk)} GB</td>
-                <td className="num">{backupCell(g, maxAgeDays)}</td>
-                <td className="num">{up ? span(g.uptime) : "—"}</td>
+                <td data-label="Node">{g.node}</td>
+                <td className="num" data-label="CPU">{up ? pct(g.cpu) : "—"}</td>
+                <td className="num" data-label="RAM">{up ? `${gb(g.mem)} / ${gb(g.maxmem)} GB` : `${gb(g.maxmem)} GB`}</td>
+                <td className="num" data-label="Disk">{gb(g.maxdisk)} GB</td>
+                <td className="num" data-label="Last backup">{backupCell(g, maxAgeDays)}</td>
+                <td className="num" data-label="Uptime">{up ? span(g.uptime) : "—"}</td>
                 {canOperate && <td>
                   <div className="actions">
-                    {!g.template && !up && <button className="btn sm" disabled={!!pending} onClick={() => onAction("start", g)}>{busy("start") ? "…" : "Start"}</button>}
-                    {!g.template && up && !locked && <button className="btn sm" disabled={!!pending} onClick={() => onAction("reboot", g)}>{busy("reboot") ? "…" : "Reboot"}</button>}
-                    {!g.template && up && !locked && <button className="btn sm danger" disabled={!!pending} onClick={() => onAction("stop", g)}>{busy("stop") ? "…" : "Stop"}</button>}
+                    {waiting(g.vmid) && <span className="sub" role="status">{waiting(g.vmid)}…</span>}
+                    {!g.template && !up && <button className="btn sm" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("start", g)}>{busy("start") ? "…" : "Start"}</button>}
+                    {!g.template && up && !locked && <button className="btn sm" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("reboot", g)}>{busy("reboot") ? "…" : "Reboot"}</button>}
+                    {!g.template && up && !locked && <button className="btn sm danger" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("stop", g)}>{busy("stop") ? "…" : "Stop"}</button>}
                     {!g.template && up && g.consoleUrl && /^https?:\/\//i.test(g.consoleUrl) && <a className="btn sm" href={g.consoleUrl} target="_blank" rel="noopener noreferrer" title="Open the console in Proxmox (you sign in there)">Console</a>}
                     {!g.template && <button className="btn sm" disabled={!!pending} title="Take a snapshot" onClick={() => onDialog("snapshot", g)}>Snapshot</button>}
                     {!g.template && <button className="btn sm" disabled={!!pending} title="Back up now" onClick={() => onDialog("backup", g)}>Backup</button>}
@@ -170,8 +186,8 @@ function GuestDialog({ instanceId, kind, guest, storages, onClose, onDone }: {
   }
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <form className="dialog stack" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+    <Modal label={kind === "snapshot" ? "Take a snapshot" : "Back up now"} onClose={onClose}>
+      <form className="dialog stack" onSubmit={submit}>
         <div>
           <h2>{kind === "snapshot" ? "Take a snapshot" : "Back up now"}</h2>
           <div className="sub">{label} on {guest.node}</div>
@@ -208,7 +224,7 @@ function GuestDialog({ instanceId, kind, guest, storages, onClose, onDone }: {
           <button className="btn primary" disabled={busy || (kind === "backup" && targets.length === 0)}>{busy ? "Starting…" : kind === "snapshot" ? "Take snapshot" : "Start backup"}</button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }
 
@@ -267,7 +283,9 @@ function ZfsSection({ id, pools }: { id: string; pools: ZfsPool[] }) {
 
 export function ProxmoxCard(props: CardProps) {
   const { instance } = props;
-  const { notify, can } = useLumina();
+  const { notify, can, alertsFor } = useLumina();
+  const track = useConfirmed(instance);
+  const crashed = new Set(alertsFor(instance.instanceId).filter((a) => a.key.startsWith("guest-stopped:")).map((a) => a.key.slice("guest-stopped:".length)));
   const data = { ...EMPTY, ...((instance.data ?? {}) as Partial<ProxmoxData>) };
   const [pending, setPending] = useState<string | null>(null);
   const forecasts = useForecasts();
@@ -277,7 +295,7 @@ export function ProxmoxCard(props: CardProps) {
   /** One click for a whole Proxmox: stop (or resume) warning about guests without a recent backup, for example on a test server. */
   async function backupWarnings(on: boolean) {
     const days = data.backupPolicy?.maxAgeDays ?? 0;
-    if (!on && !confirm(`Stop warning about missing backups on ${instance.instanceId}? Its "no recent backup" alerts are closed, and failed backup jobs are still reported.`)) return;
+    if (!on && !(await ask({ title: `Stop warning about missing backups on ${instance.instanceId}?`, body: <span>Its "no recent backup" alerts are closed. Failed backup jobs are still reported.</span>, confirm: "Turn off" }))) return;
     setPending("backup-warnings");
     try {
       const c = await api.getConfig(instance.instanceId);
@@ -291,11 +309,19 @@ export function ProxmoxCard(props: CardProps) {
   }
 
   async function run(op: "start" | "stop" | "reboot", g: PveGuest) {
-    if (op !== "start" && !confirmTyped(`${op === "stop" ? "Stop" : "Reboot"} ${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid}) on ${g.node}?`, g.name)) return;
+    const verb = op === "stop" ? "Stop" : "Reboot";
+    if (op !== "start" && !(await confirmTyped(`${verb} ${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid}) on ${g.node}?`, g.name, `${verb} guest`,
+      <span>It has been running for {span(g.uptime)}. {op === "stop" ? "Stopping cuts it off without shutting its system down, and it stays off until someone starts it." : "It is unavailable while it restarts."}</span>))) return;
     setPending(`${g.vmid}:${op}`);
     try {
       await api.action(instance.instanceId, op, { node: g.node, type: g.type, vmid: g.vmid });
       notify(`${op} sent to ${g.name}`);
+      const find = (d: unknown) => ((d as ProxmoxData | null)?.guests ?? []).find((x) => x.vmid === g.vmid && x.node === g.node);
+      track.expect(String(g.vmid), {
+        doing: op === "start" ? "starting" : op === "stop" ? "stopping" : "rebooting",
+        success: `${g.name} ${op === "start" ? "is running" : op === "stop" ? "has stopped" : "has restarted"}`,
+        done: (d) => { const x = find(d); return !!x && (op === "start" ? x.status === "running" : op === "stop" ? x.status !== "running" : x.status === "running" && x.uptime < g.uptime); },
+      }, op === "reboot" ? 300 : 120);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -368,8 +394,8 @@ export function ProxmoxCard(props: CardProps) {
             : <>Backup warnings are off for this Proxmox.<button className="btn sm" disabled={pending === "backup-warnings"} onClick={() => void backupWarnings(true)}>Turn on</button></>}
         </div>
       )}
-      {vms.length > 0 && <GuestTable id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
-      {cts.length > 0 && <GuestTable id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
+      {vms.length > 0 && <GuestTable id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
+      {cts.length > 0 && <GuestTable id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
 
       {data.storage.length > 0 && (
         <Section id={sid("storage")} title="Storage" count={data.storage.length}>

@@ -10,7 +10,7 @@
 ## What it does
 
 - **Wall display.** The Overview fits one screen with no scrolling at any size, text scales to fill it, and **TV mode** keeps the screen awake. Cards move every 15 seconds to prevent burn-in. If the connection to Lumina drops, the screen greys out and says so instead of showing old numbers.
-- **More than one server.** Two or more Proxmox hosts or iLOs each get their own row on the Overview (load per node, power per server, the node named on every stopped guest and storage volume), and the Instances page gets a search box, filter chips and Collapse/Expand all once you have four or more.
+- **More than one server.** Two or more Proxmox hosts or iLOs each get their own row on the Overview (load per node, power per server, the node named on every stopped guest and storage volume), and the Devices page gets a search box, filter chips and Collapse/Expand all once you have four or more.
 - **Proxmox.** Nodes, VMs and containers, storage, disks, backup jobs, tasks. Start, stop, reboot, **Snapshot**, **Back up now** and a **Console** link for each guest. Warns when a guest has no recent backup, and forecasts when a storage volume will fill up. Shows **ZFS pools** like `zpool status` (health, disks with error counts, scrub and resilver progress) and alerts when a pool is degraded, faulted or resilvering.
 - **HP iLO 4.** Power, temperatures, fans (with 24-hour charts), power supplies, drives, memory, logs, and power on/off buttons.
 - **Network monitoring.** Ping, TCP, DNS and web checks with latency and packet-loss history, an optional internet speed test, and SNMP link status and traffic for pfSense, OPNsense, OpenWrt and managed switches.
@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/DanielG158/Lumina-Dashboard-Monitor
 
 It installs Node.js, builds Lumina, creates an unprivileged `lumina` user and a sandboxed systemd service, and serves **HTTPS on port 443** (port 80 redirects) with a self-signed certificate. When it finishes it prints a **one-time setup code**.
 
-Open `https://<your-server>/`, enter the setup code and create the admin account (or choose **Restore from backup** to move from another Lumina). Then add your devices under **Instances**.
+Open `https://<your-server>/`, enter the setup code and create the admin account (or choose **Restore from backup** to move from another Lumina). Then add your devices under **Devices**.
 
 Other ways: `sudo ./install.sh --http` (plain HTTP on 8080), `sudo ./install.sh --import-db old.db`, or `docker compose up -d`. Upgrade by running the installer again; your data is kept in `/var/lib/lumina`.
 
@@ -43,10 +43,10 @@ Other ways: `sudo ./install.sh --http` (plain HTTP on 8080), `sudo ./install.sh 
 
 1. Open `https://<your-server>/` (accept the certificate warning once, see below).
 2. Enter the **setup code** the installer printed (it is also in `/var/lib/lumina/setup-code` until you finish). Choose a username and a password of at least 8 characters. This is your **admin** account. To move from another Lumina instead, choose **Restore from backup**.
-3. Go to **Instances → Add**, pick a type and fill in the form (each section below tells you what to enter).
-4. Optional but recommended: **Settings → General → Name shown next to the logo** (for example "Office"), the **Theme** menu (colours, burn-in protection, network speed units, and **Overview detail**: *Easy to read* shows big counts and only the VMs and monitors that need a look, *Everything* lists every one by name), **Settings → Notifications** (so problems reach your phone), **Settings → Users** (an operator account for day-to-day use), and press **TV mode** on the screen you want to leave on.
+3. Go to **Devices → Add device**, pick a type and fill in the form (each section below tells you what to enter).
+4. Optional but recommended: **Settings → General → Name shown next to the logo** (for example "Office"), the **Display** menu (colours, burn-in protection, network speed units, and **Overview detail**: *Easy to read* shows big counts and only the VMs and monitors that need a look, *Everything* lists every one by name), **Settings → Notifications** (so problems reach your phone), **Settings → Users** (an operator account for day-to-day use), and press **TV mode** on the screen you want to leave on.
 
-Every instance has its own **refresh rate** and name (Instances → **Edit**, which opens as a popup so the page does not jump; renaming keeps its history, alerts, schedules and maintenance windows) and shows its warnings on its own card. You can add more than one of most types (two Proxmox servers, several iLOs, and so on).
+Every instance has its own **refresh rate** and name (Devices → **Edit**, which opens as a popup so the page does not jump; renaming keeps its history, alerts, schedules and maintenance windows) and shows its warnings on its own card. You can add more than one of most types (two Proxmox servers, several iLOs, and so on).
 
 ## Connecting your devices
 
@@ -154,7 +154,7 @@ Lumina records latency, jitter and packet loss, charts them, and raises alerts w
 
 - **Pings need permission.** The installer allows it. If a check says "not allowed to send pings" (some containers refuse), run the command shown on the card once, as root: `echo "net.ipv4.ping_group_range = 0 2147483647" > /etc/sysctl.d/90-lumina-ping.conf && sysctl --system`. TCP, DNS and web checks work without it.
 - **Internet speed test (off by default).** Open the **Network** tab. Under *Internet speed* press **Speed test settings** (admins), tick *Run internet speed tests automatically*, and set how often (default every 6 hours), the test size and an optional minimum download speed. It downloads and uploads test data (Cloudflare's public test by default), so it uses your connection and tells that service your address. Operators can press **Run speed test now** at any time. The page keeps every result for two years, draws download and upload over time (24 hours, 7 days, 30 days or everything), lists them in a table and exports them as CSV.
-- **Mbit/s or MB/s.** Every network speed can be shown as megabits per second (how links and internet plans are sold) or megabytes per second (how downloads show): use the switch on the Network page, on the SNMP card, or in the Theme menu. It is remembered per browser.
+- **Mbit/s or MB/s.** Every network speed can be shown as megabits per second (how links and internet plans are sold) or megabytes per second (how downloads show): use the switch on the Network page, on the SNMP card, or in the Display menu. It is remembered per browser.
 
 ### Router or switch (SNMP)
 

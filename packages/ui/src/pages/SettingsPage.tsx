@@ -237,7 +237,7 @@ function Tokens() {
   }
   return (
     <div className="stack" style={{ maxWidth: 760 }}>
-      <div className="hint">An access token lets <b>another Lumina</b> (say, one at a second site) read this dashboard's devices and alerts, even when public viewing is off. It is read-only and, unless it is made with <b>Full detail</b>, sees exactly what an anonymous visitor sees: no logs, serial numbers or addresses, and it cannot change anything. On the other Lumina, add an instance of type <b>Another Lumina</b> and paste the token there. Make one token per Lumina so you can revoke them separately.</div>
+      <div className="hint">An access token lets <b>another Lumina</b> (say, one at a second site) read this dashboard's devices and alerts, even when public viewing is off. It is read-only and, unless it is made with <b>Full detail</b>, sees exactly what an anonymous visitor sees: no logs, serial numbers or addresses, and it cannot change anything. On the other Lumina, add a device of type <b>Another Lumina</b> and paste the token there. Make one token per Lumina so you can revoke them separately.</div>
       {fresh && (
         <div className="panel stack" style={{ borderColor: "var(--accent)" }}>
           <b>Token for "{fresh.name}"</b>
@@ -293,7 +293,7 @@ function Users() {
   }
   return (
     <div className="stack" style={{ maxWidth: 760 }}>
-      <div className="hint"><b>Operators</b> can start, stop and restart VMs and servers, refresh, and mute alerts. <b>Admins</b> can also add, edit and remove modules, manage users, notifications, settings and backups. Anyone can view the dashboard without an account (unless you turn public viewing off).</div>
+      <div className="hint"><b>Operators</b> can start, stop and restart VMs and servers, refresh, and mute alerts. <b>Admins</b> can also add, edit and remove devices, manage users, notifications, settings and backups. Anyone can view the dashboard without an account (unless you turn public viewing off).</div>
       <div className="table-wrap">
         <table>
           <thead><tr><th>User</th><th>Role</th><th>Last sign-in</th><th className="num">Actions</th></tr></thead>
@@ -358,7 +358,7 @@ function Backup() {
 
   return (
     <div className="stack" style={{ maxWidth: 640 }}>
-      <div className="hint">A backup is one file holding your modules, credentials, users, notification channels and settings, encrypted with a passphrase you choose. To move Lumina to another machine: install it there, open the page, choose “Restore from backup”, and pick this file.</div>
+      <div className="hint">A backup is one file holding your devices, credentials, users, notification channels and settings, encrypted with a passphrase you choose. To move Lumina to another machine: install it there, open the page, choose “Restore from backup”, and pick this file.</div>
       <div className="panel stack">
         <h3 style={{ margin: 0 }}>Download a backup</h3>
         <Field label="Passphrase" help="At least 8 characters. You need it to restore, and it can't be recovered."><input className="field" type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} /></Field>
@@ -476,7 +476,11 @@ export function SettingsPage() {
   const sections: [Section, string][] = L.can.admin
     ? [["general", "General"], ["server", "Server & HTTPS"], ["notifications", "Notifications"], ["users", "Users"], ["tokens", "Access tokens"], ["backup", "Backup & restore"], ["account", "My account"]]
     : [["account", "My account"]];
-  const [section, setSection] = useState<Section>(sections[0][0]);
+  const fromUrl = () => sections.find(([id]) => id === location.hash.split("/")[2])?.[0] ?? sections[0][0];
+  const [section, setSectionState] = useState<Section>(fromUrl);
+  // the open part is kept in the address, so a reload (or a link) comes back to it
+  const setSection = (id: Section) => { setSectionState(id); history.replaceState(null, "", `#/settings/${id}`); };
+  useEffect(() => { const on = () => setSectionState(fromUrl()); window.addEventListener("hashchange", on); return () => window.removeEventListener("hashchange", on); });
   return (
     <div className="stack">
       <div className="page-title"><h1>Settings</h1></div>

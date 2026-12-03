@@ -75,7 +75,7 @@ export function RemoteCard(props: CardProps) {
             </div>
           )}
           {d.devices.length === 0 && <div className="empty">That Lumina has no devices yet.</div>}
-          {!detailed && d.devices.length > 0 && <div className="sub" style={{ marginTop: 8 }}>Only a summary is shown. To see each device here like on that Lumina, create its access token with "Full detail" (Settings, Access tokens there) and enter it in this instance.</div>}
+          {!detailed && d.devices.length > 0 && <div className="sub" style={{ marginTop: 8 }}>Only a summary is shown. To see each device here like on that Lumina, create its access token with "Full detail" (Settings, Access tokens there) and enter it for this device.</div>}
         </>
       )}
     </CardShell>

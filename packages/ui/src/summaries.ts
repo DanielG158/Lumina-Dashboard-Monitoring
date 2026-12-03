@@ -1,5 +1,6 @@
 import type { InstanceUpdate } from "./api";
 import { bitrate, mbps } from "./format";
+import { isDown, isRetrying, isStale, plainError } from "./status";
 
 type Obj = Record<string, any>;
 const data = (i: InstanceUpdate): Obj | null => (i.data && typeof i.data === "object" ? (i.data as Obj) : null);
@@ -22,7 +23,12 @@ export function every(ms: number) {
 export function summarize(i: InstanceUpdate): string {
   if (!i.enabled) return "Paused";
   const d = data(i);
-  if (!d) return i.error ? `Unreachable — ${i.error}` : "Waiting for first data…";
+  if (!d) return i.error ? `Unreachable — ${plainError(i.error).cause}` : "Waiting for first data…";
+  if (isStale(i)) return `${isDown(i) && i.error ? "Unreachable" : "No fresh data"} · last seen ${ago(i.okAt ?? i.at)}`;
+  return `${isRetrying(i) ? "Retrying · " : ""}${describe(i, d)}`;
+}
+
+function describe(i: InstanceUpdate, d: Obj): string {
   switch (i.moduleId) {
     case "proxmox": {
       const g = ((d.guests ?? []) as Obj[]).filter((x) => !x.template);
@@ -86,8 +92,10 @@ export interface FleetGuest {
   mem: number;
   maxmem: number;
   uptime: number;
+  /** from a device that cannot be reached: this is how it looked last time */
+  stale: boolean;
 }
-export interface FleetMonitor { instanceId: string; name: string; type: string; target: string; status: string; responseMs: number | null }
+export interface FleetMonitor { instanceId: string; name: string; type: string; target: string; status: string; responseMs: number | null; stale: boolean }
 
 export interface ServerRow {
   instanceId: string;
@@ -98,6 +106,7 @@ export interface ServerRow {
   inletC: number | null;
   hottestC: number | null;
   critical: number | null;
+  stale: boolean;
 }
 
 export interface Fleet {
@@ -114,18 +123,23 @@ export interface Fleet {
   tunnels: { healthy: number; total: number; instanceId: string } | null;
   online: number;
   total: number;
+  /** devices left out of the live totals because their numbers are old */
+  stale: InstanceUpdate[];
+  paused: InstanceUpdate[];
 }
 
-export function gather(instances: InstanceUpdate[]): Fleet {
-  const f: Fleet = { guests: [], monitors: [], proxmox: [], worstStorage: null, backups: null, storages: [], servers: [], ups: null, tunnels: null, online: 0, total: instances.filter((i) => i.enabled).length };
+export function gather(instances: InstanceUpdate[], now = Date.now()): Fleet {
+  const f: Fleet = { guests: [], monitors: [], proxmox: [], worstStorage: null, backups: null, storages: [], servers: [], ups: null, tunnels: null, online: 0, total: instances.filter((i) => i.enabled).length, stale: [], paused: instances.filter((i) => !i.enabled) };
   for (const i of instances) {
-    if (i.enabled && i.status === "connected") f.online += 1;
+    const old = isStale(i, now);
+    if (i.enabled && !isDown(i, now) && i.status !== "disconnected") f.online += 1;
     const d = data(i);
     if (!d || !i.enabled) continue;
+    if (old) f.stale.push(i);
     if (i.moduleId === "proxmox") {
-      for (const g of (d.guests ?? []) as Obj[]) if (!g.template) f.guests.push({ instanceId: i.instanceId, vmid: g.vmid, name: g.name, type: g.type, status: g.status, node: g.node, cpu: g.cpu, mem: g.mem, maxmem: g.maxmem, uptime: g.uptime });
+      for (const g of (d.guests ?? []) as Obj[]) if (!g.template) f.guests.push({ instanceId: i.instanceId, vmid: g.vmid, name: g.name, type: g.type, status: g.status, node: g.node, cpu: g.cpu, mem: g.mem, maxmem: g.maxmem, uptime: g.uptime, stale: old });
       const pol = d.backupPolicy as { maxAgeDays: number; listOk: boolean } | undefined;
-      if (pol?.listOk && pol.maxAgeDays > 0) {
+      if (!old && pol?.listOk && pol.maxAgeDays > 0) {
         const b = f.backups ?? { tracked: 0, fresh: 0, stale: 0, uncovered: 0, maxAgeDays: pol.maxAgeDays, oldestDays: null as number | null };
         const nowS = Date.now() / 1000;
         for (const g of (d.guests ?? []) as Obj[]) {
@@ -140,6 +154,8 @@ export function gather(instances: InstanceUpdate[]): Fleet {
         }
         f.backups = b;
       }
+      // the rest are live readings: old ones are left out rather than shown as the present
+      if (old) continue;
       for (const n of (d.nodes ?? []) as Obj[]) if (typeof n.maxmem === "number") f.proxmox.push({ instanceId: i.instanceId, node: n.node, cpu: n.cpu * 100, mem: (n.mem / n.maxmem) * 100 });
       for (const s of (d.storage ?? []) as Obj[]) {
         if (!s.total) continue;
@@ -148,27 +164,27 @@ export function gather(instances: InstanceUpdate[]): Fleet {
         if (!f.worstStorage || pct > f.worstStorage.pct) f.worstStorage = { name: s.name, node: s.node, pct };
       }
     } else if (i.moduleId === "uptime-kuma") {
-      for (const m of (d.monitors ?? []) as Obj[]) f.monitors.push({ instanceId: i.instanceId, name: m.name, type: m.type, target: m.target, status: m.status, responseMs: m.responseMs });
+      for (const m of (d.monitors ?? []) as Obj[]) f.monitors.push({ instanceId: i.instanceId, name: m.name, type: m.type, target: m.target, status: m.status, responseMs: m.responseMs, stale: old });
     } else if (i.moduleId === "ilo4") {
       const temps = (d.temperatures ?? []) as Obj[];
       const hottest = temps.length ? temps.reduce((a, t) => (t.celsius > a.celsius ? t : a)) : null;
       f.servers.push({
         instanceId: i.instanceId, model: d.model ?? null, powerState: d.powerState ?? null, powerW: d.power?.nowW ?? null, health: d.health ?? null,
-        inletC: temps.find((t) => /inlet/i.test(t.name))?.celsius ?? null, hottestC: hottest?.celsius ?? null, critical: hottest?.criticalC ?? null,
+        inletC: temps.find((t) => /inlet/i.test(t.name))?.celsius ?? null, hottestC: hottest?.celsius ?? null, critical: hottest?.criticalC ?? null, stale: old,
       });
     } else if (i.moduleId === "ilo-snmp") {
       const temps = (d.temps ?? []) as Obj[];
       const hottest = temps.length ? temps.reduce((a, t) => (t.celsius > a.celsius ? t : a)) : null;
       f.servers.push({
         instanceId: i.instanceId, model: d.ilo?.model ?? null, powerState: "On", powerW: d.powerW ?? null, health: d.overall === "ok" ? "OK" : d.overall === "unknown" ? null : d.overall === "degraded" ? "Warning" : "Critical",
-        inletC: temps.find((t) => /^Ambient/.test(t.name))?.celsius ?? null, hottestC: hottest?.celsius ?? null, critical: hottest?.limitC ?? null,
+        inletC: temps.find((t) => /^Ambient/.test(t.name))?.celsius ?? null, hottestC: hottest?.celsius ?? null, critical: hottest?.limitC ?? null, stale: old,
       });
-    } else if (i.moduleId === "apcupsd" && !f.ups) {
+    } else if (i.moduleId === "apcupsd" && !f.ups && !old) {
       f.ups = {
         instanceId: i.instanceId, status: d.status, onBattery: !!d.onBattery, batteryPct: d.batteryPct ?? null, runtimeMin: d.runtimeMin ?? null,
         loadPct: d.loadPct ?? null, watts: d.loadPct != null && d.nominalW != null ? Math.round((d.loadPct / 100) * d.nominalW) : null,
       };
-    } else if (i.moduleId === "cloudflare" && !f.tunnels) {
+    } else if (i.moduleId === "cloudflare" && !f.tunnels && !old) {
       const t = (d.tunnels ?? []) as Obj[];
       f.tunnels = { instanceId: i.instanceId, healthy: t.filter((x) => x.status === "healthy").length, total: t.length };
     }

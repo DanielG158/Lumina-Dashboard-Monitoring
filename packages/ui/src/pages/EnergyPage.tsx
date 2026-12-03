@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type EnergyResult, type EnergySettings, type EnergySource, type Period, type TouRule } from "../api";
 import { useLumina } from "../context";
+import { okToLeave, useUnsaved } from "../unsaved";
 import { browserTz, dateTime, fromLocalInput, kwhText, money, toDateInput } from "../format";
 
 const RANGES: [string, string][] = [["today", "Today"], ["yesterday", "Yesterday"], ["7d", "7 days"], ["30d", "30 days"], ["cycle", "This billing cycle"], ["lastcycle", "Last cycle"], ["custom", "Pick dates"]];
@@ -11,21 +12,24 @@ function Bars({ data, mode, currency }: { data: EnergyResult; mode: "kwh" | "cos
   const [hover, setHover] = useState<number | null>(null);
   const values = data.series.map((p) => (mode === "kwh" ? p.kwh : p.cost));
   const max = Math.max(...values, 0.0001);
-  const W = 720, H = 200, L = 8, R = 8, T = 14, B = 26;
+  const W = 720, H = 200, L = 62, R = 8, T = 14, B = 26;
+  const value = (v: number) => (mode === "kwh" ? kwhText(v) : money(currency, v));
+  // hours stay as they are; days are written the same way everywhere ("5 Nov")
+  const tick = (label: string) => { if (data.granularity === "hour") return label; const d = new Date(`${label}T12:00:00`); return Number.isNaN(d.getTime()) ? label : d.toLocaleDateString([], { day: "numeric", month: "short" }); };
   const bw = (W - L - R) / Math.max(1, data.series.length);
   const every = Math.ceil(data.series.length / 12);
   const p = hover !== null ? data.series[hover] : null;
   return (
     <div className="chart">
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Energy per period" onPointerLeave={() => setHover(null)}>
-        {[0.5, 1].map((f) => <line key={f} x1={L} x2={W - R} y1={T + (1 - f) * (H - T - B)} y2={T + (1 - f) * (H - T - B)} className="grid-line" />)}
+        {[0, 0.5, 1].map((f) => { const y = T + (1 - f) * (H - T - B); return <g key={f}><line x1={L} x2={W - R} y1={y} y2={y} className="grid-line" /><text x={L - 5} y={y + 3} textAnchor="end" className="axis" style={{ fontSize: 8 }}>{f === 0 ? "0" : value(max * f)}</text></g>; })}
         {data.series.map((pt, i) => {
           const h = ((mode === "kwh" ? pt.kwh : pt.cost) / max) * (H - T - B);
           return (
             <g key={pt.t} onPointerMove={() => setHover(i)}>
               <rect x={L + i * bw} y={T} width={bw} height={H - T - B} fill="transparent" />
               <rect x={L + i * bw + bw * 0.15} y={H - B - h} width={bw * 0.7} height={Math.max(0, h)} rx={2} className={`ebar ${hover === i ? "on" : ""}`} />
-              {i % every === 0 && <text x={L + i * bw + bw / 2} y={H - 8} textAnchor="middle" className="axis" style={{ fontSize: 6.5 }}>{data.granularity === "hour" ? pt.label : pt.label.slice(5)}</text>}
+              {i % every === 0 && <text x={L + i * bw + bw / 2} y={H - 8} textAnchor="middle" className="axis" style={{ fontSize: 8 }}>{tick(pt.label)}</text>}
             </g>
           );
         })}
@@ -73,7 +77,7 @@ export function EnergyPage() {
     <div className="stack">
       <div className="page-title">
         <h1>Energy</h1><span className="grow" />
-        {L.can.admin && <button className="btn" onClick={() => setShowSettings((s) => !s)}>{showSettings ? "Hide prices and settings" : "Prices and settings"}</button>}
+        {L.can.admin && <button className="btn" onClick={() => { if (!showSettings) return setShowSettings(true); void okToLeave().then((ok) => { if (ok) setShowSettings(false); }); }}>{showSettings ? "Hide prices and settings" : "Prices and settings"}</button>}
       </div>
 
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -242,11 +246,12 @@ function PriceSettings({ tz, range, period, current, onSaved }: { tz: string; ra
   // Load once. The app context changes whenever any device updates, so depending on it would wipe unsaved edits.
   const { notify } = L;
   useEffect(() => { api.energySettings().then((r) => { setS(r.settings); setSaved(r.settings); setSources(r.sources); }).catch((e) => notify(err(e), true)); }, [notify]);
+  const dirty = s !== null && JSON.stringify(s) !== JSON.stringify(saved);
+  useUnsaved("prices and settings", dirty);
   if (!s) return <div className="panel empty">Loading…</div>;
   const set = (patch: Partial<EnergySettings>) => setS({ ...s, ...patch });
   const setTariff = (patch: Partial<EnergySettings["tariff"]>) => setS({ ...s, tariff: { ...s.tariff, ...patch } });
   const c = s.currency;
-  const dirty = JSON.stringify(s) !== JSON.stringify(saved);
 
   async function save() {
     try { await api.saveEnergySettings(s!); setSaved(s); setPreview(null); L.notify("Prices and settings saved"); onSaved(); } catch (e) { L.notify(err(e), true); }

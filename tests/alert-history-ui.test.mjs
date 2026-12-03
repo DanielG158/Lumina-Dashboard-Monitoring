@@ -78,7 +78,7 @@ await page.fill('input[aria-label="Search alert history"]', "100% full");
 await page.waitForTimeout(1200);
 check("searching narrows the list to the matching alert", (await rowsShown()) === 1 && /100% full \/var_log/.test(await page.locator("body").innerText()));
 await page.fill('input[aria-label="Search alert history"]', "");
-await page.selectOption('select[aria-label="Instance"]', "Prox-1");
+await page.selectOption('select[aria-label="Device"]', "Prox-1");
 await page.selectOption('select[aria-label="Severity"]', "critical");
 await page.waitForTimeout(1200);
 const t = await page.locator("section:has(h2:has-text('History')) tbody").innerText();
