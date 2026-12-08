@@ -1,7 +1,7 @@
 {
   "name": "lumina",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.23.0",
   "description": "Open-source modular homelab dashboard",
   "scripts": {
     "dev": "pnpm --filter @lumina/core dev & pnpm --filter @lumina/ui dev",

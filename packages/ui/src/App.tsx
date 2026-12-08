@@ -244,7 +244,7 @@ export function App() {
       ) : (
         <div className={`app ${tab === "overview" ? "fit" : ""}`}>
           <header className="topbar">
-            <div className="brand"><LuminaMark size={28} />Lumina{auth.siteName ? <small>{auth.siteName}</small> : null}</div>
+            <div className="brand"><LuminaMark size={28} />Lumina<span className="version" title={`Lumina version ${__LUMINA_VERSION__}`}>v{__LUMINA_VERSION__}</span>{auth.siteName ? <small>{auth.siteName}</small> : null}</div>
             <nav className="nav" aria-label="Sections">
               {tabs.map(([id, label]) => (
                 <button key={id} className={tab === id ? "on" : ""} onClick={() => go(id)}>
@@ -270,7 +270,7 @@ export function App() {
           </header>
 
           {auth.openAccess && (
-            <div className="panel" style={{ borderColor: "var(--warn)", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", padding: "8px 14px" }}>
+            <div className="panel notice" style={{ borderColor: "var(--warn)", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", padding: "8px 14px" }}>
               <span className="dot pending" />
               <span style={{ flex: 1, minWidth: 220 }}><b>Open access.</b> No accounts exist, so anyone who can reach this page can control everything.</span>
               <button className="btn sm primary" onClick={() => { go("settings"); }}>Create an admin account</button>

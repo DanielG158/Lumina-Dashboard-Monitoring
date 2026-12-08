@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Icon } from "../components/Icons";
 import { api, type EnergyResult, type EnergySettings, type EnergySource, type Period, type TouRule } from "../api";
 import { useLumina } from "../context";
 import { okToLeave, useUnsaved } from "../unsaved";
@@ -95,10 +96,10 @@ export function EnergyPage() {
 
       {range === "custom" && (
         <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-          <button className="btn" aria-label="Previous period" title="Previous period" onClick={() => step(-1)}>◀</button>
+          <button className="btn" aria-label="Previous period" title="Previous period" onClick={() => step(-1)}><Icon name="chev-left" size={14} /></button>
           <label className="row"><span className="sub">from</span><input className="field" type="date" max={today} value={period.from} onChange={(e) => setDates(e.target.value, period.to < e.target.value ? e.target.value : period.to)} /></label>
           <label className="row"><span className="sub">to</span><input className="field" type="date" max={today} value={period.to} onChange={(e) => setDates(period.from > e.target.value ? e.target.value : period.from, e.target.value)} /></label>
-          <button className="btn" aria-label="Next period" title="Next period" disabled={shiftDay(period.from, spanDays) > today} onClick={() => step(1)}>▶</button>
+          <button className="btn" aria-label="Next period" title="Next period" disabled={shiftDay(period.from, spanDays) > today} onClick={() => step(1)}><Icon name="chev-right" size={14} /></button>
           <span className="sub">{spanDays === 1 ? "one day" : `${spanDays} days`} · pick the same date twice for a single day</span>
         </div>
       )}

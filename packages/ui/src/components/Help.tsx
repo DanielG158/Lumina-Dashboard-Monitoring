@@ -31,6 +31,7 @@ export function HelpDialog({ page, onClose }: { page: string; onClose: () => voi
         <h2>{title}</h2>
         {lines.map((l) => <div key={l}>{l}</div>)}
         <div className="sub">Keys: 1–8 switch pages · / search · T TV mode · ? this help · Esc closes.</div>
+        <div className="sub">Lumina version {__LUMINA_VERSION__}</div>
         <div className="row" style={{ justifyContent: "space-between" }}>
           <a href={DOCS} target="_blank" rel="noopener noreferrer">Full documentation</a>
           <button className="btn primary" autoFocus onClick={onClose}>Close</button>

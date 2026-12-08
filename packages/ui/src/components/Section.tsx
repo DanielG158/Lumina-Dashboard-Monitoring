@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Icon } from "./Icons";
 
 function useCollapsed(key: string, initial: boolean): [boolean, () => void] {
   const [collapsed, setCollapsed] = useState(() => {
@@ -32,7 +33,7 @@ export function Section({ id, title, count, meta, defaultCollapsed = false, chil
   return (
     <div className="section">
       <button className="section-head" onClick={toggle} aria-expanded={!collapsed}>
-        <span className="chevron">{collapsed ? "▸" : "▾"}</span>
+        <span className="chevron"><Icon name={collapsed ? "chev-right" : "chev-down"} size={14} /></span>
         <span className="section-title">{title}</span>
         {count !== undefined && <span className="tag">{count}</span>}
         {meta && <span className="meta">{meta}</span>}

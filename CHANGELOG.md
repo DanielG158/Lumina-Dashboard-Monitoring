@@ -1,0 +1,124 @@
+# Changelog
+
+Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
+
+## 1.23.0 — 2026-12-08
+- New look: every page redesigned as plates on a hairline grid, light paper and dark press themes, a bundled typeface, and a seal on the Overview that turns while the data is live and stops when it is stale.
+- The version is shown next to the logo and in Help.
+
+## 1.22.3
+- Second UI critique: the headline leads the wall, plain error text, phone tables, in-app prompts.
+
+## 1.22.2
+- UI critique fixes: honest status when devices are lost, readable wall, safer actions, phones and keyboard.
+
+## 1.22.1
+- Review fixes: ZFS alerts stay open while a node is offline; iLO web pages recover after a hiccup; lockout on account pages.
+
+## 1.22.0
+- New look: side rail navigation, flat dense panels, status-coloured tiles.
+
+## 1.21.0
+- Acknowledge an alert; optional two-factor sign-in with an authenticator app and recovery codes.
+
+## 1.20.0
+- iLO: each drive's state and role, rebuild target, detailed failure alerts, SNMP rebuild percentage; Proxmox: ZFS pool status and alerts.
+
+## 1.19.1
+- Audit fixes: malformed cookies, alert details hidden from anonymous viewers, per-device mutes and login locks.
+
+## 1.19.0
+- Safety: typed confirmation and a Protect switch for dangerous actions, one alert when the network goes down, token expiry.
+
+## 1.18.1
+- Scheduler: a stop, reboot or shutdown is never run late after a restart.
+
+## 1.18.0
+- Another Lumina: each device of the other Lumina gets its own card.
+
+## 1.17.2
+- iLO 4: RAID rebuild status from the iLO web login, diagnostic action.
+
+## 1.17.1
+- iLO 4: a rebuilding RAID volume is shown as rebuilding.
+
+## 1.17.0
+- Email notifications with daily reminders; RAID volume names; backup warnings can be switched off per Proxmox.
+
+## 1.16.0
+- iLO: RAID volumes, rebuilding or degraded volumes flagged.
+
+## 1.15.2
+- Security hardening: malformed Origin, first-run setup race, rate limiter pruning, Docker lockfile.
+
+## 1.15.1
+- SNMPv3 recovers after a device restart; no unreachable alerts right after a boot.
+
+## 1.15.0
+- Several Proxmox hosts and iLOs: per-node and per-server panels, filter bar.
+
+## 1.14.0
+- Cloudflare: hostname health, certificate dates, DNS records, traffic, dynamic DNS, Access logins.
+
+## 1.13.3
+- Fastify update; warnings for TLS off and SNMP trap port 162.
+
+## 1.13.2
+- SNMP: explains that a router or firewall may reject the port.
+
+## 1.13.1
+- iLO SNMP: names the iLO setting to change when nothing listens.
+
+## 1.13.0
+- HPE iLO over SNMP module; new Lumina logo.
+
+## 1.12.0
+- SNMP: test the settings, DES support, Omada EAP notes.
+
+## 1.11.1
+- SNMP copes with devices that hide parts of their data.
+
+## 1.11.0
+- TP-Link Archer routers without a controller.
+
+## 1.10.0
+- TP-Link Omada controllers: gateways, switches and access points.
+
+## 1.9.0
+- Rename devices, edit in a popup, site name next to the logo, easier-to-read Overview.
+
+## 1.8.0
+- Network checks are edited as a form.
+
+## 1.7.1
+- SNMP says whether it is not running or the request is ignored.
+
+## 1.7.0
+- Network tab with an internet speed test menu and readable speed charts.
+
+## 1.6.1
+- Ping checks work under the service sandbox.
+
+## 1.6.0
+- Network speeds in Mbit/s or MB/s.
+
+## 1.5.1
+- Installer fixes.
+
+## 1.5.0
+- Searchable alert history.
+
+## 1.4.0
+- Network monitoring: network checks, speed test and SNMP.
+
+## 1.3.0
+- Another Lumina: read-only access tokens.
+
+## 1.2.0
+- HPE iLO 5 (Gen10).
+
+## 1.1.0
+- Uptime Kuma push monitor messages and values.
+
+## 1.0.0 — 2026-10-13
+- First release.

@@ -61,8 +61,10 @@ await page.locator("section.inst", { hasText: "Lumina Office" }).first().locator
 await page.waitForTimeout(1500);
 const titles = await page.locator(".remote-devices .card-title").allInnerTexts();
 check("each device of the office has its own card inside the office card", titles.length === 2 && titles.some((t) => /Office: Office-UPS/.test(t)) && titles.some((t) => /Office: Checks/.test(t)), JSON.stringify(titles));
-const tools = await page.locator(".remote-devices .card-tools").first().innerText();
-check("those cards are read-only: no refresh, pause, move, edit or remove", !/Pause|Resume|Edit|Remove|⟳|▲|▼/.test(tools), tools);
+const toolsBox = page.locator(".remote-devices .card-tools").first();
+const tools = await toolsBox.innerText();
+const iconButtons = await toolsBox.locator('button[title="Refresh now"], button[title="Move up"], button[title="Move down"]').count();
+check("those cards are read-only: no refresh, pause, move, edit or remove", !/Pause|Resume|Edit|Remove/.test(tools) && iconButtons === 0, `${tools} · icon buttons ${iconButtons}`);
 
 await page.locator(".remote-devices section.inst", { hasText: "Office-UPS" }).locator(".card-title").first().click();
 await page.waitForTimeout(1200);
