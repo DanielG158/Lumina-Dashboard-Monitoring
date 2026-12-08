@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import qrcode from "qrcode-generator";
 import { api, type AppSettings, type Channel, type ChannelType, type ServerInfo, type UserInfo } from "../api";
 import { readJsonFile, waitForServer } from "../components/AuthDialogs";
+import { ask } from "../components/Dialog";
+import { okToLeave } from "../unsaved";
 import { useLumina } from "../context";
 
 type Section = "general" | "server" | "notifications" | "users" | "tokens" | "backup" | "account";
@@ -26,7 +28,7 @@ function General() {
     } catch (x) { notify(err(x), true); }
   }
   return (
-    <form className="stack" onSubmit={save} style={{ maxWidth: 560 }}>
+    <form data-unsaved="general settings" className="stack" onSubmit={save} style={{ maxWidth: 560 }}>
       <Field label="Public viewing" help="On: anyone who can reach this page can look at the dashboard without signing in (they can't change anything). Turn off to require a sign-in for everything — recommended if Lumina is reachable from the internet.">
         <label className="row"><input type="checkbox" checked={s.publicView} onChange={(e) => setS({ ...s, publicView: e.target.checked })} /> Let anyone view the dashboard</label>
       </Field>
@@ -86,7 +88,7 @@ function Server() {
     } catch (x) { notify(err(x), true); }
   }
   async function restart() {
-    if (!confirm("Restart Lumina now? The page will reconnect automatically.")) return;
+    if (!(await ask({ title: "Restart Lumina now?", body: <span>Checks pause for a few seconds and the page reconnects by itself.</span>, confirm: "Restart" }))) return;
     try { await api.restart(); notify("Restarting…"); await waitForServer(next?.url); } catch (x) { notify(err(x), true); }
   }
 
@@ -101,7 +103,7 @@ function Server() {
       </div>
       {info.running.https && info.running.selfSigned && <div className="hint">Browsers warn about self-signed certificates the first time. Choose "Advanced → continue", or upload a certificate your devices already trust.</div>}
 
-      <form className="stack" onSubmit={save}>
+      <form data-unsaved="server settings" className="stack" onSubmit={save}>
         <h3 style={{ margin: 0 }}>Network</h3>
         <Field label="HTTPS" help="Automatic creates and renews a self-signed certificate for this machine's names and IPs.">
           <select className="field" disabled={locked("tls")} value={cfg.tls} onChange={(e) => setCfg({ ...cfg, tls: e.target.value as "off" | "auto" | "custom" })}>
@@ -194,12 +196,12 @@ function Notifications() {
           </div>
           <button className="btn sm" onClick={() => void test(c)}>Send test</button>
           <button className="btn sm" onClick={() => setForm({ id: c.id, type: c.type, name: c.name, minSeverity: c.minSeverity, enabled: c.enabled, config: { ...c.config }, secretsSet: c.secretsSet })}>Edit</button>
-          <button className="btn sm danger" onClick={async () => { if (confirm(`Delete channel "${c.name}"?`)) { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); } }}>Delete</button>
+          <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the notification channel "${c.name}"?`, body: <span>Alerts are no longer sent through it.</span>, confirm: "Delete", danger: true })) { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); } }}>Delete</button>
         </div>
       ))}
       {!form && <div><button className="btn primary" onClick={() => setForm({ type: types[0]?.id ?? "discord", name: "", minSeverity: "warning", enabled: true, config: {}, secretsSet: [] })}>+ Add channel</button></div>}
       {form && def && (
-        <form className="panel stack" onSubmit={save}>
+        <form data-unsaved="the notification channel" className="panel stack" onSubmit={save}>
           <h3 style={{ margin: 0 }}>{form.id ? "Edit channel" : "New channel"}</h3>
           <div className="row" style={{ alignItems: "flex-start" }}>
             <Field label="Type"><select className="field" disabled={!!form.id} value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value, config: {}, secretsSet: [] })}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
@@ -256,14 +258,14 @@ function Tokens() {
                 <td className="sub">{new Date(t.createdAt * 1000).toLocaleDateString()}{t.createdBy ? ` · ${t.createdBy}` : ""}</td>
                 <td className="sub">{t.lastUsed ? new Date(t.lastUsed * 1000).toLocaleString() : "never"}</td>
                 <td className="sub" style={{ color: t.expiresAt && t.expiresAt * 1000 < Date.now() ? "var(--bad)" : t.expiresAt && t.expiresAt * 1000 - Date.now() < 14 * 86400_000 ? "var(--warn)" : undefined }}>{t.expiresAt ? (t.expiresAt * 1000 < Date.now() ? "expired " : "") + new Date(t.expiresAt * 1000).toLocaleDateString() : "never"}</td>
-                <td><div className="actions"><button className="btn sm danger" onClick={async () => { if (confirm(`Revoke "${t.name}"? Whatever uses it stops working immediately.`)) { try { await api.deleteToken(t.id); await load(); } catch (x) { notify(err(x), true); } } }}>Revoke</button></div></td>
+                <td><div className="actions"><button className="btn sm danger" onClick={async () => { if (await ask({ title: `Revoke the token "${t.name}"?`, body: <span>Whatever uses it stops working immediately.</span>, confirm: "Revoke", danger: true })) { try { await api.deleteToken(t.id); await load(); } catch (x) { notify(err(x), true); } } }}>Revoke</button></div></td>
               </tr>
             ))}
             {list?.length === 0 && <tr><td colSpan={5} className="sub">No tokens yet.</td></tr>}
           </tbody>
         </table>
       </div>
-      <form className="panel stack" onSubmit={create}>
+      <form data-unsaved="the new access token" className="panel stack" onSubmit={create}>
         <h3 style={{ margin: 0 }}>New token</h3>
         <div className="row" style={{ alignItems: "flex-end" }}>
           <Field label="Name" help="Who or what will use it, for example Home Lumina."><input className="field" required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} /></Field>
@@ -309,15 +311,15 @@ function Users() {
                 <td className="sub">{u.lastLogin ? new Date(u.lastLogin * 1000).toLocaleString() : "never"}{u.twoFactor && <span className="tag" style={{ marginLeft: 6 }} title="Signs in with an authenticator code as well">2-step</span>}</td>
                 <td><div className="actions">
                   <button className="btn sm" onClick={async () => { const p = prompt(`New password for ${u.username} (min 8 characters):`); if (p) { try { await api.updateUser(u.id, { password: p }); notify("Password reset"); } catch (x) { notify(err(x), true); } } }}>Reset password</button>
-                  {u.twoFactor && <button className="btn sm" title="For someone who lost their phone and recovery codes: turns the second step off for them and signs them out everywhere" onClick={async () => { if (confirm(`Turn off two-factor sign-in for ${u.username}? They are signed out everywhere and can set it up again.`)) { try { await api.updateUser(u.id, { resetTwoFactor: true }); await load(); notify("Two-factor sign-in turned off"); } catch (x) { notify(err(x), true); } } }}>Reset 2-step</button>}
-                  <button className="btn sm danger" disabled={u.id === auth?.user?.id} onClick={async () => { if (confirm(`Delete ${u.username}?`)) { try { await api.deleteUser(u.id); await load(); } catch (x) { notify(err(x), true); } } }}>Delete</button>
+                  {u.twoFactor && <button className="btn sm" title="For someone who lost their phone and recovery codes: turns the second step off for them and signs them out everywhere" onClick={async () => { if (await ask({ title: `Turn off two-step sign-in for ${u.username}?`, body: <span>They are signed out everywhere and can set it up again.</span>, confirm: "Turn off" })) { try { await api.updateUser(u.id, { resetTwoFactor: true }); await load(); notify("Two-factor sign-in turned off"); } catch (x) { notify(err(x), true); } } }}>Reset 2-step</button>}
+                  <button className="btn sm danger" disabled={u.id === auth?.user?.id} onClick={async () => { if (await ask({ title: `Delete the account ${u.username}?`, body: <span>They can no longer sign in. Their entries in the audit log stay.</span>, confirm: "Delete", danger: true, typeName: u.username })) { try { await api.deleteUser(u.id); await load(); } catch (x) { notify(err(x), true); } } }}>Delete</button>
                 </div></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <form className="panel stack" onSubmit={add}>
+      <form data-unsaved="the new user" className="panel stack" onSubmit={add}>
         <h3 style={{ margin: 0 }}>Add user</h3>
         <div className="row" style={{ alignItems: "flex-end" }}>
           <Field label="Username"><input className="field" required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field>
@@ -352,7 +354,7 @@ function Backup() {
     } catch (x) { notify(err(x), true); }
   }
   async function restore() {
-    if (!file || !confirm("Replace ALL current settings, users and credentials with this backup? The current data is kept in the data folder under backups/ and can be put back by hand.")) return;
+    if (!file || !(await ask({ title: "Replace everything with this backup?", body: <span>All current settings, users and credentials are replaced. The current data is kept in the data folder under backups/ and can be put back by hand.</span>, confirm: "Replace", danger: true }))) return;
     try { await api.restore(await readJsonFile(file), rpass); setStaged(true); notify("Backup accepted — restart Lumina to apply it"); } catch (x) { notify(err(x), true); }
   }
 
@@ -459,7 +461,7 @@ function Account() {
   return (
     <div className="stack" style={{ maxWidth: 420 }}>
       <div>Signed in as <b>{auth?.user?.username}</b> <span className="tag">{auth?.user?.role}</span></div>
-      <form className="stack" onSubmit={change}>
+      <form data-unsaved="your password" className="stack" onSubmit={change}>
         <h3 style={{ margin: 0 }}>Change password</h3>
         <Field label="Current password"><input className="field" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} /></Field>
         <Field label="New password (at least 8 characters)"><input className="field" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field>
@@ -485,7 +487,7 @@ export function SettingsPage() {
     <div className="stack">
       <div className="page-title"><h1>Settings</h1></div>
       <div className="seg" style={{ alignSelf: "start", flexWrap: "wrap", maxWidth: "100%" }}>
-        {sections.map(([id, label]) => <button key={id} className={id === section ? "on" : ""} onClick={() => setSection(id)}>{label}</button>)}
+        {sections.map(([id, label]) => <button key={id} className={id === section ? "on" : ""} onClick={() => { if (id !== section) void okToLeave().then((ok) => { if (ok) setSection(id); }); }}>{label}</button>)}
       </div>
       <section className="panel">
         {section === "general" && <General />}

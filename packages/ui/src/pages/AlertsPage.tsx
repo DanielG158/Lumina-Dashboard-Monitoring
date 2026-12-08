@@ -3,7 +3,7 @@ import { api, type EventRow } from "../api";
 import { useLumina } from "../context";
 import { ago, every } from "../summaries";
 import { ask } from "../components/Dialog";
-import { humanKey, press } from "../status";
+import { humanKey, plainDetail, press } from "../status";
 
 const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 function length(a: number, b: number) {
@@ -61,7 +61,7 @@ export function AlertsPage() {
                   <tr key={a.id}>
                     {L.can.operate && <td><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
                     <td><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
-                    <td style={{ whiteSpace: "normal" }}><b>{a.title}</b>{a.suppressed && <span className="tag" style={{ marginLeft: 6 }}>in maintenance</span>}{a.acknowledged && <span className="tag" style={{ marginLeft: 6 }} title="Daily reminder emails skip this problem">{`acknowledged${a.acknowledged.by ? ` by ${a.acknowledged.by}` : ""}${a.acknowledged.until ? `, until ${when(a.acknowledged.until)}` : ", until fixed"}`}</span>}{a.detail && <div className="sub">{a.detail}</div>}</td>
+                    <td style={{ whiteSpace: "normal" }}><b>{a.title}</b>{a.suppressed && <span className="tag" style={{ marginLeft: 6 }}>in maintenance</span>}{a.acknowledged && <span className="tag" style={{ marginLeft: 6 }} title="Daily reminder emails skip this problem">{`acknowledged${a.acknowledged.by ? ` by ${a.acknowledged.by}` : ""}${a.acknowledged.until ? `, until ${when(a.acknowledged.until)}` : ", until fixed"}`}</span>}{a.detail && <div className="sub" title={a.detail}>{plainDetail(a.detail)}</div>}</td>
                     <td data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{a.instanceId}</span></td>
                     <td className="sub" data-label="Since">{ago(a.since * 1000)}</td>
                     {L.can.operate && <td><div className="actions">
@@ -185,7 +185,7 @@ function History() {
                 <tr key={e.id}>
                   <td><span className={`dot ${e.state === "firing" ? e.severity : "up"}`} title={`${e.severity}, ${e.state}`} /></td>
                   <td style={{ whiteSpace: "nowrap" }}>{new Date(e.ts * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
-                  <td style={{ whiteSpace: "normal" }}>{e.title}{e.detail && <div className="sub" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{e.detail}</div>}</td>
+                  <td style={{ whiteSpace: "normal" }}>{e.title}{e.detail && <div className="sub" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }} title={e.detail}>{plainDetail(e.detail)}</div>}</td>
                   <td>{e.instanceId}</td>
                   <td className="sub">{e.state === "firing" ? "still active" : e.resolvedTs ? length(e.ts, e.resolvedTs) : "—"}</td>
                 </tr>

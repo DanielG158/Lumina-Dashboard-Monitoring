@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../api";
 import { LuminaMark } from "./Icons";
-import { Modal } from "./Dialog";
+import { ask, Modal } from "./Dialog";
 
 export function LoginDialog({ onClose, onDone, notice }: { onClose: () => void; onDone: () => void; notice?: string }) {
   const [username, setUsername] = useState("");
@@ -77,7 +77,7 @@ export function readJsonFile(file: File): Promise<unknown> {
 export function SetupScreen({ onDone, codeRequired }: { onDone: () => void; codeRequired: boolean }) {
   const [code, setCode] = useState("");
   async function skip() {
-    if (!window.confirm("Run Lumina without any accounts?\n\nUntil you create an account, ANYONE who can reach this page can control everything: stop VMs, power the server off, change settings. That's fine on a private network you trust, and you can create an admin account at any time (Settings → Users) to lock it down.")) return;
+    if (!(await ask({ title: "Run Lumina without any accounts?", danger: true, confirm: "Run without accounts", body: <><span>Until you create an account, <b>anyone</b> who can reach this page can control everything: stop VMs, power the server off, change settings.</span><span>That is fine on a private network you trust. You can create an admin account at any time under Settings, Users.</span></> }))) return;
     try { await api.skipSetup(code); onDone(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   }
   const [mode, setMode] = useState<"new" | "restore">("new");

@@ -91,6 +91,14 @@ export function IloCard(props: CardProps) {
       notify(`${label} sent`);
       const want = action === "power-on" ? "On" : action === "restart" ? null : "Off";
       if (want) track.expect("power", { doing: want === "On" ? "powering on" : "powering off", success: `${props.instance.instanceId} is ${want.toLowerCase()}`, done: (x) => (x as IloData | null)?.powerState === want }, action === "shutdown" ? 600 : 180);
+      else if (d?.postState) {
+        // A reset shows as the server leaving "finished start-up" (power-on self test) and getting back to it.
+        let left = false;
+        track.expect("power", {
+          doing: "resetting", success: `${props.instance.instanceId} has restarted and finished starting up`,
+          done: (x) => { const s = (x as IloData | null)?.postState ?? ""; if (!/FinishedPost/i.test(s)) left = true; return left && /FinishedPost/i.test(s); },
+        }, 900);
+      }
       setTimeout(() => void api.refresh(props.instance.instanceId).catch(() => undefined), 5000);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);

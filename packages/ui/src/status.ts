@@ -40,9 +40,16 @@ const CAUSES: [RegExp, string, string][] = [
 export function plainError(raw: string | null | undefined): { cause: string; next: string } {
   const hit = raw ? CAUSES.find(([re]) => re.test(raw)) : undefined;
   if (hit) return { cause: hit[1], next: hit[2] };
+  const code = raw ? /(?:->|\bHTTP\b|\bstatus\b)\s*:?\s*([45]\d\d)\b/i.exec(raw)?.[1] : undefined;
+  if (code?.startsWith("5")) return { cause: `It answered, but with a server error (HTTP ${code})`, next: "Its web or API service may be overloaded or need a restart. Check it on the device itself." };
+  if (code === "404") return { cause: "It answered, but the page or API was not found (HTTP 404)", next: "Edit the device and check the address and port." };
   if (!raw || raw === "unreachable") return { cause: "It cannot be reached", next: "Sign in to see the details." };
   return { cause: raw, next: "Check the device and its settings." };
 }
+
+/** Alert details in words: a raw connection error becomes its cause; anything else is already written for people. */
+const TRANSPORT = /ECONN|ENOTFOUND|EAI_AGAIN|EHOST|ENETUNREACH|ETIMEDOUT|timed? ?out|AbortError|socket hang|EPIPE|other side closed|certificate|CERT_|->\s*\d{3}\b|\bHTTP\s*\d{3}\b|unauthori[sz]ed|forbidden/i;
+export const plainDetail = (detail: string | null | undefined): string => (!detail ? "" : TRANSPORT.test(detail) ? plainError(detail).cause : detail);
 
 /** Makes a row or chip work from the keyboard the same way it works with a click. */
 export const press = (fn: () => void) => ({

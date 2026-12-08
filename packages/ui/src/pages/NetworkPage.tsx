@@ -118,7 +118,7 @@ function ChecksPanel({ instances }: { instances: InstanceUpdate[] }) {
       {!open && <div className="sub">{(live ?? []).length ? `${(live ?? []).length} checks: ${(live ?? []).map((t) => t.name).join(", ")}` : "No checks yet."} Press <b>Edit checks</b> to add, change or remove them.</div>}
       {open && !cfg && <div className="empty">Loading…</div>}
       {open && cfg && (
-        <form className="stack" onSubmit={save}>
+        <form data-unsaved="the network check" className="stack" onSubmit={save}>
           <ChecksEditor key={`${id}:${version}`} value={text} live={live} onChange={(t, errs) => { setText(t); setErrors(errs); }} />
           <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
             <label className="stack" style={{ gap: 4 }}><span>Check every (seconds)</span><input className="field" type="number" min={10} max={3600} style={{ width: 110 }} value={opts.every} onChange={num("every")} /></label>
@@ -305,7 +305,7 @@ function SpeedSettings({ id }: { id: string }) {
     <div style={{ marginTop: 14 }}>
       <button className="btn sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>{open ? "Hide speed test settings" : "Speed test settings"}</button>
       {open && (
-        <form className="subpanel stack" onSubmit={save} style={{ marginTop: 8 }}>
+        <form data-unsaved="speed test settings" className="subpanel stack" onSubmit={save} style={{ marginTop: 8 }}>
           <label className="check"><span><input type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} /> Run internet speed tests automatically</span></label>
           <div className="hint">Each test downloads and uploads test data, which uses your internet connection and tells the test server your address. Nothing runs unless this is ticked.</div>
           <div className="row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>

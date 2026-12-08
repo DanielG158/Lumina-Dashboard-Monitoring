@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useLumina } from "../context";
 import { CardShell, type CardProps } from "./CardShell";
+import { ask } from "./Dialog";
 
 interface TunnelData {
   id: string;
@@ -131,8 +132,8 @@ export function CloudflareCard(props: CardProps) {
                             <button
                               className="btn sm danger"
                               disabled={!!pending}
-                              onClick={() => {
-                                if (confirm(`Remove ${r.hostname} from ${t.name}?${d.dnsManaged ? " Its DNS record will be deleted too." : ""}`))
+                              onClick={async () => {
+                                if (await ask({ title: `Remove ${r.hostname} from ${t.name}?`, body: d.dnsManaged ? <span>Its DNS record is deleted too, so the address stops working.</span> : <span>The address stops reaching this service.</span>, confirm: "Remove", danger: true }))
                                   void run("remove-endpoint", { tunnelId: t.id, hostname: r.hostname! }, `Removed ${r.hostname}`);
                               }}
                             >Remove</button>
@@ -226,7 +227,7 @@ export function CloudflareCard(props: CardProps) {
                         if (content && content !== r.content) void run("dns-edit", { id: r.id, content }, `Updated ${r.name}`);
                       }}>Edit</button>
                       {(r.type === "A" || r.type === "AAAA" || r.type === "CNAME") && <button className="btn sm" disabled={!!pending} onClick={() => void run("dns-edit", { id: r.id, proxied: !r.proxied }, `${r.name}: proxy ${r.proxied ? "off" : "on"}`)}>{r.proxied ? "Proxy off" : "Proxy on"}</button>}
-                      <button className="btn sm danger" disabled={!!pending} onClick={() => { if (confirm(`Delete the ${r.type} record ${r.name}?${r.tunnel ? " It points at a tunnel, so that hostname will stop working." : ""}`)) void run("dns-remove", { id: r.id }, `Deleted ${r.name}`); }}>Delete</button>
+                      <button className="btn sm danger" disabled={!!pending} onClick={async () => { if (await ask({ title: `Delete the ${r.type} record ${r.name}?`, body: r.tunnel ? <span>It points at a tunnel, so that hostname stops working.</span> : undefined, confirm: "Delete", danger: true })) void run("dns-remove", { id: r.id }, `Deleted ${r.name}`); }}>Delete</button>
                     </div></td>}
                   </tr>
                 ))}

@@ -23,7 +23,7 @@ export function every(ms: number) {
 export function summarize(i: InstanceUpdate): string {
   if (!i.enabled) return "Paused";
   const d = data(i);
-  if (!d) return i.error ? `Unreachable — ${plainError(i.error).cause}` : "Waiting for first data…";
+  if (!d) return i.error ? `${isRetrying(i) ? "Not answering, retrying" : "Unreachable"} — ${plainError(i.error).cause}` : "Waiting for first data…";
   if (isStale(i)) return `${isDown(i) && i.error ? "Unreachable" : "No fresh data"} · last seen ${ago(i.okAt ?? i.at)}`;
   return `${isRetrying(i) ? "Retrying · " : ""}${describe(i, d)}`;
 }

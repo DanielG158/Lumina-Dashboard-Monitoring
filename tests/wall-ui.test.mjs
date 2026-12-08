@@ -135,6 +135,49 @@ for (const [w, h] of [[1920, 1080], [1366, 768], [1280, 650]]) {
   await ctx.close();
 }
 
+// ---- the headline leads on the wall, and the lost-connection notice can be read from across the room ----
+({ ctx, page } = await open("tv", 1920, 1080));
+await page.waitForTimeout(2500);
+const sizes = await page.evaluate(() => {
+  const px = (e) => parseFloat(getComputedStyle(e).fontSize);
+  return { h1: px(document.querySelector(".banner h1")), rest: Math.max(...[...document.querySelectorAll(".bigstat .num, .wpanel h2, .kpi .k-value")].map(px)) };
+});
+check("on the wall the headline is larger than any count or panel title", sizes.h1 > sizes.rest, JSON.stringify(sizes));
+await ctx.setOffline(true);
+await page.waitForTimeout(10000);
+const lost = await page.evaluate(() => { const b = document.querySelector(".stale-banner"); return b ? parseFloat(getComputedStyle(b).fontSize) : 0; });
+check("a lost connection is said in large text on the wall", lost >= 30, String(lost));
+await ctx.close();
+
+// ---- phone tables, the energy time zone, unsaved edits, no browser prompts ----
+({ ctx, page } = await open("alerts", 390, 800));
+const t = await page.evaluate(() => ({ tables: document.querySelectorAll("table").length, stacked: document.querySelectorAll("table.stacked").length, labelled: document.querySelectorAll("table.stacked td[data-label]").length }));
+check("every wide table stacks on a phone, with its column names", t.tables > 0 && t.tables === t.stacked && t.labelled > 0, JSON.stringify(t));
+await ctx.close();
+
+({ ctx, page } = await open("energy"));
+let prompts = 0;
+page.on("dialog", (d) => { prompts++; void d.dismiss(); });
+const tzAfter = (await api("GET", "/api/energy/settings")).data?.settings?.timezone;
+check("opening Energy does not set the time zone by itself, it offers it", tzAfter === null && (await page.getByRole("button", { name: /^Use / }).count()) === 1, String(tzAfter));
+await page.goto(`${base}/#/settings/users`);
+await page.waitForTimeout(800);
+await page.locator("form[data-unsaved] input").first().fill("someone");
+await page.getByRole("button", { name: "General", exact: true }).click();
+check("switching Settings sections with unsaved edits asks first", (await page.getByRole("alertdialog", { name: "Leave without saving?" }).count()) === 1);
+await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+await page.goBack();
+await page.waitForTimeout(500);
+check("the browser Back button asks too, and staying keeps the edits", (await page.getByRole("alertdialog", { name: "Leave without saving?" }).count()) === 1);
+await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+await page.waitForTimeout(300);
+check("after choosing to stay, the page and the typed text are still there", /#\/settings/.test(page.url()) && (await page.locator("form[data-unsaved] input").first().inputValue()) === "someone", page.url());
+await page.goto(`${base}/#/maintenance`);
+await page.waitForTimeout(800);
+check("scheduled stop is not called safe", !/Only safe actions/.test(await page.locator("body").innerText()));
+check("no browser prompts were used", prompts === 0, String(prompts));
+await ctx.close();
+
 // ---- a mute can end by itself ----
 const muted = await api("POST", "/api/alerts/mute", { key: "unreachable", instanceId: "Rack-PVE", hours: 1 });
 const al = (await api("GET", "/api/alerts")).data;
