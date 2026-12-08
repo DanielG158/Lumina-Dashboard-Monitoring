@@ -24,10 +24,11 @@ import "./styles.css";
 const NAV_ICON: Record<string, string> = { overview: "dash", instances: "cube", alerts: "bell", energy: "bolt", network: "netcheck", maintenance: "wrench", settings: "gear", audit: "list" };
 const TABS = ["overview", "instances", "alerts", "energy", "network", "maintenance", "settings", "audit", "tv"] as const;
 type Tab = (typeof TABS)[number];
-const readTab = (): Tab => {
-  const t = location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] as Tab;
+const readTabOf = (hash: string): Tab => {
+  const t = hash.replace(/^#\/?/, "").split(/[/?]/)[0] as Tab;
   return TABS.includes(t) ? t : "overview";
 };
+const readTab = () => readTabOf(location.hash);
 
 const byPosition = (a: InstanceUpdate, b: InstanceUpdate) => a.position - b.position || a.instanceId.localeCompare(b.instanceId);
 const EMPTY_ALERTS: AlertsPayload = { active: [], recent: [], muted: [] };
@@ -111,7 +112,14 @@ export function App() {
   }, [connected, lostAt]);
 
   useEffect(() => {
-    const onHash = () => setTab(readTab());
+    // The browser's Back and Forward buttons ask about unsaved edits too, like the menu does.
+    let here = location.hash;
+    const onHash = () => {
+      const next = readTab(), target = location.hash;
+      if (next === readTabOf(here) || !hasUnsaved()) { here = target; return setTab(next); }
+      history.replaceState(null, "", here);
+      void okToLeave().then((ok) => { if (ok) { here = target; location.hash = target; } });
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -216,7 +224,7 @@ export function App() {
   }, [tab]);
 
   if (!auth) return <div className="authscreen"><div className="sub">Loading…</div></div>;
-  if (auth.setupRequired && !auth.openAccess) return <SetupScreen codeRequired={auth.setupCodeRequired} onDone={async () => { await reloadAuth(); }} />;
+  if (auth.setupRequired && !auth.openAccess) return <><SetupScreen codeRequired={auth.setupCodeRequired} onDone={async () => { await reloadAuth(); }} /><DialogHost /></>;
   if (!auth.publicView && !auth.user && !auth.openAccess) {
     return <div className="authscreen"><LoginDialog notice="Sign in to view this dashboard." onClose={() => undefined} onDone={() => void reloadAuth()} /></div>;
   }

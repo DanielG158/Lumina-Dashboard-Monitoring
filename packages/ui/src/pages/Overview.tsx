@@ -3,7 +3,7 @@ import { useLumina } from "../context";
 import { Spark } from "../components/charts";
 import { Icon } from "../components/Icons";
 import { ago, gather, summarize } from "../summaries";
-import { healthDot, healthLevel, instanceDot, isDown, isRetrying, isWaiting, levelDot, press, type Level } from "../status";
+import { healthDot, healthLevel, instanceDot, isDown, isRetrying, isWaiting, levelDot, plainDetail, press, type Level } from "../status";
 import { useOverviewDetail } from "../overviewPref";
 import { orderOf, useBurnInLayout, useDisplayPrefs } from "../shuffle";
 import { forecastText, useCycleEnergy, useForecasts } from "../hooks";
@@ -26,6 +26,8 @@ const STORAGE_ROWS = [999, 999, 4, 4, 3, 0];
 const LAST_TRIM = 5;
 /** Smallest text a column may shrink to; below this nobody can read a wall from across the room. */
 const FLOOR = 13;
+/** Largest a column may grow, so no panel ever outshouts the headline in the banner. */
+const MAX_SCALE = 1.25;
 
 /** Sizes each column on its own, to the largest text at which nothing in it is cut off, so a short column does not waste space. */
 function useFitText(ref: React.RefObject<HTMLDivElement | null>, deps: unknown[], onStuck: () => void) {
@@ -39,7 +41,7 @@ function useFitText(ref: React.RefObject<HTMLDivElement | null>, deps: unknown[]
       let stuck = false;
       for (const col of columns) {
         const overflows = () => col.scrollHeight > col.clientHeight + 1 || [...col.querySelectorAll<HTMLElement>(".pbody")].some((p) => p.scrollHeight > p.clientHeight + 1);
-        let lo = Math.min(FLOOR, base), hi = Math.max(lo, base * 1.5);
+        let lo = Math.min(FLOOR, base), hi = Math.max(lo, base * MAX_SCALE);
         col.style.fontSize = `${hi}px`;
         if (!overflows()) continue;
         for (let i = 0; i < 7; i++) {
@@ -127,7 +129,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const monitorsNow = fleet.monitors.filter((m) => !m.stale);
   const sub = [
     inMaint ? `${maintNow[0].name}${maintNow.length > 1 ? ` +${maintNow.length - 1}` : ""} until ${clockTime(maintNow[0].endsAt)} · notifications muted` : null,
-    loadingNow ? null : `${fleet.online}/${fleet.total} devices online`,
+    L.loaded.instances !== "ok" ? null : `${fleet.online}/${fleet.total} devices online`,
     guestsNow.length ? `${guestsNow.filter((g) => g.status === "running").length}/${guestsNow.length} guests running` : null,
     monitorsNow.length ? `${monitorsNow.filter((m) => m.status === "up").length}/${monitorsNow.length} monitors up` : null,
     fleet.paused.length ? `${fleet.paused.length} paused (not counted)` : null,
@@ -506,7 +508,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                   <span className={`dot ${a.severity}`} style={{ marginTop: 5 }} />
                   <div style={{ minWidth: 0 }}>
                     <div className="t">{a.title}</div>
-                    <div className="sub clamp">{a.instanceId}{a.detail ? ` · ${a.detail}` : ""}</div>
+                    <div className="sub clamp" title={a.detail ?? undefined}>{[a.title.includes(a.instanceId) ? "" : a.instanceId, plainDetail(a.detail)].filter(Boolean).join(" · ")}</div>
                   </div>
                   <span className="when sub">{ago(a.since * 1000, now)}</span>
                 </div>
@@ -527,7 +529,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                 </div>
               ))}
               {trim >= 2 && L.instances.length > deviceRows.length && <div className="sub more" {...press(() => L.go("instances"))}>{L.instances.length - deviceRows.length} more {L.instances.length - deviceRows.length === 1 ? "device is" : "devices are"} fine</div>}
-              {L.instances.length === 0 && <div className="sub">No devices yet.</div>}
+              {L.instances.length === 0 && <div className="sub">{L.loaded.instances === "loading" ? "Loading devices…" : L.loaded.instances === "failed" ? "The device list could not be loaded. Lumina keeps trying." : "No devices yet."}</div>}
             </div>
           </section>
 

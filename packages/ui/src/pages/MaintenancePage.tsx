@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, type MaintenanceWindow, type ScheduleRow, type ScheduleTarget } from "../api";
 import { useLumina } from "../context";
+import { ask } from "../components/Dialog";
 import { clockTime, dateTime, duration, fromLocalInput, toLocalInput } from "../format";
 
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -96,7 +97,7 @@ export function MaintenancePage() {
                     <td>{w.name}</td><td className="sub">{scopeText(w.scope)}</td><td>{dateTime(w.startTs)}</td><td>{duration(w.durationS)}</td><td>{REPEAT[w.repeat]}</td>
                     {L.can.admin && <td><div className="actions">
                       <button className="btn sm" onClick={() => setEditing(w)}>Edit</button>
-                      <button className="btn sm danger" onClick={() => { if (confirm(`Delete "${w.name}"?`)) void run(() => api.deleteWindow(w.id)); }}>Delete</button>
+                      <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the maintenance window "${w.name}"?`, confirm: "Delete", danger: true })) void run(() => api.deleteWindow(w.id)); }}>Delete</button>
                     </div></td>}
                   </tr>
                 ))}
@@ -135,7 +136,7 @@ function WindowForm({ initial, onClose, onSaved }: { initial: MaintenanceWindow 
     try { if (initial) await api.updateWindow(initial.id, body); else await api.createWindow(body); notify("Saved"); onSaved(); } catch (x) { setError(err(x)); }
   }
   return (
-    <form className="subpanel stack" onSubmit={save}>
+    <form data-unsaved="the maintenance window" className="subpanel stack" onSubmit={save}>
       <div className="row"><input className="field" required placeholder="Name, e.g. Nightly backups" maxLength={80} style={{ flex: 1, minWidth: 220 }} value={name} onChange={(e) => setName(e.target.value)} /></div>
       <ScopePicker value={scope} onChange={setScope} />
       <div className="row">
@@ -185,9 +186,9 @@ function ScheduledActions() {
                   <td>{r.nextRun ? dateTime(r.nextRun) : <span className="sub">—</span>}</td>
                   <td className="sub" title={r.lastMessage ?? ""} style={{ whiteSpace: "normal", maxWidth: 260 }}>{r.lastRunTs ? `${dateTime(r.lastRunTs)} · ${r.lastStatus}` : "never"}{r.lastStatus === "failed" && r.lastMessage ? ` — ${r.lastMessage.replace(/^proxmox \w+ \S+ -> \d+ /, "")}` : ""}</td>
                   {L.can.admin && <td><div className="actions">
-                    <button className="btn sm" onClick={() => { if (confirm(`Run "${r.name}" now?`)) void act(() => api.runScheduleNow(r.id), "Ran it"); }}>Run now</button>
+                    <button className="btn sm" onClick={async () => { if (await ask({ title: `Run "${r.name}" now?`, body: <span>It runs once now; its schedule does not change.</span>, confirm: "Run now" })) void act(() => api.runScheduleNow(r.id), "Ran it"); }}>Run now</button>
                     <button className="btn sm" onClick={() => void act(() => api.setScheduleEnabled(r.id, !r.enabled))}>{r.enabled ? "Pause" : "Resume"}</button>
-                    <button className="btn sm danger" onClick={() => { if (confirm(`Delete "${r.name}"?`)) void act(() => api.deleteSchedule(r.id)); }}>Delete</button>
+                    <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the scheduled action "${r.name}"?`, confirm: "Delete", danger: true })) void act(() => api.deleteSchedule(r.id)); }}>Delete</button>
                   </div></td>}
                 </tr>
               ))}
@@ -195,7 +196,7 @@ function ScheduledActions() {
           </table>
         </div>
       )}
-      <div className="hint" style={{ marginTop: 8 }}>Only safe actions can be scheduled: snapshots, backups and start, stop and reboot for guests, and iLO power on or a graceful shutdown. Hard resets stay manual. If Lumina is not running at the scheduled time the run is skipped, not made up later.</div>
+      <div className="hint" style={{ marginTop: 8 }}>Scheduled actions never delete anything. For guests they can take snapshots and backups, start, reboot or stop; stop is a hard stop, like pulling the plug, so the guest system is not shut down first. Servers can be powered on or shut down gracefully; hard resets stay manual. If Lumina is not running at the scheduled time the run is skipped, not made up later.</div>
     </section>
   );
 }
@@ -249,7 +250,7 @@ function ScheduleForm({ onSaved }: { onSaved: () => void }) {
 
   if (targets.length === 0) return <div className="subpanel hint">Loading what can be scheduled…</div>;
   return (
-    <form className="subpanel stack" onSubmit={save}>
+    <form data-unsaved="the scheduled action" className="subpanel stack" onSubmit={save}>
       <div className="row" style={{ alignItems: "flex-end" }}>
         <label className="stack" style={{ gap: 4 }}><span className="sub">Device</span><select className="field" value={instanceId} onChange={(e) => { setInstanceId(e.target.value); setActionId(targets.find((t) => t.instanceId === e.target.value)?.actions[0]?.id ?? ""); setGuestKey(""); }}>{targets.map((t) => <option key={t.instanceId} value={t.instanceId}>{t.instanceId}</option>)}</select></label>
         <label className="stack" style={{ gap: 4 }}><span className="sub">Action</span><select className="field" value={actionId} onChange={(e) => setActionId(e.target.value)}>{target?.actions.map((a) => <option key={a.id} value={a.id}>{a.label}{a.dangerous ? " ⚠" : ""}</option>)}</select></label>

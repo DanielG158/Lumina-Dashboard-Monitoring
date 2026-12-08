@@ -54,14 +54,17 @@ export function EnergyPage() {
   const load = useCallback(() => api.energy(range, tz, period).then((d) => { setData(d); setError(null); }).catch((e) => setError(err(e))), [range, tz, period]);
   useEffect(() => { void load(); const t = setInterval(() => void load(), 60_000); return () => clearInterval(t); }, [load]);
 
-  // The first time an admin opens this page, remember their time zone so "today" and billing days line up with their clock.
-  useEffect(() => {
-    if (!L.can.admin) return;
-    api.energySettings().then(({ settings }) => {
-      if (settings.timezone === null) api.saveEnergySettings({ ...settings, timezone: tz }).then(() => { L.notify(`Time zone set to ${tz} from your browser (change it under Prices and settings)`); void load(); }).catch(() => undefined);
-    }).catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [L.can.admin]);
+  // No time zone yet: offer the browser's instead of saving it on a visit, since a wall screen or a phone abroad may be set differently.
+  const [tzUnset, setTzUnset] = useState(false);
+  const checkTz = useCallback(() => { if (L.can.admin) api.energySettings().then(({ settings }) => setTzUnset(settings.timezone === null)).catch(() => undefined); }, [L.can.admin]);
+  useEffect(checkTz, [checkTz]);
+  async function adoptBrowserTz() {
+    try {
+      const { settings } = await api.energySettings();
+      await api.saveEnergySettings({ ...settings, timezone: tz });
+      setTzUnset(false); L.notify(`Energy days now follow ${tz}`); void load();
+    } catch (e) { L.notify(err(e), true); }
+  }
 
   const c = data?.currency;
   const today = toDateInput(Date.now() / 1000);
@@ -101,6 +104,13 @@ export function EnergyPage() {
       )}
 
       {error && <div className="error">{error}</div>}
+      {tzUnset && !showSettings && (
+        <div className="panel row" style={{ flexWrap: "wrap", gap: 10 }}>
+          <span style={{ flex: 1, minWidth: 220 }}>No time zone is set, so days and billing cycles are counted in {data?.timezone ?? "the server's time zone"}. Your browser is set to <b>{tz}</b>.</span>
+          <button className="btn sm primary" onClick={() => void adoptBrowserTz()}>Use {tz}</button>
+          <button className="btn sm" onClick={() => setShowSettings(true)}>Choose another</button>
+        </div>
+      )}
       {data?.settingsNote && <div className="panel empty">{data.settingsNote}</div>}
 
       {data && c && !data.settingsNote && (
@@ -185,7 +195,7 @@ export function EnergyPage() {
         </>
       )}
 
-      {showSettings && L.can.admin && <PriceSettings tz={tz} range={range} period={period} current={data} onSaved={() => void load()} />}
+      {showSettings && L.can.admin && <PriceSettings tz={tz} range={range} period={period} current={data} onSaved={() => { void load(); checkTz(); }} />}
     </div>
   );
 }

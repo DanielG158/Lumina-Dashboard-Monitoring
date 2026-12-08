@@ -171,7 +171,7 @@ The Energy tab turns the power readings Lumina already records into kWh and mone
 - **Tariff:** one flat price per kWh (default Rp 1,661); **time-of-day** rules (days, start and end time, price, overnight rules supported, first match wins, plus a default price); or **progressive blocks** per billing cycle (for example the first 900 kWh at one price, the rest at another).
 - **Fixed monthly charge**, **tax or levy %** (applied to energy plus the fixed charge), **billing cycle start day** (1 to 28) and an optional **monthly budget** that raises an alert when exceeded or on course to be.
 - **Currency:** symbol, code, number format (for example id-ID or en-US), decimals and symbol position.
-- **Time zone** (decides when a day starts and which hours are night). It is set from your browser the first time an admin opens the page.
+- **Time zone** (decides when a day starts and which hours are night). Until one is chosen, the page offers your browser's time zone with a **Use** button; opening the page never changes it by itself.
 - **Preview** shows what the usage would have cost with unsaved settings, next to the saved settings, without saving.
 
 Periods: today, yesterday, 7 days, 30 days, this billing cycle (with a month-end projection) and last cycle. The monthly fee and tax appear only in billing-cycle views.
