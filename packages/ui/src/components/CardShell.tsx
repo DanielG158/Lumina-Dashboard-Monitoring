@@ -6,7 +6,7 @@ import { instanceDot, isRetrying, isStale, plainError } from "../status";
 import { ask } from "./Dialog";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { HistorySection } from "./charts";
-import { ModuleIcon } from "./Icons";
+import { Icon, ModuleIcon } from "./Icons";
 
 export interface CardProps {
   instance: InstanceUpdate;
@@ -76,13 +76,13 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
           {instance.instanceId}
           <span className="tag">{tag}</span>
           {instance.protected && <span className="tag" title="Protected: nothing on it can be stopped, restarted or deleted from Lumina" style={{ borderColor: "var(--accent)" }}>protected</span>}
-          <span className="chevron" style={{ marginLeft: 2 }}>{open ? "▾" : "▸"}</span>
+          <span className="chevron" style={{ marginLeft: 2 }}><Icon name={open ? "chev-down" : "chev-right"} size={14} /></span>
         </button>
         <span className="card-summary">{summarize(instance)}</span>
         <div className="card-tools">
           <span className="meta">{remote ? `${remote.label} · ${instance.at ? ago(instance.at) : "no data yet"}` : instance.enabled ? `${ago(instance.at)} · every ${every(instance.intervalMs)}` : "paused"}</span>
           {!remote && can.operate && instance.enabled && (
-            <button className="btn sm icon" title="Refresh now" disabled={busy} onClick={() => run("refresh", () => api.refresh(instance.instanceId))}>⟳</button>
+            <button className="btn sm icon" title="Refresh now" disabled={busy} onClick={() => run("refresh", () => api.refresh(instance.instanceId))}><Icon name="refresh" size={14} /></button>
           )}
           {!remote && can.admin && (
             <>
@@ -101,8 +101,8 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
                     await run("protect", async () => { await api.setProtected(instance.instanceId, !instance.protected); await reloadInstances(); notify(instance.protected ? "Unprotected" : "Protected: stop, restart and delete actions are switched off"); });
                   })();
                 }}>{instance.protected ? "Unprotect" : "Protect"}</button>
-              <button className="btn sm icon" title="Move up" disabled={busy || idx <= 0} onClick={() => move(-1)}>▲</button>
-              <button className="btn sm icon" title="Move down" disabled={busy || idx === ids.length - 1} onClick={() => move(1)}>▼</button>
+              <button className="btn sm icon" title="Move up" disabled={busy || idx <= 0} onClick={() => move(-1)}><Icon name="chev-up" size={14} /></button>
+              <button className="btn sm icon" title="Move down" disabled={busy || idx === ids.length - 1} onClick={() => move(1)}><Icon name="chev-down" size={14} /></button>
               <button className="btn sm" onClick={() => edit(instance.instanceId)}>Edit</button>
               <button
                 className="btn sm danger"

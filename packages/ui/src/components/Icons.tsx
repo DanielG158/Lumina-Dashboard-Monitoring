@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-/** Lumina mark: a sun-like burst on an accent gradient. */
+/** The Lumina mark. */
 export function LuminaMark({ size = 30 }: { size?: number }) {
   // The Lumina mark: a navy gate holding rising bars of light. Drawn at 548 x 648; `size` is the height.
   return (
@@ -35,6 +35,11 @@ const PATHS: Record<string, ReactNode> = {
   wrench: <path d="M14.5 6.5a4 4 0 0 0-5.2 5.2L3.5 17.5a2.1 2.1 0 0 0 3 3l5.8-5.8a4 4 0 0 0 5.2-5.2l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6Z" />,
   gear: (<><circle cx="12" cy="12" r="3" /><path d="M19 12a7 7 0 0 0-.1-1.3l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2.3-1.3L14 3h-4l-.3 2.4a7 7 0 0 0-2.3 1.3l-2.3-.9-2 3.4 2 1.5a7 7 0 0 0 0 2.6l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2.3 1.3L10 21h4l.3-2.4a7 7 0 0 0 2.3-1.3l2.3.9 2-3.4-2-1.5c.07-.42.1-.86.1-1.3Z" /></>),
   list: (<><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" /></>),
+  "chev-right": <path d="m9 6 6 6-6 6" />,
+  "chev-down": <path d="m6 9 6 6 6-6" />,
+  "chev-left": <path d="m15 6-6 6 6 6" />,
+  "chev-up": <path d="m6 15 6-6 6 6" />,
+  refresh: (<><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v4.5h-4.5" /></>),
   default: (<><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M9 12h6" /></>),
 };
 

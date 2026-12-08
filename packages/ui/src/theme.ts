@@ -5,8 +5,8 @@ export interface ThemeDef {
 }
 
 export const THEMES: ThemeDef[] = [
-  { id: "dark", name: "Dark", swatch: ["#14121f", "#191c24", "#9d8cf7"] },
-  { id: "light", name: "Light", swatch: ["#2a2350", "#ffffff", "#6b4fd8"] },
+  { id: "light", name: "Light paper", swatch: ["#f5f4f6", "#16181a", "#dcddf3"] },
+  { id: "dark", name: "Dark press", swatch: ["#141518", "#ecebe7", "#34366a"] },
   { id: "catppuccin", name: "Catppuccin", swatch: ["#1e1e2e", "#313244", "#cba6f7"] },
   { id: "nord", name: "Nord", swatch: ["#2e3440", "#3b4252", "#88c0d0"] },
 ];
@@ -23,7 +23,9 @@ function write(key: string, value: string | null) {
 
 export function getTheme(): string {
   const t = read(KEY_THEME);
-  return THEMES.some((x) => x.id === t) ? (t as string) : "dark";
+  if (THEMES.some((x) => x.id === t)) return t as string;
+  // No choice saved in this browser yet: follow the device's light or dark setting.
+  try { return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"; } catch { return "dark"; }
 }
 export function getAccent(): string | null {
   const a = read(KEY_ACCENT);
