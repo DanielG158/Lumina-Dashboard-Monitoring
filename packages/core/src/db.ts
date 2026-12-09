@@ -71,9 +71,13 @@ export interface ChannelRow {
   config: Record<string, string>;
   enabled: boolean;
   minSeverity: "info" | "warning" | "critical";
+  /** "normal": ordinary alerts only; "both": ordinary alerts and escalations; "escalation": escalations only */
+  route: ChannelRoute;
   lastError: string | null;
   lastSentAt: number | null;
 }
+
+export type ChannelRoute = "normal" | "both" | "escalation";
 
 export type Store = ReturnType<typeof openDb>;
 
@@ -230,6 +234,9 @@ export function openDb(path: string) {
   const eventCols = (db.prepare("PRAGMA table_info(events)").all() as { name: string }[]).map((c) => c.name);
   if (!eventCols.includes("notified")) db.exec("ALTER TABLE events ADD COLUMN notified INTEGER NOT NULL DEFAULT 1");
 
+  const channelCols = (db.prepare("PRAGMA table_info(channels)").all() as { name: string }[]).map((c) => c.name);
+  if (!channelCols.includes("route")) db.exec("ALTER TABLE channels ADD COLUMN route TEXT NOT NULL DEFAULT 'normal'");
+
   const cols = (db.prepare("PRAGMA table_info(module_instances)").all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes("poll_interval_ms")) db.exec("ALTER TABLE module_instances ADD COLUMN poll_interval_ms INTEGER");
   if (!cols.includes("enabled")) db.exec("ALTER TABLE module_instances ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
@@ -277,9 +284,9 @@ export function openDb(path: string) {
     enabled: r.enabled === 1, lastRunTs: r.last_run_ts, lastStatus: r.last_status, lastMessage: r.last_message, createdBy: r.created_by,
   });
 
-  type RawChannel = { id: number; name: string; type: string; config: string; enabled: number; min_severity: ChannelRow["minSeverity"]; last_error: string | null; last_sent_at: number | null };
+  type RawChannel = { id: number; name: string; type: string; config: string; enabled: number; min_severity: ChannelRow["minSeverity"]; route: string | null; last_error: string | null; last_sent_at: number | null };
   const toChannel = (r: RawChannel): ChannelRow => ({
-    id: r.id, name: r.name, type: r.type, config: open(r.config), enabled: r.enabled === 1, minSeverity: r.min_severity, lastError: r.last_error, lastSentAt: r.last_sent_at,
+    id: r.id, name: r.name, type: r.type, config: open(r.config), enabled: r.enabled === 1, minSeverity: r.min_severity, route: r.route === "both" || r.route === "escalation" ? r.route : "normal", lastError: r.last_error, lastSentAt: r.last_sent_at,
   });
 
   const now = () => Math.floor(Date.now() / 1000);
@@ -469,11 +476,11 @@ export function openDb(path: string) {
         const r = db.prepare("SELECT * FROM channels WHERE id = ?").get(id) as RawChannel | undefined;
         return r && toChannel(r);
       },
-      create: (c: { name: string; type: string; config: unknown; enabled: boolean; minSeverity: string }) =>
-        Number(db.prepare("INSERT INTO channels (name, type, config, enabled, min_severity) VALUES (?, ?, ?, ?, ?)")
-          .run(c.name, c.type, seal(c.config), c.enabled ? 1 : 0, c.minSeverity).lastInsertRowid),
-      update: (id: number, c: { name: string; config: unknown; enabled: boolean; minSeverity: string }) =>
-        db.prepare("UPDATE channels SET name = ?, config = ?, enabled = ?, min_severity = ? WHERE id = ?").run(c.name, seal(c.config), c.enabled ? 1 : 0, c.minSeverity, id),
+      create: (c: { name: string; type: string; config: unknown; enabled: boolean; minSeverity: string; route?: ChannelRoute }) =>
+        Number(db.prepare("INSERT INTO channels (name, type, config, enabled, min_severity, route) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(c.name, c.type, seal(c.config), c.enabled ? 1 : 0, c.minSeverity, c.route ?? "normal").lastInsertRowid),
+      update: (id: number, c: { name: string; config: unknown; enabled: boolean; minSeverity: string; route?: ChannelRoute }) =>
+        db.prepare("UPDATE channels SET name = ?, config = ?, enabled = ?, min_severity = ?, route = COALESCE(?, route) WHERE id = ?").run(c.name, seal(c.config), c.enabled ? 1 : 0, c.minSeverity, c.route ?? null, id),
       delete: (id: number) => db.prepare("DELETE FROM channels WHERE id = ?").run(id),
       recordResult: (id: number, error: string | null) =>
         db.prepare("UPDATE channels SET last_error = ?, last_sent_at = ? WHERE id = ?").run(error, now(), id),

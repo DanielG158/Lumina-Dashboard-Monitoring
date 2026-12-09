@@ -214,6 +214,12 @@ You see its devices and alerts here, and its alerts are raised here too, so your
 
 A problem must persist for a couple of polls before it is raised (adjustable under Settings → General), so a single dropped reading does not wake you up. Resolved alerts send a "resolved" message too.
 
+**Alert dependencies.** When you add or edit a device, *Depends on* names the device it is reached through: a router, a switch or a VPN. While that one is down, the alerts of everything behind it are recorded but not sent, so a router failure is one message that lists what sits behind it, instead of one per device. Whatever is still broken a moment after the router is back is reported then; what recovered with it is never mentioned.
+
+**Quiet hours** (Settings → Notifications). Between the times you set, messages wait. Critical alerts can still go out at once, or you can let everything wait. When the quiet hours end, you get one summary: what is still broken, and what came and went in the night.
+
+**Escalation** (Settings → Notifications). When nobody acknowledges a problem within the time you set (default 15 minutes, critical problems), it is sent once to the channels marked *Alerts and escalations* or *Escalations only*, for example a colleague's Telegram. Acknowledging the problem on the Alerts page stops it.
+
 ## Who can do what
 
 - **Anyone** who can reach the page can view it, with sensitive details (serial numbers, addresses, logs) hidden. You can turn this off under Settings → General, and everyone then has to sign in.

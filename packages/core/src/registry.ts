@@ -230,6 +230,13 @@ export class ModuleRegistry {
     this.io.to("anon").emit("module:update", this.redact(state));
   }
 
+  /** For alert dependencies: is this instance running and failing its polls right now, and how often is it asked. */
+  health(instanceId: string): { failing: boolean; intervalMs: number } | null {
+    const e = this.running.get(instanceId);
+    if (!e || this.meta.get(instanceId)?.enabled === false) return null;
+    return { failing: e.failures > 0, intervalMs: e.intervalMs };
+  }
+
   async refresh(instanceId: string) {
     const entry = this.running.get(instanceId);
     if (!entry) throw new Error(`instance not running: ${instanceId}`);

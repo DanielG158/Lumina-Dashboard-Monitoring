@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import qrcode from "qrcode-generator";
-import { api, type AppSettings, type Channel, type ChannelType, type ServerInfo, type UserInfo } from "../api";
+import { api, type AlertRules, type AppSettings, type Channel, type ChannelRoute, type ChannelType, type ServerInfo, type UserInfo } from "../api";
 import { readJsonFile, waitForServer } from "../components/AuthDialogs";
 import { ask } from "../components/Dialog";
 import { okToLeave } from "../unsaved";
@@ -153,11 +153,79 @@ function Server() {
   );
 }
 
+const ROUTES: [ChannelRoute, string][] = [["normal", "Alerts only"], ["both", "Alerts and escalations"], ["escalation", "Escalations only"]];
+
+/** Quiet hours and escalation: when people are told, and who is told when nobody reacts. */
+function AlertRulesForm({ channels }: { channels: Channel[] | null }) {
+  const { notify } = useLumina();
+  const [r, setR] = useState<AlertRules | null>(null);
+  useEffect(() => { api.alertRules().then(setR).catch((e) => notify(err(e), true)); }, [notify]);
+  if (!r) return <div className="empty">Loading…</div>;
+  const q = r.quietHours, e = r.escalation;
+  const setQ = (p: Partial<AlertRules["quietHours"]>) => setR({ ...r, quietHours: { ...q, ...p } });
+  const setE = (p: Partial<AlertRules["escalation"]>) => setR({ ...r, escalation: { ...e, ...p } });
+  const escalationChannels = (channels ?? []).filter((c) => c.enabled && c.route && c.route !== "normal");
+  async function save(ev: FormEvent) {
+    ev.preventDefault();
+    try {
+      const res = await api.saveAlertRules({ quietHours: { ...q, timezone: q.timezone?.trim() || null }, escalation: e });
+      setR({ ...r!, quietNow: res.quietNow });
+      notify("Alert rules saved");
+    } catch (x) { notify(err(x), true); }
+  }
+  return (
+    <form data-unsaved="the alert rules" className="stack" onSubmit={save}>
+      <h3 style={{ margin: 0 }}>Quiet hours</h3>
+      <label className="row"><input type="checkbox" checked={q.enabled} onChange={(x) => setQ({ enabled: x.target.checked })} /> Hold back messages at night{r.quietNow && q.enabled ? <span className="tag" style={{ marginLeft: 6 }}>quiet now</span> : null}</label>
+      {q.enabled && (
+        <>
+          <div className="row" style={{ alignItems: "flex-start" }}>
+            <Field label="From"><input className="field" required pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" placeholder="22:00" value={q.from} onChange={(x) => setQ({ from: x.target.value })} /></Field>
+            <Field label="Until"><input className="field" required pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" placeholder="07:00" value={q.to} onChange={(x) => setQ({ to: x.target.value })} /></Field>
+            <Field label="During quiet hours">
+              <select className="field" value={q.letThrough} onChange={(x) => setQ({ letThrough: x.target.value as "critical" | "none" })}>
+                <option value="critical">Critical alerts still go out</option>
+                <option value="none">Everything waits</option>
+              </select>
+            </Field>
+          </div>
+          <Field label="Time zone (optional)" help={`Leave empty to use ${r.siteTimezone ? `the Energy page's time zone (${r.siteTimezone})` : "the server's clock"}. For example Asia/Jakarta.`}>
+            <input className="field" maxLength={60} value={q.timezone ?? ""} placeholder={r.siteTimezone ?? "server time"} onChange={(x) => setQ({ timezone: x.target.value })} />
+          </Field>
+          <div className="hint">Use the 24-hour clock. What is held back is sent as one summary when the quiet hours end: what is still broken, and what came and went in the night.</div>
+        </>
+      )}
+
+      <h3 style={{ margin: "8px 0 0" }}>Escalation</h3>
+      <label className="row"><input type="checkbox" checked={e.enabled} onChange={(x) => setE({ enabled: x.target.checked })} /> When nobody acknowledges a problem in time, tell the escalation channels</label>
+      {e.enabled && (
+        <>
+          <div className="row" style={{ alignItems: "flex-start" }}>
+            <Field label="After (minutes)"><input className="field" type="number" min={1} max={1440} required value={e.afterMinutes} onChange={(x) => setE({ afterMinutes: Number(x.target.value) })} /></Field>
+            <Field label="For">
+              <select className="field" value={e.minSeverity} onChange={(x) => setE({ minSeverity: x.target.value as "warning" | "critical" })}>
+                <option value="critical">Critical problems</option>
+                <option value="warning">Warnings and critical problems</option>
+              </select>
+            </Field>
+          </div>
+          <div className={escalationChannels.length ? "hint" : "hint warn"}>
+            {escalationChannels.length
+              ? <>Escalations go to: {escalationChannels.map((c) => c.name).join(", ")}. Each problem is escalated once. Acknowledging it on the Alerts page stops that.</>
+              : <>No channel gets escalations yet. Edit a channel below and choose "Alerts and escalations" or "Escalations only".</>}
+          </div>
+        </>
+      )}
+      <div><button className="btn primary">Save alert rules</button></div>
+    </form>
+  );
+}
+
 function Notifications() {
   const { notify } = useLumina();
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [types, setTypes] = useState<ChannelType[]>([]);
-  const [form, setForm] = useState<{ id?: number; type: string; name: string; minSeverity: string; enabled: boolean; config: Record<string, string>; secretsSet: string[] } | null>(null);
+  const [form, setForm] = useState<{ id?: number; type: string; name: string; minSeverity: string; route: ChannelRoute; enabled: boolean; config: Record<string, string>; secretsSet: string[] } | null>(null);
   const load = () => Promise.all([api.channels(), api.channelTypes()]).then(([c, t]) => { setChannels(c); setTypes(t); }).catch((e) => notify(err(e), true));
   useEffect(() => { void load(); // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -166,7 +234,7 @@ function Notifications() {
   async function save(e: FormEvent) {
     e.preventDefault();
     if (!form) return;
-    const body = { name: form.name, type: form.type, enabled: form.enabled, minSeverity: form.minSeverity, config: form.config };
+    const body = { name: form.name, type: form.type, enabled: form.enabled, minSeverity: form.minSeverity, route: form.route, config: form.config };
     try {
       if (form.id) await api.updateChannel(form.id, body); else await api.addChannel(body);
       setForm(null);
@@ -184,22 +252,26 @@ function Notifications() {
 
   return (
     <div className="stack" style={{ maxWidth: 760 }}>
-      <div className="hint">When an alert is raised or resolved, Lumina sends a message to every enabled channel whose minimum severity it meets. Use <b>ntfy</b> for push notifications to an iOS or Android phone.</div>
+      <AlertRulesForm channels={channels} />
+      <h3 style={{ margin: "8px 0 0" }}>Channels</h3>
+      <div className="hint">When an alert is raised or resolved, Lumina sends a message to every enabled channel whose minimum severity it meets. Channels kept for escalations only get just those. Use <b>ntfy</b> for push notifications to an iOS or Android phone.</div>
       {channels?.length === 0 && <div className="empty">No channels yet.</div>}
       {channels?.map((c) => (
         <div key={c.id} className="subpanel row" style={{ marginTop: 0 }}>
           <span className={`dot ${c.lastError ? "down" : c.enabled ? "up" : "unknown"}`} />
           <div style={{ flex: 1, minWidth: 180 }}>
             <b>{c.name}</b> <span className="tag">{types.find((t) => t.id === c.type)?.name ?? c.type}</span> <span className="tag">{c.minSeverity}+</span>
+            {c.route === "both" && <span className="tag">+ escalations</span>}
+            {c.route === "escalation" && <span className="tag">escalations only</span>}
             {!c.enabled && <span className="tag">off</span>}
             {c.lastError && <div className="error" style={{ marginTop: 2 }}>Last send failed: {c.lastError}</div>}
           </div>
           <button className="btn sm" onClick={() => void test(c)}>Send test</button>
-          <button className="btn sm" onClick={() => setForm({ id: c.id, type: c.type, name: c.name, minSeverity: c.minSeverity, enabled: c.enabled, config: { ...c.config }, secretsSet: c.secretsSet })}>Edit</button>
+          <button className="btn sm" onClick={() => setForm({ id: c.id, type: c.type, name: c.name, minSeverity: c.minSeverity, route: c.route ?? "normal", enabled: c.enabled, config: { ...c.config }, secretsSet: c.secretsSet })}>Edit</button>
           <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the notification channel "${c.name}"?`, body: <span>Alerts are no longer sent through it.</span>, confirm: "Delete", danger: true })) { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); } }}>Delete</button>
         </div>
       ))}
-      {!form && <div><button className="btn primary" onClick={() => setForm({ type: types[0]?.id ?? "discord", name: "", minSeverity: "warning", enabled: true, config: {}, secretsSet: [] })}>+ Add channel</button></div>}
+      {!form && <div><button className="btn primary" onClick={() => setForm({ type: types[0]?.id ?? "discord", name: "", minSeverity: "warning", route: "normal", enabled: true, config: {}, secretsSet: [] })}>+ Add channel</button></div>}
       {form && def && (
         <form data-unsaved="the notification channel" className="panel stack" onSubmit={save}>
           <h3 style={{ margin: 0 }}>{form.id ? "Edit channel" : "New channel"}</h3>
@@ -207,6 +279,7 @@ function Notifications() {
             <Field label="Type"><select className="field" disabled={!!form.id} value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value, config: {}, secretsSet: [] })}>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
             <Field label="Name"><input className="field" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
             <Field label="Send"><select className="field" value={form.minSeverity} onChange={(e) => setForm({ ...form, minSeverity: e.target.value })}><option value="info">Everything</option><option value="warning">Warnings and critical</option><option value="critical">Critical only</option></select></Field>
+            <Field label="Use for"><select className="field" value={form.route} onChange={(e) => setForm({ ...form, route: e.target.value as ChannelRoute })}>{ROUTES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
           </div>
           {def.fields.map((f) => (
             <Field key={f.key} label={f.label} help={f.help}>

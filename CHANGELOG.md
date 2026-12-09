@@ -2,6 +2,11 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.24.0 — 2026-12-09
+- Alert dependencies: a device can depend on another (a router, switch or VPN). While that one is down, alerts behind it are held back, so one failure is one message.
+- Quiet hours: messages below the level you choose wait until morning and arrive as one summary.
+- Escalation: a problem nobody acknowledges in time goes to the channels you pick for escalations.
+
 ## 1.23.2 — 2026-12-09
 - Restarts and updates take a moment instead of hanging for 90 seconds while a dashboard is open.
 

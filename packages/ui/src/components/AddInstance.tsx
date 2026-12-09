@@ -34,6 +34,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
   const [named, setNamed] = useState(Boolean(editing));
   const [values, setValues] = useState<Values>(() => defaults(mod?.fields ?? []));
   const [pollSec, setPollSec] = useState("");
+  const [dependsOn, setDependsOn] = useState("");
   const [loading, setLoading] = useState(Boolean(editing));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +44,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
     if (!editing) return;
     let cancelled = false;
     api.getConfig(editing)
-      .then(({ moduleId: mid, config, pollIntervalSec }) => {
+      .then(({ moduleId: mid, config, pollIntervalSec, dependsOn: parent }) => {
         if (cancelled) return;
         const fields = modules.find((m) => m.id === mid)?.fields ?? [];
         const next = defaults(fields);
@@ -54,6 +55,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
         setModuleId(mid);
         setValues(next);
         setPollSec(pollIntervalSec ? String(pollIntervalSec) : "");
+        setDependsOn(parent ?? "");
       })
       .catch((err) => !cancelled && setError(err instanceof Error ? err.message : String(err)))
       .finally(() => !cancelled && setLoading(false));
@@ -89,10 +91,10 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
         let current = editing;
         // The name is changed first (history, alerts and schedules follow it), then the settings are saved under the new name.
         if (newName && newName !== editing) { await api.renameInstance(editing, newName); current = newName; }
-        await api.updateInstance(current, config, poll);
+        await api.updateInstance(current, config, poll, dependsOn || null);
         onDone(current === editing ? `${editing} updated` : `Renamed to ${current} and updated`);
       } else {
-        await api.addInstance(mod.id, instanceId.trim(), config, poll);
+        await api.addInstance(mod.id, instanceId.trim(), config, poll, dependsOn || null);
         onDone("Device added");
       }
     } catch (err) {
@@ -195,6 +197,16 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
                 onChange={(e) => setPollSec(e.target.value)}
               />
               <small>Leave blank for the default. Lowest allowed: {Math.ceil(mod.minPollIntervalMs / 1000)} s. Slow devices like iLO are gentler at 15 s or more.</small>
+            </label>
+          )}
+          {instances.some((i) => i.instanceId !== editing) && (
+            <label>
+              Depends on
+              <select value={dependsOn} onChange={(e) => setDependsOn(e.target.value)}>
+                <option value="">Nothing</option>
+                {instances.filter((i) => i.instanceId !== editing && !i.remote).map((i) => <option key={i.instanceId} value={i.instanceId}>{i.instanceId}</option>)}
+              </select>
+              <small>The device this one is reached through, such as a router, switch or VPN. While that one is down, this device's alerts are held back, so you get one message instead of one per device.</small>
             </label>
           )}
           <div className="full">

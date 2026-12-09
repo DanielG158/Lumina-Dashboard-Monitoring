@@ -37,6 +37,7 @@ import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } fr
 import { connect as tlsConnect } from "node:tls";
 import { DEFAULT_CONFIG, applyPendingRestore, dataDir, dbPath, ensureDataDir, envOverrides, loadServerConfig, quarantineConfig, readFileConfig, restartSupported, saveFileConfig } from "./config.js";
 import { createBackup, openBackup, stageRestore, type BackupBundle } from "./backup.js";
+import { EscalationBody, QuietHoursBody, createEscalation, createQuietGate, escalation, quietHours } from "./rules.js";
 import { PUBLIC_PATHS, clientIp, createAuth, parseCookies, registerAuthRoutes, requireRole } from "./auth.js";
 
 process.umask(0o077); // everything Lumina writes (database, key, certificates, config) is private to its own user
@@ -126,7 +127,34 @@ registry.redact = redactState;
 
 const notifier = createNotifier(store, app.log);
 const maintenance = new Maintenance(store, io);
-const engine = new AlertEngine(store, io, (n) => notifier.send(n), () => ({ confirmPolls: settings().alertConfirmPolls, muted: settings().muted }), (id) => maintenance.activeFor(id));
+/** The time zone people mean when they type a time (reminders, quiet hours) without naming one: the Energy page's, else the server's. */
+const siteTz = () => store.settings.get<{ timezone?: string | null } | null>("energy", null)?.timezone || null;
+// Quiet hours sit in front of every ordinary message (alerts and scheduled actions); escalations go to their own channels.
+const gate = createQuietGate(store, (n) => notifier.send(n), () => engine.active(), siteTz);
+
+// Alert dependencies: "this device sits behind that one" (stored as device -> the one it depends on).
+const dependsOn = () => store.settings.get<Record<string, string>>("dependsOn", {});
+const setDependsOn = (map: Record<string, string>) => { store.settings.set("dependsOn", map); io.emit("instances:reordered"); };
+/** Why this choice of parent can't be saved (null: it can). */
+function dependencyProblem(id: string, parent: string): string | null {
+  if (parent === id) return "A device can't depend on itself";
+  if (!store.instances.get(parent)) return `There is no device called "${parent}"`;
+  const map = dependsOn();
+  for (let cur: string | undefined = parent, n = 0; cur && n < 64; cur = map[cur], n++) if (cur === id) return `${parent} already depends on ${id}, so ${id} can't depend on it`;
+  return null;
+}
+const engine = new AlertEngine(store, io, (n) => gate.send(n), () => ({ confirmPolls: settings().alertConfirmPolls, muted: settings().muted }), (id) => maintenance.activeFor(id), {
+  parentOf: (id) => dependsOn()[id] ?? null,
+  childrenOf: (id) => Object.entries(dependsOn()).filter(([, p]) => p === id).map(([c]) => c),
+  failing: (id) => registry.health(id)?.failing ?? false,
+  // long enough for the device it depends on to fail a poll too: two of its intervals, between 30 s and 5 min
+  graceSec: (id) => {
+    const parent = dependsOn()[id];
+    const ms = (parent && registry.health(parent)?.intervalMs) || 30_000;
+    return Math.min(300, Math.max(30, Math.round((2 * ms) / 1000)));
+  },
+});
+const escalate = createEscalation(store, () => engine.active(), (n) => notifier.escalate(n), gate);
 
 // Storage forecasts are derived from history, so the core (not a module) adds the matching alerts.
 let forecastCache: { at: number; list: StorageForecast[] } = { at: 0, list: [] };
@@ -260,17 +288,24 @@ app.post("/api/auth/skip-setup", { config: { rateLimit: { max: 10, timeWindow: "
 app.get("/api/modules", async () => registry.list());
 // A token made with "full detail" reads the same data a signed-in user sees (still read-only), so another Lumina can show it like its own.
 app.get("/api/token-info", async (req) => ({ detail: fullDetail.has(req) }));
-app.get("/api/instances", async (req) => registry.snapshot(!req.user && !fullDetail.has(req)));
+app.get("/api/instances", async (req) => {
+  const deps = dependsOn();
+  return registry.snapshot(!req.user && !fullDetail.has(req)).map((i) => ({ ...i, dependsOn: deps[i.instanceId] ?? null }));
+});
+const DependsOn = z.string().trim().min(1).max(64).nullable().optional();
 
 const InstanceName = z.string().trim().min(1).max(64).regex(/^[^\u0000-\u001f/\\]+$/, "Name can't contain slashes or control characters").refine((n) => !RESERVED_NAMES.has(n.toLowerCase()), "That name is used by Lumina itself; pick another");
 const PollSeconds = z.number().min(1).max(3600).nullable().optional();
 
 app.post("/api/instances", { preHandler: admin }, async (req, reply) => {
-  const body = z.object({ moduleId: z.string(), instanceId: InstanceName, config: z.record(z.string(), z.unknown()), pollIntervalSec: PollSeconds }).parse(req.body);
+  const body = z.object({ moduleId: z.string(), instanceId: InstanceName, config: z.record(z.string(), z.unknown()), pollIntervalSec: PollSeconds, dependsOn: DependsOn }).parse(req.body);
   if (store.instances.get(body.instanceId)) return reply.code(409).send({ error: `An instance named "${body.instanceId}" already exists` });
+  if (body.dependsOn && body.dependsOn === body.instanceId) return reply.code(400).send({ error: "A device can't depend on itself" });
+  if (body.dependsOn && !store.instances.get(body.dependsOn)) return reply.code(400).send({ error: `There is no device called "${body.dependsOn}"` });
   const intervalMs = body.pollIntervalSec ? registry.clampInterval(body.moduleId, body.pollIntervalSec * 1000) : null;
   await registry.start(body.moduleId, body.instanceId, body.config, { intervalMs });
   store.instances.save(body.instanceId, body.moduleId, body.config, { pollIntervalMs: intervalMs, enabled: true });
+  if (body.dependsOn) setDependsOn({ ...dependsOn(), [body.instanceId]: body.dependsOn });
   audit(req, "instance-added", body.instanceId, body.moduleId);
   io.emit("instances:reordered");
   return reply.code(201).send({ ok: true });
@@ -283,14 +318,16 @@ app.get("/api/instances/:id/config", { preHandler: admin }, async (req, reply) =
   if (!row) return reply.code(404).send({ error: "instance not found" });
   const secrets = new Set(registry.fieldsOf(row.moduleId).filter((f) => f.type === "password").map((f) => f.key));
   const config = Object.fromEntries(Object.entries(row.config).filter(([k]) => !secrets.has(k)));
-  return { moduleId: row.moduleId, config, pollIntervalSec: row.pollIntervalMs ? row.pollIntervalMs / 1000 : null };
+  return { moduleId: row.moduleId, config, pollIntervalSec: row.pollIntervalMs ? row.pollIntervalMs / 1000 : null, dependsOn: dependsOn()[id] ?? null };
 });
 
 app.put("/api/instances/:id", { preHandler: admin }, async (req, reply) => {
   const { id } = req.params as { id: string };
   const row = store.instances.get(id);
   if (!row) return reply.code(404).send({ error: "instance not found" });
-  const body = z.object({ config: z.record(z.string(), z.unknown()), pollIntervalSec: PollSeconds }).parse(req.body);
+  const body = z.object({ config: z.record(z.string(), z.unknown()), pollIntervalSec: PollSeconds, dependsOn: DependsOn }).parse(req.body);
+  const problem = body.dependsOn ? dependencyProblem(id, body.dependsOn) : null;
+  if (problem) return reply.code(400).send({ error: problem });
   const merged = { ...body.config };
   for (const f of registry.fieldsOf(row.moduleId)) {
     if (f.type === "password" && (merged[f.key] === undefined || merged[f.key] === "")) merged[f.key] = row.config[f.key];
@@ -300,6 +337,11 @@ app.put("/api/instances/:id", { preHandler: admin }, async (req, reply) => {
   if (row.moduleId === "proxmox" && Number(merged.backupMaxAgeDays ?? 8) === 0 && Number(row.config.backupMaxAgeDays ?? 8) !== 0) engine.closeQuietly(id, ["backup-stale:", "backup-missing:"]);
   await registry.start(row.moduleId, id, merged, { intervalMs, enabled: row.enabled });
   store.instances.save(id, row.moduleId, merged, { pollIntervalMs: intervalMs });
+  if (body.dependsOn !== undefined && (dependsOn()[id] ?? null) !== body.dependsOn) {
+    const { [id]: _old, ...rest } = dependsOn();
+    setDependsOn(body.dependsOn ? { ...rest, [id]: body.dependsOn } : rest);
+    audit(req, "dependency-changed", id, body.dependsOn ? `depends on ${body.dependsOn}` : "depends on nothing");
+  }
   audit(req, "instance-edited", id, intervalMs ? `refresh ${intervalMs / 1000}s` : null);
   io.emit("instances:reordered");
   return { ok: true };
@@ -320,6 +362,7 @@ app.put("/api/instances/:id/name", { preHandler: admin }, async (req, reply) => 
   const moved = (m: string) => (m.startsWith(`${id}\t`) ? `${name}\t${m.slice(id.length + 1)}` : m);
   store.settings.set("muted", settings().muted.map(moved));
   store.settings.set("muteUntil", Object.fromEntries(Object.entries(muteUntil()).map(([m, t]) => [moved(m), t])));
+  setDependsOn(Object.fromEntries(Object.entries(dependsOn()).map(([c, p]) => [c === id ? name : c, p === id ? name : p])));
   engine.rename(id, name);
   await registry.start(row.moduleId, name, row.config, { intervalMs: row.pollIntervalMs, enabled: row.enabled, position: row.position });
   audit(req, "instance-renamed", id, `${id} -> ${name}`);
@@ -335,6 +378,8 @@ app.delete("/api/instances/:id", { preHandler: admin }, async (req) => {
   store.instances.delete(id);
   store.settings.set("protected", [...protectedSet()].filter((x) => x !== id));
   store.settings.set("muted", settings().muted.filter((m) => !m.startsWith(`${id}\t`)));
+  // what depended on it now depends on nothing (rather than on a name that might be reused later)
+  setDependsOn(Object.fromEntries(Object.entries(dependsOn()).filter(([c, p]) => c !== id && p !== id)));
   audit(req, "instance-removed", id);
   io.emit("instances:reordered");
   return { ok: true };
@@ -521,13 +566,14 @@ const ChannelBody = z.object({
   config: z.record(z.string(), z.string()),
   enabled: z.boolean().default(true),
   minSeverity: z.enum(["info", "warning", "critical"]).default("warning"),
+  route: z.enum(["normal", "both", "escalation"]).optional(),
 });
 
 app.get("/api/channels", { preHandler: admin }, async () =>
   store.channels.list().map((c) => {
     const secrets = secretKeys(c.type);
     return {
-      id: c.id, name: c.name, type: c.type, enabled: c.enabled, minSeverity: c.minSeverity, lastError: c.lastError, lastSentAt: c.lastSentAt,
+      id: c.id, name: c.name, type: c.type, enabled: c.enabled, minSeverity: c.minSeverity, route: c.route, lastError: c.lastError, lastSentAt: c.lastSentAt,
       config: Object.fromEntries(Object.entries(c.config).filter(([k]) => !secrets.has(k))),
       secretsSet: Object.keys(c.config).filter((k) => secrets.has(k) && c.config[k]),
     };
@@ -558,7 +604,7 @@ app.put("/api/channels/:id", { preHandler: admin }, async (req, reply) => {
   const config = { ...body.config };
   for (const k of secretKeys(row.type)) if (!config[k]) config[k] = row.config[k];
   checkChannel(row.type, config);
-  store.channels.update(id, { name: body.name, config, enabled: body.enabled, minSeverity: body.minSeverity });
+  store.channels.update(id, { name: body.name, config, enabled: body.enabled, minSeverity: body.minSeverity, route: body.route });
   audit(req, "channel-edited", body.name);
   return { ok: true };
 });
@@ -623,6 +669,16 @@ app.put("/api/settings", { preHandler: admin }, async (req) => {
   for (const [k, v] of Object.entries(body)) store.settings.set(k, v);
   audit(req, "settings-changed", null, JSON.stringify(body));
   return { ok: true };
+});
+
+// Quiet hours and escalation (Settings > Notifications).
+app.get("/api/alert-rules", { preHandler: admin }, async () => ({ quietHours: quietHours(store), escalation: escalation(store), quietNow: gate.quietNow(), siteTimezone: siteTz() }));
+app.put("/api/alert-rules", { preHandler: admin }, async (req) => {
+  const body = z.object({ quietHours: QuietHoursBody, escalation: EscalationBody }).parse(req.body);
+  store.settings.set("quietHours", { ...body.quietHours, timezone: body.quietHours.timezone || null });
+  store.settings.set("escalation", body.escalation);
+  audit(req, "alert-rules-changed", null, JSON.stringify(body));
+  return { ok: true, quietNow: gate.quietNow() };
 });
 
 app.get("/api/audit", { preHandler: admin }, async (req) => {
@@ -805,7 +861,7 @@ app.delete("/api/maintenance/:id", { preHandler: admin }, async (req) => {
 
 // ---- scheduled actions -----------------------------------------------------------------------------------------
 
-const scheduler = new Scheduler(store, registry, (n) => notifier.send(n), app.log, (instanceId, label, minutes) => {
+const scheduler = new Scheduler(store, registry, (n) => gate.send(n), app.log, (instanceId, label, minutes) => {
   maintenance.startNow({ scope: [instanceId], minutes, name: `Planned: ${label}`, note: "Opened automatically by a scheduled action", createdBy: "scheduler" });
 });
 const SchedBody = z.object({
@@ -980,6 +1036,17 @@ const day = 86400;
 // Once a day each email channel mails whatever is still not fixed (see email.ts).
 const reminders = createReminders(store, () => engine.active(), app.log);
 const reminderTimer = setInterval(() => void reminders(), 60_000);
+// Held-back alerts, the quiet-hours summary and escalations are looked at every 10 seconds.
+let ruling = false;
+const rulesTimer = setInterval(() => {
+  if (ruling) return;
+  ruling = true;
+  void (async () => {
+    try { await engine.tick(); await gate.flush(); await escalate(); }
+    catch (err) { app.log.error({ err }, "alert rules failed"); }
+    finally { ruling = false; }
+  })();
+}, 10_000);
 const housekeeping = setInterval(() => {
   const now = Math.floor(Date.now() / 1000);
   store.sessions.purge();
@@ -1004,6 +1071,7 @@ async function shutdown() {
   clearInterval(housekeeping);
   clearInterval(socketCheck);
   clearInterval(reminderTimer);
+  clearInterval(rulesTimer);
   if (energyTimer) clearInterval(energyTimer);
   scheduler.stop();
   metrics.flush();

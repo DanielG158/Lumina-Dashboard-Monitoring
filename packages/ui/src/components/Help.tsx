@@ -15,11 +15,12 @@ const PAGES: Record<string, [string, string[]]> = {
   alerts: ["Alerts", [
     "Acknowledge says you know about a problem: daily reminders skip it and it stays listed.",
     "Mute stops raising a problem at all, for the time you choose. Tick several rows to handle them together.",
+    "Held back means the device sits behind another one that is down (see Depends on when editing a device). Nobody is told unless it is still broken once that one is back.",
   ]],
   energy: ["Energy", ["Usage is measured from the UPS or the server's power readings. Prices and settings (admins) sets the tariff and calibrates against your meter."]],
   network: ["Network", ["Checks ping, ports, DNS, web pages and internet speed. SNMP devices add traffic per link."]],
   maintenance: ["Maintenance", ["While maintenance is on, alerts are recorded but nobody is notified. Scheduled actions run a snapshot, backup or power action at a set time."]],
-  settings: ["Settings", ["Accounts, notifications, HTTPS, access tokens and backups. Two-step sign-in is optional and is switched on under My account."]],
+  settings: ["Settings", ["Accounts, notifications (with quiet hours and escalation), HTTPS, access tokens and backups. Two-step sign-in is optional and is switched on under My account."]],
   audit: ["Audit log", ["Who did what, and from which address."]],
 };
 

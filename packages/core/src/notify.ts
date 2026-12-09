@@ -11,10 +11,42 @@ export interface Notification {
   title: string;
   lines: string[];
   instanceId: string;
-  /** "reminder" is the daily mail about problems that are still there */
-  kind?: "new" | "resolved" | "reminder";
+  /**
+   * "reminder" is the daily mail about problems that are still there; "escalation" goes to the escalation channels when nobody
+   * acknowledged a problem in time; "digest" is the summary sent when quiet hours end
+   */
+  kind?: "new" | "resolved" | "reminder" | "escalation" | "digest";
   /** the individual problems behind this message, for channels that can show them properly (email) */
-  items?: { severity: Severity; title: string; detail: string | null; since?: number; instanceId?: string }[];
+  items?: NotificationItem[];
+}
+
+export interface NotificationItem {
+  severity: Severity;
+  title: string;
+  detail: string | null;
+  since?: number;
+  instanceId?: string;
+  /** the alert's key on its device */
+  key?: string;
+  /** in a digest: the problem has been fixed since */
+  fixed?: boolean;
+}
+
+export const worstOf = (items: { severity: Severity }[]): Severity => items.reduce<Severity>((w, i) => (RANK[i.severity] > RANK[w] ? i.severity : w), "info");
+const where = (i: NotificationItem) => (i.instanceId && i.instanceId !== "lumina" && !i.title.includes(i.instanceId) ? ` (${i.instanceId})` : "");
+
+/** The quiet-hours summary for one channel: what is still broken, then what came and went. */
+export function digestOf(items: NotificationItem[]): Pick<Notification, "title" | "lines" | "severity"> {
+  const still = items.filter((i) => !i.fixed);
+  const fixed = items.filter((i) => i.fixed);
+  return {
+    severity: worstOf(still.length ? still : items),
+    title: `Quiet hours summary: ${still.length} still not fixed, ${fixed.length} fixed`,
+    lines: [
+      ...(still.length ? ["Still not fixed:", ...still.slice(0, 15).map((i) => `- [${i.severity.toUpperCase()}] ${i.title}${where(i)}`), ...(still.length > 15 ? [`...and ${still.length - 15} more`] : [])] : []),
+      ...(fixed.length ? ["Fixed while quiet hours were on:", ...fixed.slice(0, 15).map((i) => `- ${i.title}${where(i)}`), ...(fixed.length > 15 ? [`...and ${fixed.length - 15} more`] : [])] : []),
+    ],
+  };
 }
 
 export interface ChannelType {
@@ -75,6 +107,7 @@ export const CHANNEL_TYPES: ChannelType[] = [
 const COLORS: Record<Severity, number> = { info: 0x3b82f6, warning: 0xf5b740, critical: 0xf2555a };
 
 function headline(n: Notification) {
+  if (n.kind === "digest") return n.title;
   return n.resolved ? `RESOLVED: ${n.title}` : `${n.severity.toUpperCase()}: ${n.title}`;
 }
 
@@ -116,26 +149,37 @@ export async function deliver(ch: Pick<ChannelRow, "type" | "config">, n: Notifi
     case "email":
       return sendEmail(c, n);
     case "webhook":
-      return post(c.url, { source: "lumina", state: n.resolved ? "resolved" : "firing", severity: n.severity, title: n.title, instance: n.instanceId, lines: n.lines, time: new Date().toISOString() }, c.secret ? { Authorization: c.secret } : {});
+      return post(c.url, { source: "lumina", state: n.resolved ? "resolved" : "firing", kind: n.kind ?? (n.resolved ? "resolved" : "new"), severity: n.severity, title: n.title, instance: n.instanceId, lines: n.lines, time: new Date().toISOString() }, c.secret ? { Authorization: c.secret } : {});
     default:
       throw new Error(`unknown channel type: ${ch.type}`);
   }
 }
 
 export function createNotifier(store: Store, log: { warn: (o: object, m: string) => void }) {
-  return {
-    async send(n: Notification) {
-      for (const ch of store.channels.list()) {
-        if (!ch.enabled || RANK[n.severity] < RANK[ch.minSeverity]) continue;
-        try {
-          await deliver(ch, n);
-          store.channels.recordResult(ch.id, null);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          store.channels.recordResult(ch.id, message);
-          log.warn({ channel: ch.name, err: message }, "notification failed");
-        }
+  async function to(n: Notification, wanted: (ch: ChannelRow) => boolean) {
+    for (const ch of store.channels.list()) {
+      if (!ch.enabled || !wanted(ch)) continue;
+      let m = n;
+      if (n.kind === "digest" && n.items) {
+        // each channel's summary holds only what that channel would have been sent
+        const items = n.items.filter((i) => RANK[i.severity] >= RANK[ch.minSeverity]);
+        if (!items.length) continue;
+        m = { ...n, ...digestOf(items), items };
+      } else if (RANK[n.severity] < RANK[ch.minSeverity]) continue;
+      try {
+        await deliver(ch, m);
+        store.channels.recordResult(ch.id, null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        store.channels.recordResult(ch.id, message);
+        log.warn({ channel: ch.name, err: message }, "notification failed");
       }
-    },
+    }
+  }
+  return {
+    /** ordinary alerts: every channel except the ones kept for escalations only */
+    send: (n: Notification) => to(n, (ch) => ch.route !== "escalation"),
+    /** nobody acknowledged a problem in time: the channels chosen for escalations */
+    escalate: (n: Notification) => to(n, (ch) => ch.route !== "normal"),
   };
 }

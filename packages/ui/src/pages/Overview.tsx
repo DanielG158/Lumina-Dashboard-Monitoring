@@ -97,16 +97,20 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const forecasts = useForecasts();
   const everything = L.alerts.active;
   const weight = (s: string) => (s === "critical" ? 0 : s === "warning" ? 1 : 2);
-  const active = everything.filter((a) => !a.suppressed).sort((a, b) => weight(a.severity) - weight(b.severity) || b.since - a.since);
-  const heldBack = everything.length - active.length;
+  // alerts held back because the device they sit behind is down are folded into that device's own alert
+  const active = everything.filter((a) => !a.suppressed && !a.heldBy).sort((a, b) => weight(a.severity) - weight(b.severity) || b.since - a.since);
+  const heldBack = everything.filter((a) => a.suppressed).length;
+  const behind = new Map<string, Set<string>>();
+  for (const a of everything) if (a.heldBy && !a.suppressed) behind.set(a.heldBy, (behind.get(a.heldBy) ?? new Set()).add(a.instanceId));
+  const heldDevices = new Set([...behind.values()].flatMap((s) => [...s]));
   const maintNow = L.maintenance?.active ?? [];
   const inMaint = maintNow.length > 0;
   const critList = active.filter((a) => a.severity === "critical");
   const warnList = active.filter((a) => a.severity === "warning");
   const crit = critList.length, warn = warnList.length;
   const maintained = (id: string) => L.maintenanceFor(id) !== null;
-  const down = L.instances.filter((i) => isDown(i, now) && !maintained(i.instanceId));
-  const retrying = L.instances.filter((i) => i.enabled && i.status === "degraded" && !maintained(i.instanceId));
+  const down = L.instances.filter((i) => isDown(i, now) && !maintained(i.instanceId) && !heldDevices.has(i.instanceId));
+  const retrying = L.instances.filter((i) => i.enabled && i.status === "degraded" && !maintained(i.instanceId) && !heldDevices.has(i.instanceId));
   const waiting = L.instances.filter(isWaiting);
   const loadingNow = L.loaded.instances === "loading";
   const failed = L.loaded.instances === "failed" || L.loaded.alerts === "failed";
@@ -130,6 +134,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const sub = [
     inMaint ? `${maintNow[0].name}${maintNow.length > 1 ? ` +${maintNow.length - 1}` : ""} until ${clockTime(maintNow[0].endsAt)} · notifications muted` : null,
     L.loaded.instances !== "ok" ? null : `${fleet.online}/${fleet.total} devices online`,
+    heldDevices.size ? `${heldDevices.size} behind ${names([...behind.keys()])} held back` : null,
     guestsNow.length ? `${guestsNow.filter((g) => g.status === "running").length}/${guestsNow.length} guests running` : null,
     monitorsNow.length ? `${monitorsNow.filter((m) => m.status === "up").length}/${monitorsNow.length} monitors up` : null,
     fleet.paused.length ? `${fleet.paused.length} paused (not counted)` : null,
@@ -506,7 +511,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                   <span className={`dot ${a.severity}`} style={{ marginTop: 5 }} />
                   <div style={{ minWidth: 0 }}>
                     <div className="t">{a.title}</div>
-                    <div className="sub clamp" title={a.detail ?? undefined}>{[a.title.includes(a.instanceId) ? "" : a.instanceId, plainDetail(a.detail)].filter(Boolean).join(" · ")}</div>
+                    <div className="sub clamp" title={a.detail ?? undefined}>{[a.title.includes(a.instanceId) ? "" : a.instanceId, plainDetail(a.detail), a.key === "unreachable" && behind.has(a.instanceId) ? `${[...behind.get(a.instanceId)!].join(", ")} behind it held back` : ""].filter(Boolean).join(" · ")}</div>
                   </div>
                   <span className="when sub">{ago(a.since * 1000, now)}</span>
                 </div>
