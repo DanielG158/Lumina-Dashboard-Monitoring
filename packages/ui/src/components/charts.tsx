@@ -72,7 +72,7 @@ export function fmt(v: number, unit: string) {
 }
 
 const clock = (t: number, range: Range) =>
-  new Date(t * 1000).toLocaleString([], range === "7d" ? { month: "short", day: "numeric", hour: "2-digit" } : range === "24h" ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+  new Date(t * 1000).toLocaleString([], range === "7d" ? { month: "short", day: "numeric", hour: "2-digit", hourCycle: "h23" } : range === "24h" ? { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** Tiny trend line for a tile. */
 export function Spark({ instanceId, metric, range = "1h", unit = "" }: { instanceId: string; metric: string; range?: Range; unit?: string }) {

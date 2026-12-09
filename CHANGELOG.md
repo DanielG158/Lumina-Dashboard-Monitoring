@@ -2,6 +2,10 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.23.1 — 2026-12-09
+- The Overview shows a plain 24-hour clock with the full date in place of the turning seal.
+- Every time in the app (top bar, charts, alerts, logs, tables) is shown in 24-hour form.
+
 ## 1.23.0 — 2026-12-08
 - New look: every page redesigned as plates on a hairline grid, light paper and dark press themes, a bundled typeface, and a seal on the Overview that turns while the data is live and stops when it is stale.
 - The version is shown next to the logo and in Help.

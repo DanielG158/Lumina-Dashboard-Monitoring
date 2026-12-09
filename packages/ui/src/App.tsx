@@ -257,7 +257,7 @@ export function App() {
             </nav>
             <div className="right">
               <span className="live" role="status" title={connected ? "Receiving live updates" : "Reconnecting…"}><span className={`dot ${connected ? "up" : "down"}`} /><span className="live-text">{connected ? "live" : "offline"}</span></span>
-              <span className="clock">{new Date(clock).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+              <span className="clock">{new Date(clock).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</span>
               <ThemeMenu />
               <button className="btn sm" onClick={() => setHelp(true)} title="What this page shows, and keyboard shortcuts">Help</button>
               <button className="btn sm" onClick={() => void enterTv()} title="Full-screen wall display that stays awake">TV mode</button>
@@ -295,7 +295,7 @@ export function App() {
           {lostAt !== null ? (everConnected.current ? "Connection to Lumina lost" : "Cannot connect to Lumina") : "No fresh data"}
           <span className="sub">
             {lostAt !== null ? "Trying to reconnect. " : "Lumina is not receiving updates. "}
-            {newest ? <>What you see is from {new Date(newest).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and may be out of date.</> : "Nothing has been received yet."}
+            {newest ? <>What you see is from {new Date(newest).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} and may be out of date.</> : "Nothing has been received yet."}
           </span>
         </div>
       )}

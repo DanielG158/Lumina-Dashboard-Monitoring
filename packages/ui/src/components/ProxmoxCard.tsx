@@ -51,7 +51,7 @@ const EMPTY: ProxmoxData = {
 const gb = (b: number) => (b / 1024 ** 3).toFixed(1);
 const size = (b: number) => (b >= 1024 ** 4 ? `${(b / 1024 ** 4).toFixed(2)} TB` : `${gb(b)} GB`);
 const pct = (n: number) => `${Math.round(n * 100)}%`;
-const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 function span(s: number) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${Math.max(0, Math.round(s))}s`;
@@ -81,7 +81,7 @@ function backupCell(g: PveGuest, maxAgeDays: number) {
   if (g.lastBackup) {
     const days = (Date.now() / 1000 - g.lastBackup) / 86400;
     const stale = maxAgeDays > 0 && days > maxAgeDays;
-    return <span style={{ color: stale ? "var(--warn)" : undefined }} title={new Date(g.lastBackup * 1000).toLocaleString()}>{days < 1 ? "today" : `${Math.floor(days)} d ago`}{g.backupCount && g.backupCount > 1 ? <span className="sub"> · {g.backupCount}</span> : null}</span>;
+    return <span style={{ color: stale ? "var(--warn)" : undefined }} title={new Date(g.lastBackup * 1000).toLocaleString([], { hourCycle: "h23" })}>{days < 1 ? "today" : `${Math.floor(days)} d ago`}{g.backupCount && g.backupCount > 1 ? <span className="sub"> · {g.backupCount}</span> : null}</span>;
   }
   return g.backupCovered ? <span style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
 }

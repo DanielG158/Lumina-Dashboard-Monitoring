@@ -256,7 +256,7 @@ function Tokens() {
               <tr key={t.id}>
                 <td>{t.name}{t.detail && <span className="tag" style={{ marginLeft: 6 }} title="Can read everything a signed-in user sees (read-only)">full detail</span>}</td>
                 <td className="sub">{new Date(t.createdAt * 1000).toLocaleDateString()}{t.createdBy ? ` · ${t.createdBy}` : ""}</td>
-                <td className="sub">{t.lastUsed ? new Date(t.lastUsed * 1000).toLocaleString() : "never"}</td>
+                <td className="sub">{t.lastUsed ? new Date(t.lastUsed * 1000).toLocaleString([], { hourCycle: "h23" }) : "never"}</td>
                 <td className="sub" style={{ color: t.expiresAt && t.expiresAt * 1000 < Date.now() ? "var(--bad)" : t.expiresAt && t.expiresAt * 1000 - Date.now() < 14 * 86400_000 ? "var(--warn)" : undefined }}>{t.expiresAt ? (t.expiresAt * 1000 < Date.now() ? "expired " : "") + new Date(t.expiresAt * 1000).toLocaleDateString() : "never"}</td>
                 <td><div className="actions"><button className="btn sm danger" onClick={async () => { if (await ask({ title: `Revoke the token "${t.name}"?`, body: <span>Whatever uses it stops working immediately.</span>, confirm: "Revoke", danger: true })) { try { await api.deleteToken(t.id); await load(); } catch (x) { notify(err(x), true); } } }}>Revoke</button></div></td>
               </tr>
@@ -308,7 +308,7 @@ function Users() {
                     <option value="operator">Operator</option><option value="admin">Admin</option>
                   </select>
                 </td>
-                <td className="sub">{u.lastLogin ? new Date(u.lastLogin * 1000).toLocaleString() : "never"}{u.twoFactor && <span className="tag" style={{ marginLeft: 6 }} title="Signs in with an authenticator code as well">2-step</span>}</td>
+                <td className="sub">{u.lastLogin ? new Date(u.lastLogin * 1000).toLocaleString([], { hourCycle: "h23" }) : "never"}{u.twoFactor && <span className="tag" style={{ marginLeft: 6 }} title="Signs in with an authenticator code as well">2-step</span>}</td>
                 <td><div className="actions">
                   <button className="btn sm" onClick={async () => { const p = prompt(`New password for ${u.username} (min 8 characters):`); if (p) { try { await api.updateUser(u.id, { password: p }); notify("Password reset"); } catch (x) { notify(err(x), true); } } }}>Reset password</button>
                   {u.twoFactor && <button className="btn sm" title="For someone who lost their phone and recovery codes: turns the second step off for them and signs them out everywhere" onClick={async () => { if (await ask({ title: `Turn off two-step sign-in for ${u.username}?`, body: <span>They are signed out everywhere and can set it up again.</span>, confirm: "Turn off" })) { try { await api.updateUser(u.id, { resetTwoFactor: true }); await load(); notify("Two-factor sign-in turned off"); } catch (x) { notify(err(x), true); } } }}>Reset 2-step</button>}

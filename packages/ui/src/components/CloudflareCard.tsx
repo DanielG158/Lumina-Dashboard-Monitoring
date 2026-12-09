@@ -251,7 +251,7 @@ export function CloudflareCard(props: CardProps) {
             <div className="table-wrap"><table>
               <thead><tr><th>When</th><th>Who</th><th>Application</th><th>Result</th><th>From</th></tr></thead>
               <tbody>{d.access.entries.slice(0, 10).map((e, i) => (
-                <tr key={i}><td>{new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</td><td>{e.email}</td><td className="sub">{e.app}</td><td className={e.allowed ? "" : "bad"}>{e.allowed ? "allowed" : "refused"}</td><td className="sub">{e.ip}</td></tr>
+                <tr key={i}><td>{new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</td><td>{e.email}</td><td className="sub">{e.app}</td><td className={e.allowed ? "" : "bad"}>{e.allowed ? "allowed" : "refused"}</td><td className="sub">{e.ip}</td></tr>
               ))}</tbody>
             </table></div>
           )}

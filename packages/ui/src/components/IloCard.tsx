@@ -44,7 +44,7 @@ interface IloData {
 
 const dimm = (s: string | null) => (s === "GoodInUse" ? "In use" : s ? s.replace(/([a-z])([A-Z])/g, "$1 $2") : "—");
 const sevDot = (s: string) => (s === "Critical" ? "down" : s === "Warning" ? "pending" : "up");
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—");
 const count = (n: number | null) => (n === null ? "—" : n.toLocaleString());
 
 function Log({ id, title, entries }: { id: string; title: string; entries: Entry[] | null }) {
@@ -291,7 +291,7 @@ export function IloCard(props: CardProps) {
                   {d.storage.drives.map((x, i) => (
                     <tr key={`${x.serial}-${i}`}>
                       <td><span className={`dot ${x.state === "Failed" ? "down" : x.state === "Rebuilding" || x.state === "Predicted to fail" ? "degraded" : healthDot(x.health)}`} title={x.reasons.join(", ") || x.state || x.health || ""} /></td>
-                      <td>{x.location ?? "—"}{x.insertedAt ? <span className="tag" style={{ marginLeft: 6 }} title={`First seen ${new Date(x.insertedAt).toLocaleString()}`}>new</span> : null}</td>
+                      <td>{x.location ?? "—"}{x.insertedAt ? <span className="tag" style={{ marginLeft: 6 }} title={`First seen ${new Date(x.insertedAt).toLocaleString([], { hourCycle: "h23" })}`}>new</span> : null}</td>
                       {d.storage!.webDetail && <td style={{ color: x.state === "Failed" ? "var(--bad)" : x.state && x.state !== "OK" ? "var(--warn)" : undefined }}>{x.state ?? "—"}</td>}
                       {d.storage!.webDetail && <td className="sub">{x.volume ? x.volume : x.role ?? "—"}</td>}
                       <td>{x.model ?? "—"}</td>
