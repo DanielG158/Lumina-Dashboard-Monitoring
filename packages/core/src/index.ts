@@ -57,7 +57,7 @@ try {
   process.exit(1);
 }
 // With TLS on, Fastify serves HTTPS directly; the cast keeps the rest of the code on the common FastifyInstance type.
-const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" }, ...(tls ? { https: { key: tls.key, cert: tls.cert } } : {}) }) as unknown as FastifyInstance;
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" }, forceCloseConnections: true, ...(tls ? { https: { key: tls.key, cert: tls.cert } } : {}) }) as unknown as FastifyInstance;
 await app.register(rateLimit, { max: 600, timeWindow: "1 minute" });
 
 const store = openDb(DB_PATH);
@@ -992,7 +992,15 @@ const housekeeping = setInterval(() => {
 }, 3_600_000);
 let energyTimer: NodeJS.Timeout | undefined;
 
+// Open dashboards hold live connections and kept-alive requests; without closing them the server waits for every browser to
+// leave, and a restart hung until the service manager killed it 90 s later. They are closed at once (the pages reconnect by
+// themselves), and if anything still holds the exit up after 5 s, Lumina leaves anyway.
+let stopping = false;
 async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  setTimeout(() => { app.log.warn("shutdown took longer than 5 s; exiting anyway"); process.exit(0); }, 5000).unref();
+  io.disconnectSockets(true);
   clearInterval(housekeeping);
   clearInterval(socketCheck);
   clearInterval(reminderTimer);
