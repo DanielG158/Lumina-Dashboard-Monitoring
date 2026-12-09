@@ -150,7 +150,7 @@ components:
 
 **Creative North Star: "The Plate Section"**
 
-Lumina is set like the plate section of a design annual. Every device and panel is a plate: a square, unshadowed panel ruled by 1px hairlines on uncoated near-white stock, with a circled registration crosshair at its top-left and bottom-right corners. One grotesque (Hanken Grotesk) carries headings, sentences and figures; a mono face (Fragment Mono) appears only where something is measured or captioned, always in small spaced capitals. The Overview opens on a plain-language headline sentence set large at weight 400, with a round periwinkle seal beside it that slowly turns while the data is live and stops, greys and reads "STALE DATA" when it is not.
+Lumina is set like the plate section of a design annual. Every device and panel is a plate: a square, unshadowed panel ruled by 1px hairlines on uncoated near-white stock, with a circled registration crosshair at its top-left and bottom-right corners. One grotesque (Hanken Grotesk) carries headings, sentences and figures; a mono face (Fragment Mono) appears only where something is measured or captioned, always in small spaced capitals. The Overview opens on a plain-language headline sentence set large at weight 400, with a plain 24-hour clock and the full date at its right.
 
 Dark mode is the same sheet reverse-printed: "Dark press" keeps every rule, swapping stock for charcoal and ink for warm off-white. Catppuccin and Nord are alternate presses on the same structure. The page background is never flat: two faint radial drifts, warm at the top-left and cool at the bottom-right, sit over the stock.
 
@@ -174,7 +174,7 @@ An uncoated, almost colourless paper with black ink, a single soft periwinkle st
 - **Indigo Accent** (indigo-accent; press-accent in dark): interactive ink only. Links, the focus ring (2px outline, 2px offset), the input caret, the maintenance status mark, the highlighted energy bar and the flash outline on a jumped-to plate. A viewer may override it per browser from Settings.
 
 ### Secondary
-- **Periwinkle Seal** (seal, seal-ink): the stamp at the right of the Overview headline, the fill under sparklines and chart bands, text selection, and the hover wash on rows, KPI plates and chips (seal at 35% over the stock).
+- **Periwinkle Seal** (seal, seal-ink): the fill under sparklines and chart bands, text selection, and the hover wash on rows, KPI plates and chips (seal at 35% over the stock).
 
 ### Tertiary (status inks)
 - **Fine Green** (ok-ink): running and healthy marks, "all clear" lines.
@@ -183,12 +183,12 @@ An uncoated, almost colourless paper with black ink, a single soft periwinkle st
 
 ### Neutral
 - **Uncoated Stock** (paper, with paper-warm and paper-cool drifts): the page and the sticky top bar.
-- **Plate Paper** (plate, plate-2): plate fill (at 55% over the stock), fields, dialogs and popovers; plate-2 is the greyed seal disc when stale.
+- **Plate Paper** (plate, plate-2): plate fill (at 55% over the stock), fields, dialogs and popovers; plate-2 is the second surface.
 - **Hairline** (hairline): every plate border, row divider, tab-bar rule and KPI separator.
 - **Muted Ink** (muted-ink): captions, metadata, inactive tabs, crosshair marks.
 
 ### Named Rules
-**The One Stamp Rule.** The periwinkle seal colour is the only decorative accent. It appears as the seal, chart fills, selection and hover washes; it is never a button fill or a status colour.
+**The One Stamp Rule.** The periwinkle seal colour is the only decorative accent. It appears as chart fills, selection and hover washes; it is never a button fill or a status colour.
 
 **The Printed Status Rule.** A state is always printed in at least two of: its ink colour, its mark shape, and words. Problems tint the whole plate and outline it fully; they never become a stripe down one edge.
 
@@ -235,7 +235,7 @@ Flat by default. Plates sit on the sheet with a hairline border and a 55% plate 
 
 ## Shapes
 
-Every corner is square (radius 0): plates, buttons, fields, chips, tags, badges, bars, dialogs and swatches. The only round forms are the seal, the "fine" status dot and the registration crosshair circles. Free-standing plates carry a 15px crosshair (a 1px cross through a ring of about 9px) centred on their top-left and bottom-right corners, in muted ink at 85%; plates nested in notices, remote-device lists and modal sheets drop them.
+Every corner is square (radius 0): plates, buttons, fields, chips, tags, badges, bars, dialogs and swatches. The only round forms are the "fine" status dot and the registration crosshair circles. Free-standing plates carry a 15px crosshair (a 1px cross through a ring of about 9px) centred on their top-left and bottom-right corners, in muted ink at 85%; plates nested in notices, remote-device lists and modal sheets drop them.
 
 Status marks are 9px shapes: a circle for fine, a diamond (square rotated 45 degrees) for warning, a square for broken, an outlined circle for unknown or disabled, an indigo circle for maintenance.
 
@@ -275,11 +275,11 @@ Mono caps tabs at 11.5px with 0.12em tracking, muted by default, ink on hover. T
 ### Rows and tables
 Table heads in mono caps over a strong ink rule; cells divided by hairlines; numbers right-aligned and tabular. Row hover is a 35% seal wash. On phones, tables marked stacked turn into wrapped rows with mono captions. Alert rows that are critical or warning get a tinted fill and an inset 1px outline in the status ink.
 
-### Seal (signature)
-A 7em round stamp beside the Overview headline: a periwinkle disc, a thin inner ring, the day and month at the centre, and a mono text ring reading "LIVE · site · time" that turns once every 40 seconds. When the app marks data stale, the ring stops, the disc goes to plate-2 grey and the ring reads "STALE DATA"; the rest of the page greys and a red-bordered notice states it in words. Reduced motion stops the turn. It is hidden from assistive tech because the headline and the notice carry the same meaning.
+### Clock
+At the right of the Overview headline: the time in 24-hour form (HH:MM) at 2.6em (3em on TV), weight 400, tabular figures, with the full date ("Wednesday 9 December 2026") in muted sans under it. When the app marks data stale the time greys and the red-bordered notice states it in words. It is hidden on phones, which show their own clock.
 
 ### Headline band
-The status sentence at display size beside its status mark and the seal, with a muted sans sub-line beneath and a hairline rule under the band. Warning and critical headlines print in the status ink and thicken the rule to 3px in that ink.
+The status sentence at display size beside its status mark and the clock, with a muted sans sub-line beneath and a hairline rule under the band. Warning and critical headlines print in the status ink and thicken the rule to 3px in that ink.
 
 ## Do's and Don'ts
 
@@ -290,7 +290,6 @@ The status sentence at display size beside its status mark and the seal, with a 
 - **Do** tint and fully outline a plate or row in trouble (6 to 11% fill of the status ink).
 - **Do** set sentences, headings and figures in Hanken Grotesk at 400 or 500, and keep Fragment Mono caps for captions, units, tabs and table heads.
 - **Do** use ink fill for primary and selected states, with the hover inverting to transparent.
-- **Do** keep the seal's live/stale behaviour paired with a worded stale notice.
 - **Do** size wall and TV content in em off the single clamped wall font size.
 
 ### Don't:

@@ -5,7 +5,7 @@ import { ago, every } from "../summaries";
 import { ask } from "../components/Dialog";
 import { humanKey, plainDetail, press } from "../status";
 
-const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function length(a: number, b: number) {
   const s = Math.max(0, b - a);
   return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 86400)} d`;
@@ -184,7 +184,7 @@ function History() {
               {rows.map((e) => (
                 <tr key={e.id}>
                   <td><span className={`dot ${e.state === "firing" ? e.severity : "up"}`} title={`${e.severity}, ${e.state}`} /></td>
-                  <td style={{ whiteSpace: "nowrap" }}>{new Date(e.ts * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{new Date(e.ts * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</td>
                   <td style={{ whiteSpace: "normal" }}>{e.title}{e.detail && <div className="sub" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }} title={e.detail}>{plainDetail(e.detail)}</div>}</td>
                   <td>{e.instanceId}</td>
                   <td className="sub">{e.state === "firing" ? "still active" : e.resolvedTs ? length(e.ts, e.resolvedTs) : "—"}</td>

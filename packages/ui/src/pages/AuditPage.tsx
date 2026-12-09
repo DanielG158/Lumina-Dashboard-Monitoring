@@ -21,7 +21,7 @@ export function AuditPage() {
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.id}>
-                    <td>{new Date(r.ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</td>
+                    <td>{new Date(r.ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })}</td>
                     <td data-label="Who">{r.user ?? <span className="sub">anonymous</span>}</td>
                     <td data-label="What"><span className={`tag ${/failed|blocked|dangerous/.test(r.action) ? "warn" : ""}`} title={r.action}>{humanKey(r.action)}</span></td>
                     <td data-label="Target" title={r.target ?? ""}>{r.target ? r.target.replace("/", " · ") : "—"}</td>

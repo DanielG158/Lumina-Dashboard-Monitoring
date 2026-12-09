@@ -120,7 +120,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
       </div>
 
       {maint && (
-        <div className="pills"><button className="pill maint" onClick={() => go("maintenance")} title={maint.note ?? undefined}><i className="dot info" /><span>Maintenance: {maint.name} until {new Date(maint.endsAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} — notifications are muted</span></button></div>
+        <div className="pills"><button className="pill maint" onClick={() => go("maintenance")} title={maint.note ?? undefined}><i className="dot info" /><span>Maintenance: {maint.name} until {new Date(maint.endsAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} — notifications are muted</span></button></div>
       )}
       {alerts.length > 0 && (
         <div className="pills">

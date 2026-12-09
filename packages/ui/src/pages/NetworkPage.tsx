@@ -216,7 +216,7 @@ function SpeedPanel({ instances }: { instances: InstanceUpdate[] }) {
             <tbody>
               {rows.slice(0, shown).map((r) => (
                 <tr key={r.id}>
-                  <td>{new Date(r.ts * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                  <td>{new Date(r.ts * 1000).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</td>
                   <td className="num">{mbps(r.downMbps)}</td><td className="num">{mbps(r.upMbps)}</td><td className="num">{r.latencyMs ?? "—"} ms</td>
                   <td className="sub">{r.error ?? (d?.warn.minDownMbps && r.downMbps !== null && r.downMbps < d.warn.minDownMbps ? "below your limit" : "ok")}</td>
                 </tr>
@@ -247,7 +247,7 @@ function SpeedChart({ rows }: { rows: SpeedResult[] }) {
   const y = (v: number) => T + (1 - v / hi) * (H - T - B);
   const path = (key: "downMbps" | "upMbps") => pts.filter((p) => p[key] !== null).map((p, i) => `${i ? "L" : "M"}${x(p.ts).toFixed(1)},${y(p[key] as number).toFixed(1)}`).join(" ");
   const h = hover !== null ? pts[hover] : null;
-  const fmtT = (t: number) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const fmtT = (t: number) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return (
     <div className="chart">
       <svg ref={ref} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Internet speed over time"

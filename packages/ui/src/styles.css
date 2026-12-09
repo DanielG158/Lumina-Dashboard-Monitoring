@@ -365,24 +365,12 @@ body.kiosk { overflow: hidden; }
 .tv .banner h1 { font-size: 3.8em; }
 .wall.fit .banner .sub, .tv .banner .sub { font-size: 1.05em; }
 
-/* the seal: turns while the data is live; stops and greys when it is not */
-/* the stamp is printed across the headline's rule: it takes no height of its own, and is never drawn smaller than its
-   120-unit drawing, so its smallest text stays at 10.5px or more */
-.banner { position: relative; padding-right: max(8em, 140px); }
-.seal { position: absolute; right: 0; top: 50%; transform: translateY(-42%); width: max(6.4em, 120px); height: max(6.4em, 120px); flex: none; overflow: visible; z-index: 2; }
-.seal-disc { fill: var(--seal); }
-.seal-rule { fill: none; stroke: var(--seal-ink); stroke-width: 0.6; opacity: 0.55; }
-.seal-text { font: 11px var(--mono); letter-spacing: 0.02em; fill: var(--seal-ink); }
-.seal-stale { display: none; }
-.seal-turn { transform-origin: 60px 60px; animation: seal-turn 40s linear infinite; }
-.seal-time { font: 500 19px var(--sans); fill: var(--seal-ink); letter-spacing: -0.01em; }
-.seal-date { font: 10.5px var(--mono); letter-spacing: 0.1em; fill: var(--seal-ink); opacity: 0.85; }
-@keyframes seal-turn { to { transform: rotate(360deg); } }
-body.is-stale .seal-turn { animation-play-state: paused; }
-body.is-stale .seal-live { display: none; }
-body.is-stale .seal-stale { display: inline; }
-body.is-stale .seal-disc { fill: var(--panel-2); }
-.tv .seal { width: max(7em, 120px); height: max(7em, 120px); }
+/* the clock: plain 24-hour time, set in the headline's face, with the full date under it */
+.banner .clockbig { margin-left: auto; flex: none; text-align: right; font-variant-numeric: tabular-nums; align-self: center; }
+.banner .clockbig b { display: block; font-size: 2.6em; font-weight: 400; letter-spacing: -0.03em; line-height: 1; }
+.banner .clockbig span { display: block; margin-top: 0.45em; font-size: 1.05em; color: var(--muted); white-space: nowrap; }
+.tv .banner .clockbig b { font-size: 3em; }
+body.is-stale .banner .clockbig b { color: var(--muted); }
 
 /* the count plates: a ruled row, figure first and caption under it */
 .kpis { display: grid; gap: 0; grid-template-columns: repeat(auto-fit, minmax(11em, 1fr)); border-bottom: 1px solid var(--border); }
@@ -528,8 +516,7 @@ body.kiosk .stale-banner .sub { font-size: 0.6em; margin-top: 0.4em; }
   .kpi:last-child, .kpi:nth-last-child(2):nth-child(odd) { border-bottom: 0; }
   .banner { padding-bottom: 0.6em; }
   .banner h1, .wall.fit .banner h1 { font-size: 2.3em; }
-  .banner { padding-right: 0; }
-  .seal { position: static; transform: none; width: 96px; height: 96px; margin-left: auto; }
+  .banner .clockbig { display: none; }
   .inline-add { grid-template-columns: 1fr; }
   .chipgrid, .chipgrid.wide { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
   .toast { left: 16px; right: 16px; max-width: none; }
@@ -550,7 +537,6 @@ body.kiosk .stale-banner .sub { font-size: 0.6em; margin-top: 0.4em; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
-  .seal-turn { animation: none; }
 }
 
 /* the version, a small caption beside the name */

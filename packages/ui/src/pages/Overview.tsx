@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Seal } from "../components/Seal";
 import { useLumina } from "../context";
 import { Spark } from "../components/charts";
 import { Icon } from "../components/Icons";
@@ -328,7 +327,10 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
           <h1 role="status" aria-live="polite">{title}</h1>
           <div className="sub">{sub}</div>
         </div>
-        <Seal time={clock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} site={(L.auth?.siteName || "Lumina").toUpperCase()} day={clock.toLocaleDateString([], { weekday: "short" })} month={clock.toLocaleDateString([], { day: "numeric", month: "short" }).toUpperCase()} />
+        <div className="clockbig" aria-label={`Time ${clock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`}>
+          <b>{clock.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</b>
+          <span>{clock.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</span>
+        </div>
       </div>
 
       {tiles.length > 0 && (
