@@ -39,6 +39,8 @@ export interface InstanceUpdate {
   position: number;
   /** an admin locked it: no stop, restart or delete actions */
   protected?: boolean;
+  /** the device this one sits behind (its alerts are held back while that one is down) */
+  dependsOn?: string | null;
   /** set on the cards a linked Lumina draws for its devices */
   remote?: { label: string; alerts: { severity: string; title: string; detail: string | null }[] };
 }
@@ -56,6 +58,12 @@ export interface ActiveAlert {
   maintenance: string | null;
   /** someone said "I know, I'm on it": daily reminder emails skip it until `until` (null: until fixed) */
   acknowledged: { by: string; at: number; until: number | null } | null;
+  /** when people were told (seconds); null while it is held back */
+  notifiedAt?: number | null;
+  /** held back: the device it depends on (this name) is down */
+  heldBy?: string | null;
+  /** waiting a moment to see whether the device it depends on (this name) is down */
+  waitingFor?: string | null;
 }
 
 export interface SpeedResult { id: number; instanceId: string; ts: number; downMbps: number | null; upMbps: number | null; latencyMs: number | null; error: string | null }
@@ -98,12 +106,20 @@ export interface UserInfo {
   twoFactor: boolean;
 }
 
+export type ChannelRoute = "normal" | "both" | "escalation";
+
+export interface QuietHours { enabled: boolean; from: string; to: string; timezone: string | null; letThrough: "critical" | "none" }
+export interface EscalationRule { enabled: boolean; afterMinutes: number; minSeverity: "warning" | "critical" }
+export interface AlertRules { quietHours: QuietHours; escalation: EscalationRule; quietNow: boolean; siteTimezone: string | null }
+
 export interface Channel {
   id: number;
   name: string;
   type: string;
   enabled: boolean;
   minSeverity: Severity;
+  /** normal: ordinary alerts; both: ordinary alerts and escalations; escalation: escalations only */
+  route?: ChannelRoute;
   lastError: string | null;
   lastSentAt: number | null;
   config: Record<string, string>;
@@ -301,12 +317,12 @@ export const api = {
 
   modules: () => req<ModuleInfo[]>("/modules"),
   instances: () => req<InstanceUpdate[]>("/instances"),
-  addInstance: (moduleId: string, instanceId: string, config: unknown, pollIntervalSec?: number | null) =>
-    req("/instances", json("POST", { moduleId, instanceId, config, pollIntervalSec })),
-  getConfig: (id: string) => req<{ moduleId: string; config: Record<string, unknown>; pollIntervalSec: number | null }>(`/instances/${enc(id)}/config`),
+  addInstance: (moduleId: string, instanceId: string, config: unknown, pollIntervalSec?: number | null, dependsOn?: string | null) =>
+    req("/instances", json("POST", { moduleId, instanceId, config, pollIntervalSec, dependsOn })),
+  getConfig: (id: string) => req<{ moduleId: string; config: Record<string, unknown>; pollIntervalSec: number | null; dependsOn?: string | null }>(`/instances/${enc(id)}/config`),
   renameInstance: (id: string, name: string) => req<{ ok: boolean; name: string }>(`/instances/${enc(id)}/name`, json("PUT", { name })),
   setProtected: (id: string, on: boolean) => req(`/instances/${enc(id)}/protected`, json("POST", { on })),
-  updateInstance: (id: string, config: unknown, pollIntervalSec?: number | null) => req(`/instances/${enc(id)}`, json("PUT", { config, pollIntervalSec })),
+  updateInstance: (id: string, config: unknown, pollIntervalSec?: number | null, dependsOn?: string | null) => req(`/instances/${enc(id)}`, json("PUT", { config, pollIntervalSec, dependsOn })),
   removeInstance: (id: string) => req(`/instances/${enc(id)}`, { method: "DELETE" }),
   setEnabled: (id: string, enabled: boolean) => req(`/instances/${enc(id)}/enabled`, json("POST", { enabled })),
   reorder: (order: string[]) => req("/instances-order", json("PUT", { order })),
@@ -346,6 +362,8 @@ export const api = {
   updateUser: (id: number, patch: { role?: string; password?: string; resetTwoFactor?: true }) => req(`/users/${id}`, json("PUT", patch)),
   deleteUser: (id: number) => req(`/users/${id}`, { method: "DELETE" }),
 
+  alertRules: () => req<AlertRules>("/alert-rules"),
+  saveAlertRules: (r: { quietHours: QuietHours; escalation: EscalationRule }) => req<{ ok: true; quietNow: boolean }>("/alert-rules", json("PUT", r)),
   settings: () => req<AppSettings>("/settings"),
   saveSettings: (s: Omit<AppSettings, "muted">) => req("/settings", json("PUT", s)),
   server: () => req<ServerInfo>("/server"),

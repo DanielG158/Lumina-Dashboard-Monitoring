@@ -153,7 +153,7 @@ export function App() {
     socket.on("module:update", (u: InstanceUpdate) =>
       setInstances((prev) => {
         const i = prev.findIndex((x) => x.instanceId === u.instanceId);
-        const next = i === -1 ? [...prev, u] : prev.map((x, k) => (k === i ? { ...u, position: x.position } : x));
+        const next = i === -1 ? [...prev, u] : prev.map((x, k) => (k === i ? { ...u, position: x.position, dependsOn: x.dependsOn } : x));
         return next.sort(byPosition);
       }),
     );

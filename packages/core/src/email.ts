@@ -1,7 +1,7 @@
 import nodemailer from "nodemailer";
 import type { ActiveAlert } from "./alerts.js";
 import type { ChannelRow, Store } from "./db.js";
-import type { Notification, Severity } from "./notify.js";
+import type { Notification, NotificationItem, Severity } from "./notify.js";
 
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
 const COLOR: Record<Severity, string> = { info: "#3b82f6", warning: "#d99a1c", critical: "#d6393f" };
@@ -31,10 +31,18 @@ export interface Mail { subject: string; text: string; html: string }
 /** The subject and body of an email for one notification: a new alert, a daily reminder, or a resolved one. */
 export function renderEmail(n: Notification, link?: string): Mail {
   const nowS = Date.now() / 1000;
-  const items = n.items?.length ? n.items : [{ severity: n.severity, title: n.title, detail: n.lines.join(" ") || null, since: undefined as number | undefined, instanceId: n.instanceId }];
+  const items: NotificationItem[] = n.items?.length ? n.items : [{ severity: n.severity, title: n.title, detail: n.lines.join(" ") || null, instanceId: n.instanceId }];
   let subject: string;
   let heading: string;
-  if (n.kind === "reminder") {
+  const open = items.filter((i) => !i.fixed);
+  if (n.kind === "digest") {
+    const fixedN = items.length - open.length;
+    subject = `[Lumina] Quiet hours summary: ${open.length} still not fixed, ${fixedN} fixed`;
+    heading = open.length ? `While quiet hours were on: ${open.length} still not fixed` : "While quiet hours were on: everything was fixed";
+  } else if (n.kind === "escalation") {
+    subject = items.length === 1 ? `[Lumina] Not acknowledged: ${items[0].title}${at(items[0].instanceId ?? n.instanceId, items[0].title)}` : `[Lumina] Not acknowledged: ${items.length} problems (${count(items)})`;
+    heading = items.length === 1 ? "Nobody has acknowledged this problem yet" : "Nobody has acknowledged these problems yet";
+  } else if (n.kind === "reminder") {
     subject = `[Lumina] Still not fixed: ${items.length} problem${items.length === 1 ? "" : "s"} (${count(items)})`;
     heading = `${items.length} problem${items.length === 1 ? " is" : "s are"} still not fixed`;
   } else if (n.resolved) {
@@ -50,22 +58,25 @@ export function renderEmail(n: Notification, link?: string): Mail {
     heading = `${items.length} new problems`;
   }
 
-  const age = (since?: number) => (since && n.kind === "reminder" ? `, since ${duration(nowS - since)} ago` : "");
+  const aged = n.kind === "reminder" || n.kind === "escalation";
+  const done = (i: { fixed?: boolean }) => n.resolved || i.fixed === true;
+  const age = (since?: number) => (since && aged ? `, since ${duration(nowS - since)} ago` : "");
   const where = (i: { instanceId?: string }) => (i.instanceId && i.instanceId !== "lumina" ? i.instanceId : "");
   const text = [
     heading,
     "",
-    ...items.map((i) => `${n.resolved ? "[fixed]" : `[${i.severity.toUpperCase()}]`} ${i.title}${where(i) ? ` - ${where(i)}` : ""}${i.detail ? ` (${i.detail})` : ""}${age(i.since)}`),
+    ...items.map((i) => `${done(i) ? "[fixed]" : `[${i.severity.toUpperCase()}]`} ${i.title}${where(i) ? ` - ${where(i)}` : ""}${i.detail ? ` (${i.detail})` : ""}${age(i.since)}`),
+    ...(n.kind === "escalation" ? ["", "Acknowledge it in Lumina to show someone is on it."] : []),
     ...(link ? ["", `Open Lumina: ${link}`] : []),
   ].join("\n");
 
-  const accent = n.resolved ? "#2f9e6b" : COLOR[worst(items)];
+  const accent = n.resolved || (n.kind === "digest" && !open.length) ? "#2f9e6b" : COLOR[worst(open.length ? open : items)];
   const rows = items
     .map((i) => {
-      const c = n.resolved ? "#2f9e6b" : COLOR[i.severity];
-      return `<tr><td style="padding:8px 12px;border-top:1px solid #e5e7eb;vertical-align:top"><span style="display:inline-block;min-width:62px;padding:2px 8px;border-radius:10px;background:${c};color:#fff;font-size:11px;text-align:center">${n.resolved ? "FIXED" : i.severity.toUpperCase()}</span></td>`
+      const c = done(i) ? "#2f9e6b" : COLOR[i.severity];
+      return `<tr><td style="padding:8px 12px;border-top:1px solid #e5e7eb;vertical-align:top"><span style="display:inline-block;min-width:62px;padding:2px 8px;border-radius:10px;background:${c};color:#fff;font-size:11px;text-align:center">${done(i) ? "FIXED" : i.severity.toUpperCase()}</span></td>`
         + `<td style="padding:8px 12px;border-top:1px solid #e5e7eb"><div style="font-size:14px;color:#111827">${esc(i.title)}</div>`
-        + `<div style="font-size:12px;color:#6b7280">${[where(i), i.detail ?? "", i.since && n.kind === "reminder" ? `active for ${duration(nowS - i.since)}` : ""].filter(Boolean).map(esc).join(" &middot; ")}</div></td></tr>`;
+        + `<div style="font-size:12px;color:#6b7280">${[where(i), i.detail ?? "", i.since && aged && !done(i) ? `active for ${duration(nowS - i.since)}` : ""].filter(Boolean).map(esc).join(" &middot; ")}</div></td></tr>`;
     })
     .join("");
   const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif">`
@@ -73,6 +84,7 @@ export function renderEmail(n: Notification, link?: string): Mail {
     + `<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">`
     + `<tr><td style="background:${accent};padding:14px 16px;color:#fff;font-size:16px;font-weight:600">${esc(heading)}</td></tr>`
     + `<tr><td><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}</table></td></tr>`
+    + (n.kind === "escalation" ? `<tr><td style="padding:12px 16px;border-top:1px solid #e5e7eb;font-size:13px;color:#111827">Acknowledge it in Lumina to show someone is on it.</td></tr>` : "")
     + `<tr><td style="padding:12px 16px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280">${link ? `<a href="${esc(link)}" style="color:#2563eb">Open Lumina</a> &middot; ` : ""}Sent by Lumina</td></tr>`
     + `</table></td></tr></table></body></html>`;
   return { subject, text, html };
@@ -139,7 +151,7 @@ export function reminderDue(now: Date, at: number, lastDay: string | null, tz?: 
 
 /** Problems that have already been announced and are still there a day later (not ones someone has acknowledged). */
 export function persisting(active: ActiveAlert[], minSeverity: Severity, nowMs: number): ActiveAlert[] {
-  return active.filter((a) => !a.suppressed && !a.acknowledged && RANK[a.severity] >= RANK[minSeverity] && a.since * 1000 <= nowMs - REMIND_AFTER_MS);
+  return active.filter((a) => !a.suppressed && !a.heldBy && a.notifiedAt !== null && !a.acknowledged && RANK[a.severity] >= RANK[minSeverity] && a.since * 1000 <= nowMs - REMIND_AFTER_MS);
 }
 
 /** Once a day (at the time set on each email channel) mails whatever is still not fixed. */
