@@ -35,6 +35,8 @@ const broken = await web(cert("broken", 90), 503);
 let h = await checkHostname("localhost", { port: good.port });
 check("a hostname that answers is up, with its speed and certificate dates", h.dns.ok && h.https.ok && h.https.status === 200 && typeof h.https.ms === "number" && h.cert.daysLeft >= 9 && h.cert.daysLeft <= 10, JSON.stringify(h.cert));
 check("a certificate nobody trusts is said to be untrusted", h.cert.trusted === false);
+h = await checkHostname("localhost", { port: good.port });
+check("the next check of the same hostname still reads its certificate (no resumed TLS session)", h.cert !== null && h.cert.daysLeft >= 9, JSON.stringify(h.cert));
 h = await checkHostname("localhost", { port: broken.port });
 check("an HTTP error is reported with its status", h.https.ok && h.https.status === 503);
 h = await checkHostname("localhost", { port: 9 });

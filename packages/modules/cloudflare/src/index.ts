@@ -73,7 +73,8 @@ export async function checkHostname(name: string, opts: { port?: number; timeout
     let done = false;
     const finish = (v: { https: NonNullable<HostCheck["https"]>; cert: HostCheck["cert"] }) => { if (!done) { done = true; resolve(v); } };
     const req = httpsRequest(
-      { host: name, port: opts.port ?? 443, method: "HEAD", path: "/", servername: name, rejectUnauthorized: false, timeout: opts.timeoutMs ?? 6000, headers: { "user-agent": "Lumina-Monitor" } },
+      // agent: false gives every check a fresh TLS handshake: a resumed session presents no certificate, so the expiry could not be read
+      { host: name, port: opts.port ?? 443, method: "HEAD", path: "/", servername: name, rejectUnauthorized: false, agent: false, timeout: opts.timeoutMs ?? 6000, headers: { "user-agent": "Lumina-Monitor" } },
       (res) => {
         const sock = res.socket as TLSSocket;
         const c = sock.getPeerCertificate();

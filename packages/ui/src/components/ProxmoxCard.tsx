@@ -429,7 +429,7 @@ export function ProxmoxCard(props: CardProps) {
       {data.disks.length > 0 && (
         <Section id={sid("disks")} title="Disks (SMART)" count={data.disks.length} meta={`${data.disks.filter((d) => healthDot(d.health) === "down").length} failing`}>
           <table>
-            <thead><tr><th></th><th>Device</th><th>Node</th><th>Model</th><th>Serial</th><th>Type</th><th className="num">Size</th><th className="num">Wearout</th><th>Used by</th></tr></thead>
+            <thead><tr><th></th><th>Device</th><th>Node</th><th>Model</th>{data.disks.some((d) => d.serial) && <th>Serial</th>}<th>Type</th><th className="num">Size</th><th className="num" title="SSD life left, as SMART reports it (100% is new)">SSD life left</th><th>Used by</th></tr></thead>
             <tbody>
               {data.disks.map((d) => (
                 <tr key={`${d.node}-${d.dev}`}>
@@ -437,10 +437,10 @@ export function ProxmoxCard(props: CardProps) {
                   <td>{d.dev}</td>
                   <td>{d.node}</td>
                   <td>{d.model ?? "—"}</td>
-                  <td className="sub">{d.serial ?? "—"}</td>
+                  {data.disks.some((x) => x.serial) && <td className="sub">{d.serial ?? "—"}</td>}
                   <td><span className="tag">{d.kind ?? "?"}</span></td>
                   <td className="num">{size(d.sizeBytes)}</td>
-                  <td className="num">{d.wearout !== null ? `${d.wearout}%` : "—"}</td>
+                  <td className={`num${d.wearout !== null && d.wearout <= 20 ? " warn" : ""}`}>{d.wearout !== null ? `${d.wearout}%` : "—"}</td>
                   <td className="sub">{d.usedBy ?? "—"}</td>
                 </tr>
               ))}
