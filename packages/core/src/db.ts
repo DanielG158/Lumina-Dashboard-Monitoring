@@ -77,6 +77,11 @@ export interface ChannelRow {
   lastSentAt: number | null;
 }
 
+export interface DailyRow {
+  instanceId: string; key: string; day: string; label: string; kind: string; unit: string;
+  min: number; minAt: number; max: number; maxAt: number; sum: number; count: number; firstAt: number; lastAt: number;
+}
+
 export type ChannelRoute = "normal" | "both" | "escalation";
 
 export type Store = ReturnType<typeof openDb>;
@@ -154,6 +159,24 @@ export function openDb(path: string) {
       value       REAL NOT NULL
     );
     CREATE INDEX IF NOT EXISTS metrics_lookup ON metrics(instance_id, key, ts);
+    CREATE TABLE IF NOT EXISTS daily_stats (
+      instance_id TEXT NOT NULL,
+      key         TEXT NOT NULL,
+      day         TEXT NOT NULL,
+      label       TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      unit        TEXT NOT NULL,
+      min         REAL NOT NULL,
+      min_at      INTEGER NOT NULL,
+      max         REAL NOT NULL,
+      max_at      INTEGER NOT NULL,
+      sum         REAL NOT NULL,
+      count       INTEGER NOT NULL,
+      first_at    INTEGER NOT NULL,
+      last_at     INTEGER NOT NULL,
+      PRIMARY KEY (instance_id, key, day)
+    );
+    CREATE INDEX IF NOT EXISTS daily_stats_day ON daily_stats(day);
     CREATE TABLE IF NOT EXISTS maintenance (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       name        TEXT NOT NULL,
@@ -315,12 +338,13 @@ export function openDb(path: string) {
       delete: (id: string) => {
         db.prepare("DELETE FROM module_instances WHERE instance_id = ?").run(id);
         db.prepare("DELETE FROM metrics WHERE instance_id = ?").run(id);
+        db.prepare("DELETE FROM daily_stats WHERE instance_id = ?").run(id);
       },
       /** Everything that refers to an instance by name follows it: history, alerts, schedules, maintenance windows, energy and speed results. */
       rename: (from: string, to: string) =>
         db.transaction(() => {
           db.prepare("UPDATE module_instances SET instance_id = ? WHERE instance_id = ?").run(to, from);
-          for (const table of ["metrics", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
+          for (const table of ["metrics", "daily_stats", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
           for (const metric of ["watts", "power"]) db.prepare("UPDATE energy_buckets SET source_key = ? WHERE source_key = ?").run(`${metric}:${to}`, `${metric}:${from}`);
           for (const m of db.prepare("SELECT id, scope FROM maintenance").all() as { id: number; scope: string }[]) {
             const scope = JSON.parse(m.scope) as string[];
@@ -508,6 +532,40 @@ export function openDb(path: string) {
       keysLike: (instanceId: string, pattern: string) =>
         (db.prepare("SELECT DISTINCT key FROM metrics WHERE instance_id = ? AND key LIKE ? ORDER BY key").all(instanceId, pattern) as { key: string }[]).map((r) => r.key),
       purge: (before: number) => db.prepare("DELETE FROM metrics WHERE ts < ?").run(before),
+      /** Every stored minute of one metric since a time, oldest first (to build daily summaries from earlier history). */
+      since: (instanceId: string, k: string, since: number) =>
+        db.prepare("SELECT ts, value FROM metrics WHERE instance_id = ? AND key = ? AND ts >= ? ORDER BY ts").all(instanceId, k, since) as { ts: number; value: number }[],
+    },
+
+    /** Lowest, average and highest of each reading per day. Rows are merged, so partial days can be added more than once. */
+    daily: {
+      merge: (rows: DailyRow[]) => {
+        const up = db.prepare(
+          `INSERT INTO daily_stats (instance_id, key, day, label, kind, unit, min, min_at, max, max_at, sum, count, first_at, last_at)
+           VALUES (@instanceId, @key, @day, @label, @kind, @unit, @min, @minAt, @max, @maxAt, @sum, @count, @firstAt, @lastAt)
+           ON CONFLICT (instance_id, key, day) DO UPDATE SET
+             label = excluded.label, kind = excluded.kind, unit = excluded.unit,
+             min_at = CASE WHEN excluded.min < min THEN excluded.min_at ELSE min_at END,
+             min = MIN(min, excluded.min),
+             max_at = CASE WHEN excluded.max > max THEN excluded.max_at ELSE max_at END,
+             max = MAX(max, excluded.max),
+             sum = sum + excluded.sum, count = count + excluded.count,
+             first_at = MIN(first_at, excluded.first_at), last_at = MAX(last_at, excluded.last_at)`,
+        );
+        db.transaction(() => rows.forEach((r) => up.run(r)))();
+      },
+      range: (from: string, to: string) =>
+        (db.prepare("SELECT * FROM daily_stats WHERE day >= ? AND day <= ? ORDER BY instance_id, kind, key, day").all(from, to) as Record<string, unknown>[]).map((r) => ({
+          instanceId: r.instance_id as string, key: r.key as string, day: r.day as string, label: r.label as string, kind: r.kind as string, unit: r.unit as string,
+          min: r.min as number, minAt: r.min_at as number, max: r.max as number, maxAt: r.max_at as number, sum: r.sum as number, count: r.count as number,
+          firstAt: r.first_at as number, lastAt: r.last_at as number,
+        })) as DailyRow[],
+      pairs: () => db.prepare("SELECT DISTINCT instance_id AS i, key AS k FROM daily_stats").all() as { i: string; k: string }[],
+      firstDay: () => (db.prepare("SELECT MIN(day) AS d FROM daily_stats").get() as { d: string | null }).d,
+      purge: (beforeDay: string) => db.prepare("DELETE FROM daily_stats WHERE day < ?").run(beforeDay),
+      /** Problems raised per instance and severity between two times. */
+      eventCounts: (from: number, to: number) =>
+        db.prepare("SELECT instance_id AS i, severity AS s, COUNT(*) AS n FROM events WHERE ts >= ? AND ts < ? GROUP BY instance_id, severity").all(from, to) as { i: string; s: string; n: number }[],
     },
 
     maintenance: {

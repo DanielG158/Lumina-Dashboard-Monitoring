@@ -2,6 +2,10 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.25.0 — 2026-12-11
+- New **Summary** page: for every reading of every device, the lowest and highest of the day (with the time) and the average, for today, yesterday, 7 days, 30 days or any day you pick. At the top: problems raised, checks answered, the server's average, highest and lowest power with the energy used, the hottest and coldest reading, the average temperature and the mains voltage range. Below: problems and failed checks per device, then one table per kind of reading (power, temperatures, voltages, fans, battery, CPU, memory, storage, traffic, round trips, response times).
+- iLO (Redfish and SNMP) and the UPS now report each temperature sensor, fan, power supply (input voltage and output) and drive temperature for the summary. Readings Lumina already kept as minute history are filled in for earlier days.
+
 ## 1.24.1 — 2026-12-10
 - Cloudflare: certificate expiry is shown for every public hostname again. Only the first check of a site read it; later checks reused the secure session and got no certificate.
 - Proxmox disks: the SMART column is now called "SSD life left", since 100% means new, not worn out. Low values are coloured, and the Serial column is hidden when no disk reports one.

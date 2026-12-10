@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { defineModule, type AlertCondition } from "@lumina/sdk";
+import { defineModule, type AlertCondition, type Reading } from "@lumina/sdk";
 import { checkConnection, connectionFields, connectionShape, explainCrypto, explainNoAnswer, getSystem, isDenied, openSession, probeSettings, probeUdpPort, type ConnectionConfig } from "@lumina/module-snmp";
 
 // HPE iLO and the HPE Agentless Management agent answer SNMP with Compaq/HPE "CPQ" tables (enterprise 232): server health, temperatures, fans,
@@ -224,6 +224,20 @@ export default defineModule<Config>({
           const i = w.indexOf(":");
           out.push({ key: `read-failed:${w.slice(0, i)}`, severity: "info", title: `Could not read ${w.slice(0, i)} from the iLO`, detail: w.slice(i + 1).trim().slice(0, 300) });
         }
+        return out;
+      },
+      readings(d: Obj) {
+        const out: Reading[] = [];
+        if (typeof d.powerW === "number") out.push({ key: "power", label: "Power draw", kind: "power", unit: "W", value: d.powerW });
+        const temps = (d.temps ?? []) as Temp[];
+        const inlet = temps.find((t) => /^Ambient/.test(t.name)); // the sensor metrics() keeps as "temp:inlet"
+        for (const t of temps) out.push({ key: t === inlet ? "temp:inlet" : `sensor:${t.name}`, label: t.name, kind: "temperature", unit: "°C", value: t.celsius });
+        for (const f of (d.fans ?? []) as Fan[]) if (f.rpm !== null) out.push({ key: `fan:${f.name}`, label: f.name, kind: "fan", unit: "rpm", value: f.rpm });
+        for (const p of (d.supplies ?? []) as Psu[]) {
+          if (p.volts !== null && p.volts > 0) out.push({ key: `psu:${p.name}:in`, label: `Power supply ${p.name}, input`, kind: "voltage", unit: "V", value: p.volts });
+          if (p.usedW !== null) out.push({ key: `psu:${p.name}:out`, label: `Power supply ${p.name}, output`, kind: "power", unit: "W", value: p.usedW });
+        }
+        for (const x of (d.drives ?? []) as Drive[]) if (x.tempC !== null) out.push({ key: `drive:${x.location}`, label: `Drive ${x.location}${x.model ? ` (${x.model})` : ""}`, kind: "temperature", unit: "°C", value: x.tempC });
         return out;
       },
       metrics(d: Obj) {

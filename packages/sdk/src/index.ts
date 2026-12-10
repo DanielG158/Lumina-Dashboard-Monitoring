@@ -37,6 +37,19 @@ export interface AlertCondition {
   detail?: string;
 }
 
+/** What a reading measures; the Summary page groups readings by it. */
+export type ReadingKind = "power" | "temperature" | "voltage" | "current" | "fan" | "battery" | "runtime" | "cpu" | "memory" | "storage" | "traffic" | "latency" | "loss" | "speed" | "response" | "clients" | "other";
+
+/** One named measurement (a sensor, a supply, a link) whose lowest, average and highest value is kept for each day. */
+export interface Reading {
+  /** Stable name, unique within the instance. Using the same key as metrics() lets earlier history count. */
+  key: string;
+  label: string;
+  kind: ReadingKind;
+  unit: string;
+  value: number;
+}
+
 export interface ModuleInstance {
   poll: () => Promise<unknown>;
   status: () => Promise<ModuleStatus>;
@@ -45,6 +58,8 @@ export interface ModuleInstance {
   alerts?: (data: any) => AlertCondition[] | { conditions: AlertCondition[]; unknown: string[] };
   /** Numeric samples to keep as history (sparklines). Keys are stable names, values are numbers. */
   metrics?: (data: any) => Record<string, number>;
+  /** Every measurement worth a daily lowest, average and highest (for the Summary page). Metrics not listed here are described by the core when it knows them. */
+  readings?: (data: any) => Reading[];
   dispose?: () => Promise<void>;
 }
 

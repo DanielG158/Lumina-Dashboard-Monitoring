@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { basicAuth, defineModule, httpJson, httpRequestRaw, type AlertCondition } from "@lumina/sdk";
+import { basicAuth, defineModule, httpJson, httpRequestRaw, type AlertCondition, type Reading } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -702,6 +702,28 @@ export default defineModule<Config>({
         if (!d.logs?.iml) unknown.push("iml:");
         if (!d.ilo) unknown.push("ilo-selftest:");
         return { conditions: out, unknown };
+      },
+      readings(d: Obj) {
+        const out: Reading[] = [];
+        if (typeof d.power?.nowW === "number") out.push({ key: "power", label: "Power draw", kind: "power", unit: "W", value: d.power.nowW });
+        const temps = (d.temperatures ?? []) as { name: string; celsius: number | null; health: string | null }[];
+        // the same sensor metrics() keeps as "temp:inlet", so its earlier history counts (other sensors, like a power supply's inlet, keep their own name)
+        const inlet = temps.find((t) => /inlet/i.test(t.name));
+        for (const t of temps) {
+          // sensors of parts that are not fitted report 0 °C and no health
+          if (typeof t.celsius === "number" && (t.health !== null || t.celsius > 0)) out.push({ key: t === inlet ? "temp:inlet" : `sensor:${t.name}`, label: t.name, kind: "temperature", unit: "°C", value: t.celsius });
+        }
+        for (const f of (d.fans ?? []) as { name: string; reading: number | null; units: string }[]) {
+          if (typeof f.reading === "number") out.push({ key: `fan:${f.name}`, label: f.name, kind: "fan", unit: f.units === "Percent" ? "%" : "rpm", value: f.reading });
+        }
+        for (const p of (d.supplies ?? []) as { name: string; inputV: number | null; outputW: number | null }[]) {
+          if (typeof p.inputV === "number" && p.inputV > 0) out.push({ key: `psu:${p.name}:in`, label: `Power supply ${p.name}, input`, kind: "voltage", unit: "V", value: p.inputV });
+          if (typeof p.outputW === "number") out.push({ key: `psu:${p.name}:out`, label: `Power supply ${p.name}, output`, kind: "power", unit: "W", value: p.outputW });
+        }
+        for (const x of (d.storage?.drives ?? []) as { location: string; model: string | null; tempC: number | null }[]) {
+          if (typeof x.tempC === "number") out.push({ key: `drive:${x.location}`, label: `Drive ${x.location}${x.model ? ` (${x.model})` : ""}`, kind: "temperature", unit: "°C", value: x.tempC });
+        }
+        return out;
       },
       metrics(d: Obj) {
         const m: Record<string, number> = {};

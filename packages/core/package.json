@@ -1,6 +1,6 @@
 {
   "name": "@lumina/core",
-  "version": "1.24.1",
+  "version": "1.25.0",
   "private": true,
   "type": "module",
   "main": "dist/index.js",

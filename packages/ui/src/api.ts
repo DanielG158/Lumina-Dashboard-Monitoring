@@ -301,6 +301,20 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 const enc = encodeURIComponent;
 
+export interface SummaryReading {
+  key: string; label: string; kind: string; unit: string;
+  min: number; minAt: number; max: number; maxAt: number; mean: number;
+  firstAt: number; lastAt: number; kwh?: number;
+  days: { day: string; min: number; mean: number; max: number }[];
+}
+export interface SummaryDevice {
+  instanceId: string; moduleId: string | null; readings: SummaryReading[];
+  checks: { total: number; failed: number };
+  problems: { critical: number; warning: number; info: number };
+  activeNow: { critical: number; warning: number; info: number };
+}
+export interface SummaryResult { from: string; to: string; today: string; tz: string | null; firstDay: string | null; generatedAt: number; devices: SummaryDevice[] }
+
 export const api = {
   authStatus: () => req<AuthStatus>("/auth/status"),
   skipSetup: (setupCode?: string) => req("/auth/skip-setup", json("POST", { setupCode })),
@@ -396,6 +410,7 @@ export const api = {
   runScheduleNow: (id: number) => req(`/schedules/${id}/run-now`, { method: "POST" }),
   deleteSchedule: (id: number) => req(`/schedules/${id}`, { method: "DELETE" }),
 
+  summary: (from?: string, to?: string) => req<SummaryResult>(`/summary${from ? `?from=${from}&to=${to ?? from}` : ""}`),
   energy: (range: string, tz: string, p?: Period) => req<EnergyResult>(`/energy?range=${range}&tz=${enc(tz)}${p && range === "custom" ? `&from=${p.from}&to=${p.to}` : ""}`),
   energySettings: () => req<{ settings: EnergySettings; sources: EnergySource[] }>("/energy/settings"),
   saveEnergySettings: (s: EnergySettings) => req("/energy/settings", json("PUT", s)),
