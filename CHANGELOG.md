@@ -2,6 +2,12 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.24.1 — 2026-12-10
+- Cloudflare: certificate expiry is shown for every public hostname again. Only the first check of a site read it; later checks reused the secure session and got no certificate.
+- Proxmox disks: the SMART column is now called "SSD life left", since 100% means new, not worn out. Low values are coloured, and the Serial column is hidden when no disk reports one.
+- Uptime Kuma: a Certificate column shows the days left (or how long ago it expired) for each monitor that checks one. The empty Target column is hidden, and the "add a status page" hint appears once instead of on every push monitor.
+- UPS: the battery card shows when the battery was fitted and how old it is, in amber after three years.
+
 ## 1.24.0 — 2026-12-09
 - Alert dependencies: a device can depend on another (a router, switch or VPN). While that one is down, alerts behind it are held back, so one failure is one message.
 - Quiet hours: messages below the level you choose wait until morning and arrive as one summary.

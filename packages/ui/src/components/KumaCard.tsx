@@ -14,6 +14,8 @@ const ORDER: Record<State, number> = { down: 0, pending: 1, maintenance: 2, unkn
 export function KumaCard(props: CardProps) {
   const d = props.instance.data as KumaData | null;
   const monitors = d ? [...d.monitors].sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.name.localeCompare(b.name)) : [];
+  const showTarget = monitors.some((m) => (m.type === "push" ? m.message : m.target));
+  const showCert = monitors.some((m) => m.certDays !== null);
   return (
     <CardShell {...props} tag="Uptime Kuma" historyPrefer={["response:avg"]}>
       {d && (
@@ -34,15 +36,16 @@ export function KumaCard(props: CardProps) {
                   <div className="label"><span className={`dot ${m.status}`} />{m.name}</div>
                   <div className="value" style={{ fontSize: "1.3em" }}>{m.message ?? (m.responseMs !== null ? `${m.responseMs}` : m.status === "up" ? "OK" : m.status)}</div>
                   {m.value !== null && m.value !== undefined && <Spark instanceId={props.instance.instanceId} metric={`push:${m.name}`} range="24h" />}
-                  <div className="sub">{m.lastBeat ? `pushed ${ago(m.lastBeat)}` : m.status === "down" ? "no push received" : m.message === null && !d.statusPage ? "add a status page to see the message" : "push monitor"}</div>
+                  <div className="sub">{m.lastBeat ? `pushed ${ago(m.lastBeat)}` : m.status === "down" ? "no push received" : "push monitor"}</div>
                 </div>
               ))}
             </div>
           )}
+          {monitors.some((m) => m.type === "push" && m.message == null) && !d.statusPage && <div className="hint" style={{ marginBottom: 8 }}>To see the message each push monitor sends, add a status page to this device.</div>}
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th></th><th>Monitor</th><th>Type</th><th>Target</th><th className="num">Response</th></tr>
+                <tr><th></th><th>Monitor</th><th>Type</th>{showTarget && <th>Target</th>}<th className="num">Response</th>{showCert && <th className="num">Certificate</th>}</tr>
               </thead>
               <tbody>
                 {monitors.map((m, i) => (
@@ -50,8 +53,9 @@ export function KumaCard(props: CardProps) {
                     <td><span className={`dot ${m.status}`} /></td>
                     <td>{m.name}</td>
                     <td><span className="tag">{m.type}</span></td>
-                    <td className="sub">{m.type === "push" ? (m.message ?? "") : m.target}</td>
+                    {showTarget && <td className="sub">{m.type === "push" ? (m.message ?? "") : m.target}</td>}
                     <td className="num">{m.responseMs !== null ? `${m.responseMs} ms` : "—"}</td>
+                    {showCert && <CertCell days={m.certDays} />}
                   </tr>
                 ))}
               </tbody>
@@ -62,4 +66,13 @@ export function KumaCard(props: CardProps) {
       )}
     </CardShell>
   );
+}
+
+/** Days until the monitored site's certificate runs out, as Uptime Kuma reports it. */
+function CertCell({ days }: { days: number | null }) {
+  if (days === null) return <td className="num sub">—</td>;
+  const d = Math.floor(days);
+  const cls = d <= 3 ? "bad" : d <= 14 ? "warn" : "";
+  const text = d < 0 ? `expired ${-d} d ago` : d === 0 ? "expires today" : `${d} days`;
+  return <td className={`num ${cls}`.trim()}>{text}</td>;
 }

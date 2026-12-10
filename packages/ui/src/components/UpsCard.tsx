@@ -21,14 +21,28 @@ interface UpsData {
   lastTransfer: string | null;
   transfers: number | null;
   timeOnBattery: string | null;
+  battDate?: string | null;
 }
 
 const SELF_TEST: Record<string, string> = { OK: "Passed", BT: "Failed (battery)", NG: "Failed", NO: "None yet", IP: "In progress" };
+/** "fitted Nov 2025 · 1 yr ago" from apcupsd's BATTDATE (the date the battery was installed or made). */
+function batteryAge(date: string | null | undefined): { text: string; old: boolean } | null {
+  const m = date?.match(/^(\d{4})-(\d{2})-(\d{2})$/) ?? date?.match(/^(\d{2})\/(\d{2})\/(\d{2,4})$/);
+  if (!m) return null;
+  const t = date!.includes("-") ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : Date.UTC(m[3].length === 2 ? 2000 + +m[3] : +m[3], +m[1] - 1, +m[2]);
+  if (!Number.isFinite(t) || t > Date.now()) return null;
+  const months = Math.floor((Date.now() - t) / (30.44 * 86_400_000));
+  const when = new Date(t).toLocaleDateString([], { month: "short", year: "numeric", timeZone: "UTC" });
+  const age = months < 1 ? "this month" : months < 24 ? `${months} mo ago` : `${Math.floor(months / 12)} yr ago`;
+  return { text: `fitted ${when} · ${age}`, old: months >= 36 };
+}
+
 const fmt = (n: number | null, unit = "", digits = 0) => (n === null ? "—" : `${n.toFixed(digits)}${unit}`);
 
 export function UpsCard(props: CardProps) {
   const d = props.instance.data as UpsData | null;
   const state = !d ? "unknown" : d.lowBattery ? "bad" : d.onBattery ? "warn" : "ok";
+  const age = batteryAge(d?.battDate);
   const watts = d && d.loadPct !== null && d.nominalW !== null ? Math.round((d.loadPct / 100) * d.nominalW) : null;
 
   return (
@@ -45,6 +59,7 @@ export function UpsCard(props: CardProps) {
             <div className="value">{fmt(d.batteryPct, "%", 0)}</div>
             <div className="bar"><i className={lowBarClass((d.batteryPct ?? 100) / 100)} style={{ width: clamp(d.batteryPct ?? 0) }} /></div>
             <div className="sub" style={{ marginTop: 6 }}>{fmt(d.batteryV, " V", 1)}</div>
+            {age && <div className={`sub${age.old ? " warn" : ""}`} title={age.old ? "UPS batteries usually last 3 to 5 years. Plan a replacement." : "When the battery was fitted, as the UPS reports it"}>{age.text}</div>}
           </div>
           <div className="stat">
             <div className="label">Load</div>
