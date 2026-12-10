@@ -1,6 +1,6 @@
 import type { Server } from "socket.io";
 import type { FastifyBaseLogger as Logger } from "fastify";
-import type { AlertCondition, ModuleDefinition, ModuleInstance, ModuleStatus } from "@lumina/sdk";
+import type { AlertCondition, ModuleDefinition, ModuleInstance, ModuleStatus, Reading } from "@lumina/sdk";
 
 export interface InstanceOptions {
   intervalMs?: number | null;
@@ -20,6 +20,7 @@ export interface PollInfo {
   /** Alert key prefixes the module cannot judge in this poll; existing alerts with them are left as they are. */
   unknown: string[];
   metrics: Record<string, number>;
+  readings: Reading[];
 }
 
 export interface InstanceState {
@@ -185,6 +186,7 @@ export class ModuleRegistry {
     let conditions: AlertCondition[] | null = null;
     let unknown: string[] = [];
     let metrics: Record<string, number> = {};
+    let readings: Reading[] = [];
     try {
       entry.lastData = await entry.instance.poll();
       entry.lastStatus = await entry.instance.status();
@@ -196,6 +198,7 @@ export class ModuleRegistry {
         conditions = Array.isArray(raised) ? raised : raised.conditions;
         unknown = Array.isArray(raised) ? [] : raised.unknown;
         metrics = entry.instance.metrics?.(entry.lastData) ?? {};
+        readings = entry.instance.readings?.(entry.lastData) ?? [];
       } catch (err) {
         this.log.warn({ err, instance: entry.instanceId }, "alert/metric extraction failed");
       }
@@ -217,6 +220,7 @@ export class ModuleRegistry {
         conditions,
         unknown,
         metrics,
+        readings,
       });
     } catch (err) {
       this.log.error({ err }, "onPoll hook failed");

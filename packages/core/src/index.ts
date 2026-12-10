@@ -24,6 +24,7 @@ import { openDb } from "./db.js";
 import { ModuleRegistry } from "./registry.js";
 import { AlertEngine, muteEntry, type ActiveAlert } from "./alerts.js";
 import { MetricsRecorder, RANGES } from "./metrics.js";
+import { DailyStats, addDays, buildSummary, dayOf } from "./daily.js";
 import { CHANNEL_TYPES, createNotifier, deliver } from "./notify.js";
 import { createReminders } from "./email.js";
 import { loadTls, startHttpRedirect } from "./tls.js";
@@ -163,6 +164,7 @@ const forecasts = () => {
   return forecastCache.list;
 };
 const metrics = new MetricsRecorder(store);
+const daily = new DailyStats(store, siteTz);
 
 const protectedSet = () => new Set(store.settings.get<string[]>("protected", []));
 registry.isProtected = (id) => protectedSet().has(id);
@@ -191,6 +193,10 @@ registry.onPoll = (info) => {
   }
   const ok = info.conditions !== null;
   if (ok) metrics.record(info.instanceId, info.metrics);
+  try {
+    if (ok) daily.record(info.instanceId, info.moduleId, info.readings ?? [], info.metrics);
+    daily.recordPoll(info.instanceId, ok);
+  } catch (err) { app.log.warn({ err, instance: info.instanceId }, "daily summary failed"); }
   if (info.moduleId === "netcheck") {
     const sp = (info.data as { speed?: { at: number; downMbps: number | null; upMbps: number | null; latencyMs: number | null; error: string | null } | null } | null)?.speed;
     if (sp?.at) store.speed.add({ instanceId: info.instanceId, ts: Math.floor(sp.at / 1000), down: sp.downMbps, up: sp.upMbps, latency: sp.latencyMs, error: sp.error });
@@ -202,6 +208,7 @@ registry.onRemoved = (id) => {
   unreachableNow.delete(id);
   engine.clearInstance(id);
   metrics.forget(id);
+  daily.forget(id);
   store.speed.remove(id);
 };
 
@@ -217,7 +224,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; issues?: { path: (strin
 // Read-only data that anonymous visitors may fetch while public viewing is on. Everything else needs a signed-in account.
 /** requests made with an access token that was created with "full detail" */
 const fullDetail = new WeakSet<FastifyRequest>();
-const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/];
+const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/];
 
 app.addHook("onRequest", async (req, reply) => {
   if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
@@ -357,7 +364,9 @@ app.put("/api/instances/:id/name", { preHandler: admin }, async (req, reply) => 
   if (store.instances.list().some((i) => i.instanceId.toLowerCase() === name.toLowerCase() && i.instanceId !== id)) return reply.code(409).send({ error: `An instance named "${name}" already exists` });
   metrics.flush(); // minute-by-minute history still in memory is saved under the old name first, so it moves too
   await registry.drop(id);
+  daily.flush();
   store.instances.rename(id, name);
+  daily.reload();
   if (protectedSet().has(id)) store.settings.set("protected", [...protectedSet()].map((x) => (x === id ? name : x)));
   const moved = (m: string) => (m.startsWith(`${id}\t`) ? `${name}\t${m.slice(id.length + 1)}` : m);
   store.settings.set("muted", settings().muted.map(moved));
@@ -452,6 +461,22 @@ app.get("/api/instances/:id/metrics", async (req, reply) => {
   const series: Record<string, [number, number, number, number][]> = {};
   for (const k of keys) series[k] = store.metrics.query(id, k, since, range.bucket).map((r) => [r.t, r.v, r.lo, r.hi]);
   return { range: q.range ?? "1h", since, series };
+});
+
+// The Summary page: lowest, average and highest of every reading per day, with problems and failed checks per device.
+const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "use YYYY-MM-DD");
+app.get("/api/summary", async (req, reply) => {
+  const q = z.object({ from: Day.optional(), to: Day.optional() }).safeParse(req.query);
+  if (!q.success) return reply.code(400).send({ error: q.error.issues.map((i) => i.message).join("; ") });
+  const tz = siteTz();
+  const today = dayOf(Date.now(), tz);
+  const to = q.data.to ?? q.data.from ?? today;
+  const from = q.data.from ?? to;
+  if (from > to) return reply.code(400).send({ error: "from must not be after to" });
+  if (from < addDays(to, -366)) return reply.code(400).send({ error: "at most a year at a time" });
+  daily.flush();
+  const instances = store.instances.list().map((i) => ({ instanceId: i.instanceId, moduleId: i.moduleId }));
+  return { ...buildSummary({ store, from, to, tz, instances, active: engine.active() }), today, generatedAt: Date.now() };
 });
 
 app.get("/api/instances/:id/metric-keys", async (req) => store.metrics.keys((req.params as { id: string }).id));
@@ -1047,8 +1072,12 @@ const rulesTimer = setInterval(() => {
     finally { ruling = false; }
   })();
 }, 10_000);
+const dailyTimer = setInterval(() => {
+  try { daily.flush(); } catch (err) { app.log.error({ err }, "saving the daily summary failed"); }
+}, 60_000);
 const housekeeping = setInterval(() => {
   const now = Math.floor(Date.now() / 1000);
+  store.daily.purge(addDays(dayOf(Date.now(), siteTz()), -400));
   store.sessions.purge();
   store.metrics.purge(now - settings().metricsRetentionDays * day);
   store.audit.purge(now - 365 * day);
@@ -1072,9 +1101,11 @@ async function shutdown() {
   clearInterval(socketCheck);
   clearInterval(reminderTimer);
   clearInterval(rulesTimer);
+  clearInterval(dailyTimer);
   if (energyTimer) clearInterval(energyTimer);
   scheduler.stop();
   metrics.flush();
+  try { daily.flush(); } catch { /* nothing more to do while stopping */ }
   await app.close();
   process.exit(0);
 }

@@ -14,6 +14,7 @@ import { AlertsPage } from "./pages/AlertsPage";
 import { AuditPage } from "./pages/AuditPage";
 import { NetworkPage } from "./pages/NetworkPage";
 import { EnergyPage } from "./pages/EnergyPage";
+import { SummaryPage } from "./pages/SummaryPage";
 import { MaintenancePage } from "./pages/MaintenancePage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { Overview } from "./pages/Overview";
@@ -22,7 +23,7 @@ import { applyTheme } from "./theme";
 import "./styles.css";
 
 const NAV_ICON: Record<string, string> = { overview: "dash", instances: "cube", alerts: "bell", energy: "bolt", network: "netcheck", maintenance: "wrench", settings: "gear", audit: "list" };
-const TABS = ["overview", "instances", "alerts", "energy", "network", "maintenance", "settings", "audit", "tv"] as const;
+const TABS = ["overview", "instances", "alerts", "summary", "energy", "network", "maintenance", "settings", "audit", "tv"] as const;
 type Tab = (typeof TABS)[number];
 const readTabOf = (hash: string): Tab => {
   const t = hash.replace(/^#\/?/, "").split(/[/?]/)[0] as Tab;
@@ -231,7 +232,7 @@ export function App() {
 
   const live = alerts.active.filter((a) => !a.suppressed);
   const crit = live.filter((a) => a.severity === "critical").length;
-  const tabs: [Tab, string][] = [["overview", "Overview"], ["instances", "Devices"], ["alerts", "Alerts"], ["energy", "Energy"], ["network", "Network"], ["maintenance", "Maintenance"]];
+  const tabs: [Tab, string][] = [["overview", "Overview"], ["instances", "Devices"], ["alerts", "Alerts"], ["summary", "Summary"], ["energy", "Energy"], ["network", "Network"], ["maintenance", "Maintenance"]];
   if (auth.user || auth.openAccess) tabs.push(["settings", "Settings"]);
   if (can.admin) tabs.push(["audit", "Audit log"]);
 
@@ -280,6 +281,7 @@ export function App() {
             {tab === "overview" && <Overview />}
             {tab === "instances" && <InstancesPage adding={adding} editing={editing} onClose={() => { setAdding(false); setEditing(null); }} onDone={finish} />}
             {tab === "alerts" && <AlertsPage />}
+            {tab === "summary" && <SummaryPage />}
             {tab === "energy" && <EnergyPage />}
             {tab === "network" && <NetworkPage />}
             {tab === "maintenance" && <MaintenancePage />}

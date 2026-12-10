@@ -552,3 +552,26 @@ summary { cursor: pointer; list-style: none; display: inline-flex; align-items: 
 summary::-webkit-details-marker { display: none; }
 summary::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s ease; }
 details[open] > summary::before { transform: rotate(45deg); }
+
+/* ---- Summary page ---- */
+.summary-controls { flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; }
+.summary-period { margin-top: -8px; }
+.summary-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1000px) { .summary-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.summary-kpis .kpi .k-value small { white-space: nowrap; }
+.summary-table { table-layout: fixed; min-width: 640px; }
+.summary-table td { vertical-align: baseline; overflow: hidden; text-overflow: ellipsis; }
+.summary-table col.c-name { width: 28%; }
+.summary-table col.c-num { width: 10.5%; }
+.summary-table col.c-days { width: 120px; }
+.summary-table .summary-at { display: block; font-size: 11.5px; line-height: 1.2; }
+.summary-table tr.summary-dev td { font-weight: 500; padding-top: 14px; border-bottom-color: var(--rule); }
+.summary-table td.srange-c { vertical-align: middle; }
+.srange { position: relative; display: block; height: 10px; background: var(--panel-2); }
+.srange i { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.srange b { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--ink); }
+.dayspark { display: block; overflow: visible; }
+.dayspark polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.dayspark .hi { stroke: var(--accent); }
+.dayspark .lo { stroke: var(--muted); opacity: 0.6; }
+.summary-note { max-width: 75ch; margin: 4px 0 0; }

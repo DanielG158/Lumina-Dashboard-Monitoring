@@ -17,6 +17,7 @@ const PAGES: Record<string, [string, string[]]> = {
     "Mute stops raising a problem at all, for the time you choose. Tick several rows to handle them together.",
     "Held back means the device sits behind another one that is down (see Depends on when editing a device). Nobody is told unless it is still broken once that one is back.",
   ]],
+  summary: ["Summary", ["For every reading of every device (each temperature sensor, fan, power supply, voltage, link and response time): its lowest and highest with the time, and its average, for today, yesterday, 7 or 30 days, or any day. Also how many problems each device raised and how many checks failed."]],
   energy: ["Energy", ["Usage is measured from the UPS or the server's power readings. Prices and settings (admins) sets the tariff and calibrates against your meter."]],
   network: ["Network", ["Checks ping, ports, DNS, web pages and internet speed. SNMP devices add traffic per link."]],
   maintenance: ["Maintenance", ["While maintenance is on, alerts are recorded but nobody is notified. Scheduled actions run a snapshot, backup or power action at a set time."]],

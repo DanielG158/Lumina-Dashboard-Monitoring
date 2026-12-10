@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createConnection } from "node:net";
-import { defineModule, type AlertCondition } from "@lumina/sdk";
+import { defineModule, type AlertCondition, type Reading } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   host: z.string().min(1),
@@ -117,6 +117,18 @@ export default defineModule<Config>({
         else if (d.onBattery) out.push({ key: "on-battery", severity: "warning", title: "UPS is running on battery", detail: `${d.batteryPct ?? "?"}% charge${left}` });
         if (d.loadPct !== null && d.loadPct >= 85) out.push({ key: "high-load", severity: "warning", title: "UPS load is high", detail: `${d.loadPct}% of capacity` });
         if (d.selfTest === "BT" || d.selfTest === "NG") out.push({ key: "self-test-failed", severity: "warning", title: "UPS self-test failed", detail: d.selfTest === "BT" ? "Battery test failed" : "Self-test failed" });
+        return out;
+      },
+      readings(d: any) {
+        const out: Reading[] = [];
+        const add = (key: string, label: string, kind: Reading["kind"], unit: string, value: unknown) => { if (typeof value === "number" && Number.isFinite(value)) out.push({ key, label, kind, unit, value }); };
+        add("inputV", "Mains input voltage", "voltage", "V", d.inputV);
+        add("batteryV", "Battery voltage", "voltage", "V", d.batteryV);
+        if (d.loadPct !== null && d.nominalW !== null) add("watts", "Load (estimated)", "power", "W", (d.loadPct / 100) * d.nominalW);
+        add("load", "Load", "power", "%", d.loadPct);
+        add("battery", "Battery charge", "battery", "%", d.batteryPct);
+        add("runtime", "Runtime on battery", "runtime", "min", d.runtimeMin);
+        add("tempC", "Internal temperature", "temperature", "°C", d.tempC);
         return out;
       },
       metrics(d: any) {
