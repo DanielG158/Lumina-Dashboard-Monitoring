@@ -8,6 +8,7 @@ import { useOverviewDetail } from "../overviewPref";
 import { orderOf, useBurnInLayout, useDisplayPrefs } from "../shuffle";
 import { forecastText, useCycleEnergy, useForecasts } from "../hooks";
 import { clockTime, mbps, money } from "../format";
+import { Ghost, SkelRows, lastDeviceCount, rememberDeviceCount, useHandoff } from "../components/Skeleton";
 
 function useNow(ms: number) {
   const [now, setNow] = useState(Date.now());
@@ -113,6 +114,8 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const retrying = L.instances.filter((i) => i.enabled && i.status === "degraded" && !maintained(i.instanceId) && !heldDevices.has(i.instanceId));
   const waiting = L.instances.filter(isWaiting);
   const loadingNow = L.loaded.instances === "loading";
+  const devPhase = useHandoff(!loadingNow);
+  useEffect(() => { if (L.loaded.instances === "ok") rememberDeviceCount(L.instances.length); }, [L.loaded.instances, L.instances.length]);
   const failed = L.loaded.instances === "failed" || L.loaded.alerts === "failed";
   const level: Level = crit || down.length ? "critical" : warn || retrying.length || failed ? "warning" : loadingNow || L.loaded.alerts === "loading" || waiting.length ? "neutral" : "ok";
   const quiet = level === "ok" && inMaint;
@@ -296,7 +299,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const oL = (k: string) => orderOf(layout.left, k);
   const oR = (k: string) => 1 + orderOf(layout.right, k);
   // New content or a new screen size starts again from full detail.
-  useEffect(() => { setTrim(0); }, [kiosk, guests.length, monitors.length, active.length, L.instances.length, tiles.length, fleet.storages.length]);
+  useEffect(() => { setTrim(0); }, [devPhase, kiosk, guests.length, monitors.length, active.length, L.instances.length, tiles.length, fleet.storages.length]);
   useEffect(() => { const reset = () => setTrim(0); window.addEventListener("resize", reset); return () => window.removeEventListener("resize", reset); }, []);
   useFitText(wallRef, [kiosk, guests.length, monitors.length, active.length, recent.length, L.instances.length, tiles.length, fleet.storages.length, layout.sig, trim], () => setTrim((t) => Math.min(LAST_TRIM, t + 1)));
 
@@ -493,7 +496,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
             </section>
           )}
           {guests.length === 0 && monitors.length === 0 && !hasIlo4 && !showServers && !manyNodes && (
-            <section className="wpanel"><div className="empty">{L.loaded.instances === "loading" ? "Loading…" : L.loaded.instances === "failed" ? "The device list could not be loaded." : L.instances.length ? "Waiting for data…" : L.can.admin ? "Nothing connected yet — open the Devices tab and add one." : "Nothing is connected yet. An admin can add devices."}</div></section>
+            <section className="wpanel">{L.loaded.instances === "loading" ? <div className="pbody"><SkelRows n={6} label="Loading" /></div> : <div className="empty">{L.loaded.instances === "failed" ? "The device list could not be loaded." : L.instances.length ? "Waiting for data…" : L.can.admin ? "Nothing connected yet — open the Devices tab and add one." : "Nothing is connected yet. An admin can add devices."}</div>}</section>
           )}
         </div>
 
@@ -522,7 +525,9 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
 
           <section className="wpanel" style={{ order: oR("devices") }}>
             <h2>Devices <span className="meta">{fleet.paused.length ? `${fleet.paused.length} paused` : ""}</span></h2>
-            <div className="pbody devices">
+            <div className={`pbody devices ${devPhase === "in" ? "handoff-in" : ""}`}>
+              {devPhase === "wait" && <SkelRows n={Math.min(lastDeviceCount(), 8)} label="Loading devices" />}
+              {devPhase === "in" && <Ghost><SkelRows n={Math.min(lastDeviceCount(), 8)} /></Ghost>}
               {deviceRows.map((i) => (
                 <div key={i.instanceId} className="drow" {...press(open(i.instanceId))} title={summarize(i)}>
                   <span className={`dot ${instanceDot(i)}`} />
@@ -532,7 +537,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                 </div>
               ))}
               {trim >= 2 && L.instances.length > deviceRows.length && <div className="sub more" {...press(() => L.go("instances"))}>{L.instances.length - deviceRows.length} more {L.instances.length - deviceRows.length === 1 ? "device is" : "devices are"} fine</div>}
-              {L.instances.length === 0 && <div className="sub">{L.loaded.instances === "loading" ? "Loading devices…" : L.loaded.instances === "failed" ? "The device list could not be loaded. Lumina keeps trying." : "No devices yet."}</div>}
+              {L.instances.length === 0 && devPhase !== "wait" && <div className="sub">{L.loaded.instances === "failed" ? "The device list could not be loaded. Lumina keeps trying." : "No devices yet."}</div>}
             </div>
           </section>
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, type MaintenanceWindow, type ScheduleRow, type ScheduleTarget } from "../api";
 import { useLumina } from "../context";
 import { ask } from "../components/Dialog";
+import { HoldButton } from "../components/HoldButton";
 import { clockTime, dateTime, duration, fromLocalInput, toLocalInput } from "../format";
 
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -97,7 +98,7 @@ export function MaintenancePage() {
                     <td>{w.name}</td><td className="sub">{scopeText(w.scope)}</td><td>{dateTime(w.startTs)}</td><td>{duration(w.durationS)}</td><td>{REPEAT[w.repeat]}</td>
                     {L.can.admin && <td><div className="actions">
                       <button className="btn sm" onClick={() => setEditing(w)}>Edit</button>
-                      <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the maintenance window "${w.name}"?`, confirm: "Delete", danger: true })) void run(() => api.deleteWindow(w.id)); }}>Delete</button>
+                      <HoldButton label="Delete" what={`the maintenance window "${w.name}"`} onConfirm={() => void run(() => api.deleteWindow(w.id))} />
                     </div></td>}
                   </tr>
                 ))}
@@ -188,7 +189,7 @@ function ScheduledActions() {
                   {L.can.admin && <td><div className="actions">
                     <button className="btn sm" onClick={async () => { if (await ask({ title: `Run "${r.name}" now?`, body: <span>It runs once now; its schedule does not change.</span>, confirm: "Run now" })) void act(() => api.runScheduleNow(r.id), "Ran it"); }}>Run now</button>
                     <button className="btn sm" onClick={() => void act(() => api.setScheduleEnabled(r.id, !r.enabled))}>{r.enabled ? "Pause" : "Resume"}</button>
-                    <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the scheduled action "${r.name}"?`, confirm: "Delete", danger: true })) void act(() => api.deleteSchedule(r.id)); }}>Delete</button>
+                    <HoldButton label="Delete" what={`the scheduled action "${r.name}"`} onConfirm={() => void act(() => api.deleteSchedule(r.id))} />
                   </div></td>}
                 </tr>
               ))}
