@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ask, Modal } from "../components/Dialog";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { AddInstance } from "../components/AddInstance";
@@ -16,6 +16,8 @@ import { RemoteCard } from "../components/RemoteCard";
 import { CARDS } from "../components/cards";
 import { UpsCard } from "../components/UpsCard";
 import { useLumina } from "../context";
+import { ExpandSearch } from "../components/ExpandSearch";
+import { Ghost, SkelCards, lastDeviceCount, useHandoff } from "../components/Skeleton";
 
 Object.assign(CARDS, {
   proxmox: ProxmoxCard,
@@ -80,11 +82,14 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
     (!problems || sick(i)) &&
     (!q.trim() || `${i.instanceId} ${modName(i.moduleId)}`.toLowerCase().includes(q.trim().toLowerCase())));
   const filtering = q.trim() !== "" || kind !== "all" || problems;
+  const phase = useHandoff(L.loaded.instances !== "loading");
+  const skeleton = <SkelCards n={Math.min(lastDeviceCount(), 5)} />;
   return (
     <div>
       <div className="page-title">
         <h1>Devices</h1>
         <span className="grow" />
+        {L.instances.length >= 4 && <ExpandSearch className="from-right" placeholder="Find a device…" label="Find a device" value={q} onChange={setQ} />}
         {L.can.admin && !adding && !editing && <button className="btn primary" onClick={L.startAdding}>+ Add device</button>}
       </div>
 
@@ -97,7 +102,9 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
         </Modal>
       )}
 
-      {L.instances.length === 0 && !adding && (
+      {phase === "wait" && lastDeviceCount(0) >= 4 && <div className="filterbar skel-chips" aria-hidden="true">{[38, 92, 104, 96, 118, 132].map((w, i) => <span key={i} className="skel-bar" style={{ width: w, "--i": i } as CSSProperties} />)}</div>}
+      {phase === "wait" && skeleton}
+      {phase !== "wait" && L.instances.length === 0 && !adding && (
         <div className="panel empty">
           No devices yet.{" "}
           {L.can.admin ? <>Click <b>Add device</b> to connect Proxmox, a UPS, iLO, Cloudflare or Uptime Kuma.</> : "An admin can add them after signing in."}
@@ -106,7 +113,6 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
 
       {L.instances.length >= 4 && (
         <div className="filterbar" role="search">
-          <input type="search" className="field" placeholder="Find a device…" aria-label="Find a device" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="chips">
             <button className={`chip ${kind === "all" ? "on" : ""}`} onClick={() => setKind("all")}>All {L.instances.length}</button>
             {kinds.length > 1 && kinds.map((k) => (
@@ -122,6 +128,8 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
       {filtering && <div className="sub" style={{ margin: "0 0 8px" }}>Showing {shown.length} of {L.instances.length}. Moving a card up or down moves it in the full list.{" "}<button className="btn sm" onClick={() => { setQ(""); setKind("all"); setProblems(false); }}>Show everything</button></div>}
       {filtering && shown.length === 0 && <div className="panel empty">Nothing matches.</div>}
 
+      <div className={phase === "in" ? "handoff-in" : undefined}>
+      {phase === "in" && <Ghost>{skeleton}</Ghost>}
       {shown.map((i) => {
         const Card = CARDS[i.moduleId];
         return (
@@ -136,6 +144,7 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
           </ErrorBoundary>
         );
       })}
+      </div>
     </div>
   );
 }

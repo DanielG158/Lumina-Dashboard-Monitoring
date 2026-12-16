@@ -4,6 +4,7 @@ import { api, type AlertRules, type AppSettings, type Channel, type ChannelRoute
 import { readJsonFile, waitForServer } from "../components/AuthDialogs";
 import { ask } from "../components/Dialog";
 import { okToLeave } from "../unsaved";
+import { HoldButton } from "../components/HoldButton";
 import { useLumina } from "../context";
 
 type Section = "general" | "server" | "notifications" | "users" | "tokens" | "backup" | "account";
@@ -268,7 +269,7 @@ function Notifications() {
           </div>
           <button className="btn sm" onClick={() => void test(c)}>Send test</button>
           <button className="btn sm" onClick={() => setForm({ id: c.id, type: c.type, name: c.name, minSeverity: c.minSeverity, route: c.route ?? "normal", enabled: c.enabled, config: { ...c.config }, secretsSet: c.secretsSet })}>Edit</button>
-          <button className="btn sm danger" onClick={async () => { if (await ask({ title: `Delete the notification channel "${c.name}"?`, body: <span>Alerts are no longer sent through it.</span>, confirm: "Delete", danger: true })) { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); } }}>Delete</button>
+          <HoldButton label="Delete" what={`the notification channel "${c.name}"`} consequence="Alerts are no longer sent through it." onConfirm={async () => { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); }} />
         </div>
       ))}
       {!form && <div><button className="btn primary" onClick={() => setForm({ type: types[0]?.id ?? "discord", name: "", minSeverity: "warning", route: "normal", enabled: true, config: {}, secretsSet: [] })}>+ Add channel</button></div>}
@@ -331,7 +332,7 @@ function Tokens() {
                 <td className="sub">{new Date(t.createdAt * 1000).toLocaleDateString()}{t.createdBy ? ` · ${t.createdBy}` : ""}</td>
                 <td className="sub">{t.lastUsed ? new Date(t.lastUsed * 1000).toLocaleString([], { hourCycle: "h23" }) : "never"}</td>
                 <td className="sub" style={{ color: t.expiresAt && t.expiresAt * 1000 < Date.now() ? "var(--bad)" : t.expiresAt && t.expiresAt * 1000 - Date.now() < 14 * 86400_000 ? "var(--warn)" : undefined }}>{t.expiresAt ? (t.expiresAt * 1000 < Date.now() ? "expired " : "") + new Date(t.expiresAt * 1000).toLocaleDateString() : "never"}</td>
-                <td><div className="actions"><button className="btn sm danger" onClick={async () => { if (await ask({ title: `Revoke the token "${t.name}"?`, body: <span>Whatever uses it stops working immediately.</span>, confirm: "Revoke", danger: true })) { try { await api.deleteToken(t.id); await load(); } catch (x) { notify(err(x), true); } } }}>Revoke</button></div></td>
+                <td><div className="actions"><HoldButton label="Revoke" what={`the token "${t.name}"`} consequence="Whatever uses it stops working immediately." onConfirm={async () => { try { await api.deleteToken(t.id); await load(); } catch (x) { notify(err(x), true); } }} /></div></td>
               </tr>
             ))}
             {list?.length === 0 && <tr><td colSpan={5} className="sub">No tokens yet.</td></tr>}

@@ -8,6 +8,7 @@ import { Spark } from "./charts";
 import { CardShell, barClass, clamp, type CardProps } from "./CardShell";
 import { Section } from "./Section";
 import { forecastText, useForecasts } from "../hooks";
+import { ExpandSearch } from "./ExpandSearch";
 import { ask, Modal } from "./Dialog";
 
 interface NodeDetails {
@@ -98,7 +99,7 @@ function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked
     .sort((a, b) => score(a) - score(b) || a.node.localeCompare(b.node) || a.vmid - b.vmid);
   return (
     <Section id={id} title={title} count={guests.length} meta={`${running} running`}>
-      {guests.length > 8 && <input type="search" className="field table-search" placeholder={`Find in ${title.toLowerCase()}…`} aria-label={`Find in ${title}`} value={q} onChange={(e) => setQ(e.target.value)} />}
+      {guests.length > 8 && <ExpandSearch className="table-search" placeholder={`Find in ${title.toLowerCase()}…`} label={`Find in ${title}`} value={q} onChange={setQ} />}
       {sorted.length === 0 && <div className="empty">Nothing matches.</div>}
       <table className="stacked">
         <thead>

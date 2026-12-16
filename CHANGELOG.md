@@ -2,6 +2,12 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.26.0 — 2026-12-16
+- Hold to delete: deleting a maintenance window, scheduled action, notification channel, API token, Cloudflare DNS record or tunnel hostname no longer opens an "Are you sure?" box. Press and hold the button for a second while red fills it from the left; let go early and nothing happens. Hold Enter or Space to do it from the keyboard. Removing a device or a user account still asks you to type its name.
+- While the device list loads, the Overview and the Devices page show grey placeholders in the shape of the rows and cards. When the data arrives they fade out as the real ones settle into place.
+- Device search on the Devices page and the guest search in Proxmox cards start as a small magnifier and open into a field when clicked or when you press /. Escape clears and closes it.
+- Changing pages is animated: the old page fades away, the new one settles in, and the line under the menu slides to the new tab. With "reduce motion" turned on in your system, none of this moves.
+
 ## 1.25.0 — 2026-12-11
 - New **Summary** page: for every reading of every device, the lowest and highest of the day (with the time) and the average, for today, yesterday, 7 days, 30 days or any day you pick. At the top: problems raised, checks answered, the server's average, highest and lowest power with the energy used, the hottest and coldest reading, the average temperature and the mains voltage range. Below: problems and failed checks per device, then one table per kind of reading (power, temperatures, voltages, fans, battery, CPU, memory, storage, traffic, round trips, response times).
 - iLO (Redfish and SNMP) and the UPS now report each temperature sensor, fan, power supply (input voltage and output) and drive temperature for the summary. Readings Lumina already kept as minute history are filled in for earlier days.

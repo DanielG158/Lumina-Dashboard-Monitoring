@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { useSpeedUnit } from "./components/UnitToggle";
@@ -174,7 +175,14 @@ export function App() {
   useEffect(() => { const n = alerts.active.filter((a) => !a.suppressed).length; document.title = n ? `(${n}) Lumina` : "Lumina"; }, [alerts.active]);
 
   const go = useCallback((t: string, keepScroll = false) => {
-    const move = () => { location.hash = `#/${t}`; setTab(t.split("/")[0] as Tab); if (!keepScroll) window.scrollTo({ top: 0 }); };
+    const apply = () => { location.hash = `#/${t}`; setTab(t.split("/")[0] as Tab); if (!keepScroll) window.scrollTo({ top: 0 }); };
+    // the page turns over instead of jumping: the old one lifts away, the new one settles, and the tab's rule slides across
+    const move = () => {
+      const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+      const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (!doc.startViewTransition || calm || document.hidden) return apply();
+      doc.startViewTransition(() => flushSync(apply));
+    };
     if (!hasUnsaved()) return move();
     void okToLeave().then((ok) => { if (ok) move(); });
   }, []);
@@ -251,6 +259,7 @@ export function App() {
                 <button key={id} className={tab === id ? "on" : ""} onClick={() => go(id)}>
                   <Icon name={NAV_ICON[id] ?? "default"} size={17} />
                   <span className="nav-label">{label}</span>
+                  {tab === id && <span className="nav-ink" aria-hidden="true" />}
                   {id === "alerts" && live.length > 0 && <span className={`badge ${crit ? "" : "warn"}`}>{live.length}</span>}
                   {id === "maintenance" && (maintenance?.active.length ?? 0) > 0 && <span className="badge" style={{ background: "var(--accent)", color: "var(--on-accent)" }}>on</span>}
                 </button>
@@ -278,6 +287,7 @@ export function App() {
             </div>
           )}
           <ErrorBoundary key={tab} what="This page">
+            <div className="page-turn">
             {tab === "overview" && <Overview />}
             {tab === "instances" && <InstancesPage adding={adding} editing={editing} onClose={() => { setAdding(false); setEditing(null); }} onDone={finish} />}
             {tab === "alerts" && <AlertsPage />}
@@ -287,6 +297,7 @@ export function App() {
             {tab === "maintenance" && <MaintenancePage />}
             {tab === "settings" && (auth.user || auth.openAccess) && <SettingsPage />}
             {tab === "audit" && can.admin && <AuditPage />}
+            </div>
           </ErrorBoundary>
         </div>
       )}
