@@ -2,6 +2,15 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.28.1 — 2026-12-17
+**Devices page on a wide screen**
+- Closed devices are now tiles side by side: three across on a laptop, four on a large screen, one column on a phone. Each tile has the name, the status line with how fresh it is, and the device's alerts as a short list. Seven devices fit on one 1920 × 1080 screen, where they used to be full-width bars that were mostly empty.
+- An opened device takes the whole row, as before.
+- Signed in as an admin, a closed tile shows only Refresh and Edit. Pause, Protect, Move and Remove appear when you open the device.
+
+**README**
+- The feature list and status are up to date: iLO 5, drive health behind RAID, the Proxmox host panel and guest details, and which modules run against real hardware. Email notifications and two-factor sign-in are no longer listed as "not built yet".
+
 ## 1.28.0 — 2026-12-17
 **Drive health behind a hardware RAID controller**
 - A RAID controller keeps each drive's own health counters to itself: the iLO only says OK or failed, and Proxmox only sees the RAID volume. Lumina can now read them from the server over SSH. Give the iLO device the server's address and paste the setup it shows on the server once.

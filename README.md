@@ -10,9 +10,9 @@
 ## What it does
 
 - **Wall display.** The Overview fits one screen with no scrolling at any size, text scales to fill it, and **TV mode** keeps the screen awake. Cards move every 15 seconds to prevent burn-in. If the connection to Lumina drops, the screen greys out and says so instead of showing old numbers.
-- **More than one server.** Two or more Proxmox hosts or iLOs each get their own row on the Overview (load per node, power per server, the node named on every stopped guest and storage volume), and the Devices page gets a search box, filter chips and Collapse/Expand all once you have four or more.
-- **Proxmox.** Nodes, VMs and containers, storage, disks, backup jobs, tasks. Start, stop, reboot, **Snapshot**, **Back up now** and a **Console** link for each guest. Warns when a guest has no recent backup, and forecasts when a storage volume will fill up. Shows **ZFS pools** like `zpool status` (health, disks with error counts, scrub and resilver progress) and alerts when a pool is degraded, faulted or resilvering.
-- **HP iLO 4.** Power, temperatures, fans (with 24-hour charts), power supplies, drives, memory, logs, and power on/off buttons.
+- **More than one server.** Two or more Proxmox hosts or iLOs each get their own row on the Overview (load per node, power per server, the node named on every stopped guest and storage volume). On the Devices page, closed devices sit side by side as tiles (name, status line and alerts) and an opened one takes the full width; a search box, filter chips and Collapse/Expand all appear once you have four or more.
+- **Proxmox.** Nodes, VMs and containers, storage, disks, backup jobs, tasks. Start, stop, reboot, **Snapshot**, **Back up now** and a **Console** link for each guest. A panel per host shows processor, memory (what programs use apart from the ZFS cache), swap, disks with their SMART health, the running kernel, waiting updates, a restart needed for a new kernel and when the web certificate runs out. Click a guest for its addresses, filesystems, snapshots and traffic. Warns when a guest has no recent backup, and forecasts when a storage volume will fill up. Shows **ZFS pools** like `zpool status` (health, disks with error counts, scrub and resilver progress) and alerts when a pool is degraded, faulted or resilvering.
+- **HPE iLO 4 and iLO 5.** Power, temperatures, fans (with 24-hour charts), power supplies, RAID volumes and drives (including "rebuilding"), memory, logs, and power on/off buttons. **Drive health behind a hardware RAID controller**: hours powered on, bad sectors and unrecoverable errors of every drive, which the RAID controller keeps to itself, read over SSH with a key that can only run one read-only script. Older ProLiants can be read over SNMP instead.
 - **Network monitoring.** Ping, TCP, DNS and web checks with latency and packet-loss history, an optional internet speed test, and SNMP link status and traffic for pfSense, OPNsense, OpenWrt and managed switches.
 - **Safe by default.** Stopping or restarting anything needs the machine's name typed; **Protect** switches those actions off for an instance entirely; when most devices go quiet at once you get one "network is down" alert, not one per device.
 - **Several sites.** Add **Another Lumina** to see a second site's devices and alerts here, using a read-only access token, with no VPN session needed.
@@ -73,7 +73,7 @@ If the card shows blanks or "no permissions", the token is missing the permissio
 
 ### HPE iLO (iLO 4 and iLO 5)
 
-Works with ProLiant Gen8/Gen9 (iLO 4, firmware 2.30 or newer) and Gen10 (iLO 5). iLO 4 is used daily by the author; **iLO 5 support is newer and less tested**, so please report anything that looks wrong.
+Works with ProLiant Gen8/Gen9 (iLO 4, firmware 2.30 or newer) and Gen10 (iLO 5). iLO 4 is used daily by the author and iLO 5 runs on a DL380 Gen10, but **iLO 5 has had less time against real hardware**, so please report anything that looks wrong.
 
 1. In the iLO web page: **Administration → User Administration → New**. Create a user such as `lumina`.
 2. Privileges: **Login** is enough to look. Add **Virtual Power and Reset** if you want the power buttons (power on, shut down, hard reset, force off).
@@ -288,9 +288,9 @@ Lumina is a TypeScript monorepo: `packages/core` (Fastify, Socket.io, SQLite), `
 
 ## Status
 
-Lumina is young, and was written for and tested on one homelab. Proxmox, iLO 4, apcupsd and Uptime Kuma have run daily against real hardware. These have only been tested against automated fakes or briefly: **iLO 5 (Gen10), the Network checks, SNMP, HPE iLO (SNMP), TP-Link Omada and TP-Link Archer modules, watching another Lumina, the Cloudflare module (only its tunnel part has run against a real account) and the Docker image**, and the scheduled actions and power buttons have never been run against real devices. Please read [the security notes](docs/security-assessment.md) before exposing it beyond your home network, and open an issue if something does not work.
+Lumina is young, and was written for and tested on a homelab and a small office. Proxmox, iLO 4 and iLO 5, apcupsd, Uptime Kuma, an OpenWrt router over SNMP and watching another Lumina run daily against real hardware, and drive health behind RAID has been read from real HPE Smart Array P440ar and P408i-a controllers. These have only been tested against automated fakes or briefly: **the Network checks, other SNMP routers and switches, HPE iLO (SNMP), TP-Link Omada and TP-Link Archer modules, drive health behind Dell PERC or LSI MegaRAID controllers, the Cloudflare module (only its tunnel part has run against a real account) and the Docker image**, and the scheduled actions and power buttons have never been run against real devices. Please read [the security notes](docs/security-assessment.md) before exposing it beyond your home network, and open an issue if something does not work.
 
-Not built yet: NUT support, email notifications, LDAP or two-factor sign-in, a mobile app, auto-update, device discovery.
+Not built yet: NUT support, LDAP sign-in, a mobile app, auto-update, device discovery.
 
 ## License
 

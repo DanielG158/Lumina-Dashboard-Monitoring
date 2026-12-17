@@ -25,9 +25,9 @@ export function SkelRows({ n, label = "Loading" }: { n: number; label?: string }
 }
 
 /** placeholders in the shape of folded device cards: the icon, the name, a line of summary and the age on the right */
-export function SkelCards({ n, label = "Loading devices" }: { n: number; label?: string }) {
+export function SkelCards({ n, label = "Loading devices", className = "stack" }: { n: number; label?: string; className?: string }) {
   return (
-    <div className="skel stack" role="status" aria-label={label}>
+    <div className={`skel ${className}`} role="status" aria-label={label}>
       {Array.from({ length: n }, (_, i) => (
         <div key={i} className="panel skel-card" style={{ "--i": i } as CSSProperties}>
           <div className="skel-row head"><span className="skel-box" /><span className="skel-dot" /><span className="skel-bar tall" style={{ width: `${9 + ((i * 29) % 6)}%` }} /><span className="skel-bar" style={{ width: `${18 + ((i * 41) % 16)}%`, marginLeft: 24 }} /><span className="skel-bar faint" style={{ width: "9%" }} /></div>
