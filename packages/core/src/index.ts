@@ -36,6 +36,7 @@ import { EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, form
 import { forecastConditions, forecastStorage, type StorageForecast } from "./forecast.js";
 import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } from "./setup-code.js";
 import { connect as tlsConnect } from "node:tls";
+import { ensureSshKey, parseSshTarget, smartSetup, sourceAddressFor } from "@lumina/sdk";
 import { DEFAULT_CONFIG, applyPendingRestore, dataDir, dbPath, ensureDataDir, envOverrides, loadServerConfig, quarantineConfig, readFileConfig, restartSupported, saveFileConfig } from "./config.js";
 import { createBackup, openBackup, stageRestore, type BackupBundle } from "./backup.js";
 import { EscalationBody, QuietHoursBody, createEscalation, createQuietGate, escalation, quietHours } from "./rules.js";
@@ -674,6 +675,21 @@ app.post("/api/probe-fingerprint", { preHandler: admin }, async (req, reply) => 
     return { fingerprint: fp };
   } catch (err) {
     return reply.code(502).send({ error: `Could not read the certificate: ${err instanceof Error ? err.message : err}` });
+  }
+});
+
+// What to paste on a server once so Lumina may read its drive health over SSH: the read-only script, and Lumina's key limited
+// (forced command, `restrict`, and the address Lumina connects from) to running that script. Makes Lumina's key on first use.
+app.post("/api/ssh/setup", { preHandler: admin }, async (req, reply) => {
+  const { host } = z.object({ host: z.string().trim().min(1).max(270) }).parse(req.body);
+  let target;
+  try { target = parseSshTarget(host); } catch (err) { return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) }); }
+  try {
+    const publicKey = await ensureSshKey();
+    const from = await sourceAddressFor(target.host);
+    return { publicKey, from, ...smartSetup(publicKey, from) };
+  } catch (err) {
+    return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { basicAuth, defineModule, httpJson, httpRequestRaw, type AlertCondition, type Reading } from "@lumina/sdk";
+import { basicAuth, defineModule, forgetSshHost, httpJson, httpRequestRaw, normSerial, parseSshTarget, readSmartOverSsh, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -7,6 +7,8 @@ const ConfigSchema = z.object({
   password: z.string().min(1),
   verifyTls: z.boolean().default(false),
   fingerprint: z.string().optional(),
+  /** the server's own operating system, for drive health over SSH (see smartHostOf) */
+  smartHost: z.string().trim().max(270).optional().refine((v) => !v || ((): boolean => { try { parseSshTarget(v); return true; } catch { return false; } })(), "Server address: a host name or IP address, optionally with :port"),
 });
 type Config = z.infer<typeof ConfigSchema>;
 
@@ -214,6 +216,7 @@ export default defineModule<Config>({
     { key: "password", label: "Password", type: "password", required: true },
     { key: "verifyTls", label: "Verify TLS certificate", type: "boolean", default: false },
     { key: "fingerprint", label: "Certificate fingerprint (optional)", type: "text", help: "SHA-256 fingerprint. When set, Lumina only talks to a device presenting exactly this certificate, even if it is self-signed. Use Detect to read it from the device." },
+    { key: "smartHost", label: "Server address, for drive health (optional)", type: "text", placeholder: "192.168.1.10", help: "The address of the server itself (its operating system, not the iLO). With it, Lumina reads every drive's health over SSH, including drives behind the RAID controller: hours powered on, bad sectors and read errors that the iLO does not show. Needs a one-time setup on the server: use \"Show the server setup\" below." },
   ],
   configSchema: ConfigSchema,
   pollIntervalMs: 15_000,
@@ -224,6 +227,48 @@ export default defineModule<Config>({
     let healthy = false;
     let disposed = false;
     const base = config.host.replace(/\/+$/, "");
+
+    // Drive health (SMART) from the server's own operating system, over SSH with a key that can only run lumina-smart.
+    // Read every 30 minutes in the background (every 5 while it fails), and attached to the iLO's drives by serial number.
+    const smartTarget = config.smartHost ? parseSshTarget(config.smartHost) : null;
+    const smart = { at: 0, tried: 0, error: null as string | null, bySerial: new Map<string, SmartDrive>(), running: null as Promise<void> | null };
+    let smartTimer: ReturnType<typeof setTimeout> | null = null;
+    function readSmart(): Promise<void> {
+      if (!smartTarget || disposed) return Promise.resolve();
+      smart.running ??= (async () => {
+        try {
+          const r = await readSmartOverSsh(smartTarget);
+          smart.bySerial = new Map(r.drives.filter((d) => d.serial).map((d) => [normSerial(d.serial), d]));
+          smart.at = Date.now();
+          smart.error = r.drives.length ? null : "The server reported no drives";
+        } catch (e) {
+          smart.error = msg(e);
+          ctx.log.warn("drive health over SSH failed", { error: smart.error });
+        } finally {
+          smart.tried = Date.now();
+          smart.running = null;
+          if (!disposed) {
+            if (smartTimer) clearTimeout(smartTimer);
+            smartTimer = setTimeout(() => void readSmart(), smart.error ? 5 * 60_000 : 30 * 60_000);
+            smartTimer.unref?.();
+          }
+        }
+      })();
+      return smart.running;
+    }
+    if (smartTarget) { smartTimer = setTimeout(() => void readSmart(), 5_000); smartTimer.unref?.(); }
+    // The storage readout is cached for minutes; drive health is put on it each poll, so a fresh reading shows at once.
+    const withSmart = (st: Obj | undefined): Obj | null => {
+      if (!st) return null;
+      if (!smartTarget) return st;
+      const drives = ((st.drives ?? []) as Obj[]).map((d) => ({ ...d, smart: smartFor(d.serial) }));
+      return { ...st, drives, smartRead: { at: smart.at || null, tried: smart.tried || null, error: smart.error, matched: drives.filter((d) => d.smart).length } };
+    };
+    const smartFor = (serial: unknown): SmartDrive | null => {
+      // a reading older than a day is not shown as if it were current
+      if (!serial || !smart.at || Date.now() - smart.at > 24 * 3600_000) return null;
+      return smart.bySerial.get(normSerial(String(serial))) ?? null;
+    };
 
     // iLO 4's web server drops connections when requests overlap, so every request goes through one queue.
     let chain: Promise<unknown> = Promise.resolve();
@@ -766,7 +811,7 @@ export default defineModule<Config>({
                 health: f.Status?.Health ?? null,
               })),
             ilo: store.manager ?? null,
-            storage: store.storage ?? null,
+            storage: withSmart(store.storage as Obj | undefined),
             network: store.network ?? null,
             firmware: store.firmware ?? null,
             logs: {
@@ -837,6 +882,25 @@ export default defineModule<Config>({
             out.push({ key: `drive:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"}: ${String(x.state).toLowerCase()}`, detail: [describe(x), inVolume].filter(Boolean).join(". ") });
           } else if (x.tempC !== null && x.tempC !== undefined && x.tempC >= 55) out.push({ key: `drive-temp:${id}`, severity: "warning", title: `Drive ${x.location ?? ""} is hot`, detail: `${x.tempC}°C` });
           if (x.insertedAt) out.push({ key: `drive-new:${id}`, severity: "info", title: `New drive in bay ${x.location ?? "?"}`, detail: [describe(x), x.state === "Rebuilding" ? "The array is rebuilding onto it" : inVolume].filter(Boolean).join(". ") });
+          // The RAID controller hides a drive's own error counters; read over SSH they can show wear long before the iLO notices.
+          const sm = x.smart as SmartDrive | null | undefined;
+          if (sm) {
+            const defects = sm.defects ?? 0, unread = sm.uncorrected ?? 0, pending = sm.pending ?? 0;
+            const facts = [
+              defects ? `${defects} bad sector${defects === 1 ? "" : "s"} replaced with spares` : null,
+              pending ? `${pending} sector${pending === 1 ? "" : "s"} waiting to be replaced` : null,
+              unread ? `${unread} read${unread === 1 ? "" : "s"} or write${unread === 1 ? "" : "s"} it could not recover` : null,
+            ].filter(Boolean).join(", ");
+            const age = sm.powerOnHours !== null ? `Powered on ${(sm.powerOnHours / 8766).toFixed(1)} years` : null;
+            const controllerSays = x.health === "OK" || x.health === "Ok" ? "The RAID controller still reports it OK" : null;
+            if (sm.passed === false) {
+              out.push({ key: `drive-smart:${id}`, severity: "critical", title: `Drive in bay ${x.location ?? "?"} reports that it is failing`, detail: [describe(x), "Its own health check (SMART) failed", facts || null, inVolume, "Replace this drive"].filter(Boolean).join(". ") });
+            } else if (defects >= 10 || unread >= 10 || pending >= 10) {
+              out.push({ key: `drive-smart:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"} is wearing out`, detail: [describe(x), facts, age, controllerSays, inVolume, vol ? "Plan a replacement before another drive in this volume fails" : "Plan a replacement"].filter(Boolean).join(". ") });
+            } else if (facts) {
+              out.push({ key: `drive-smart:${id}`, severity: "info", title: `Drive in bay ${x.location ?? "?"}: ${facts}`, detail: [describe(x), age, inVolume, "A few are normal for an old drive; a growing count is the warning sign"].filter(Boolean).join(". ") });
+            }
+          }
         }
         for (const m of d.memory?.dimms ?? []) {
           if (m.status && !/^(GoodInUse|GoodPartiallyInUse|Absent|NotPresent|PresentSpare)$/.test(m.status)) out.push({ key: `dimm:${m.slot}`, severity: "critical", title: `Memory module ${m.slot} problem`, detail: m.status });
@@ -929,6 +993,29 @@ export default defineModule<Config>({
           },
         },
         {
+          id: "read-smart",
+          label: "Read drive health now",
+          dangerous: false,
+          async run() {
+            if (!smartTarget) throw new Error("Set the server address in this device's settings first");
+            await readSmart();
+            if (smart.error) throw new Error(smart.error);
+            return { drives: smart.bySerial.size, at: smart.at };
+          },
+        },
+        {
+          id: "forget-ssh-host",
+          label: "Forget the server's SSH identity (after reinstalling the server)",
+          minRole: "admin" as const,
+          dangerous: true,
+          async run() {
+            if (!smartTarget) throw new Error("No server address is set for this device");
+            const removed = await forgetSshHost(smartTarget);
+            void readSmart();
+            return { removed };
+          },
+        },
+        {
           id: "storage-raw",
           label: "Show the raw RAID data (for troubleshooting)",
           minRole: "admin" as const,
@@ -946,6 +1033,7 @@ export default defineModule<Config>({
       ],
       async dispose() {
         disposed = true;
+        if (smartTimer) clearTimeout(smartTimer);
         await webLogout();
         const run = chain.then(() => closeSession());
         chain = run.catch(() => undefined);

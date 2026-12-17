@@ -4,7 +4,7 @@ import https from "node:https";
 import http from "node:http";
 import net from "node:net";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -377,6 +377,16 @@ await api("POST", `/api/schedules/${failId}/enabled`, { j: admin, body: { enable
 check("a schedule can be switched off", (await api("GET", "/api/schedules", { j: admin })).data.find((x) => x.id === failId).nextRun === null);
 r = await api("GET", "/api/schedules", { j: anon });
 check("anonymous visitors cannot see schedules", r.status === 401);
+
+// drive health over SSH: the one-time server setup (makes Lumina's key on first use)
+r = await api("POST", "/api/ssh/setup", { j: admin, body: { host: "127.0.0.1" } });
+check("an admin gets the server setup: the script, and Lumina's key allowed to run only that, only from Lumina's address", r.status === 200 && /^restrict,from="127\.0\.0\.1",command="\/usr\/local\/bin\/lumina-smart" ssh-ed25519 /.test(r.data.line) && r.data.install.includes("LUMINA_SMART_EOF") && r.data.install.includes(r.data.line), JSON.stringify({ status: r.status, line: r.data?.line?.slice(0, 80) }));
+const keyFile = join(data, "ssh", "id_ed25519");
+check("Lumina's key is kept in its data folder, readable only by Lumina", existsSync(keyFile) && (statSync(keyFile).mode & 0o077) === 0);
+r = await api("POST", "/api/ssh/setup", { j: admin, body: { host: "root@x;reboot" } });
+check("a server address that is not one is refused", r.status === 400, JSON.stringify(r.data));
+r = await api("POST", "/api/ssh/setup", { j: anon, body: { host: "127.0.0.1" } });
+check("visitors who are not signed in cannot get the setup", r.status === 401);
 
 child.kill("SIGTERM"); await new Promise((res) => child.on("exit", res));
 for (const srv of [nis, hook, ilo, pve]) srv.close();

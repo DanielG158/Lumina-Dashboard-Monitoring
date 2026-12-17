@@ -320,6 +320,7 @@ export const api = {
   skipSetup: (setupCode?: string) => req("/auth/skip-setup", json("POST", { setupCode })),
   setup: (username: string, password: string, setupCode?: string) => req("/auth/setup", json("POST", { username, password, setupCode })),
   probeFingerprint: (url: string) => req<{ fingerprint: string }>("/probe-fingerprint", json("POST", { url })),
+  sshSetup: (host: string) => req<{ publicKey: string; from: string | null; line: string; install: string }>("/ssh/setup", json("POST", { host })),
   login: (username: string, password: string, code?: string) => req("/auth/login", json("POST", { username, password, code })),
   twoFactor: () => req<{ enabled: boolean; recoveryLeft: number }>("/auth/2fa"),
   twoFactorSetup: (password: string) => req<{ secret: string; uri: string }>("/auth/2fa/setup", json("POST", { password })),

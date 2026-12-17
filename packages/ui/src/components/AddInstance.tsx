@@ -39,6 +39,8 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checksErrors, setChecksErrors] = useState<string[]>([]);
+  const [sshSetup, setSshSetup] = useState<{ host: string; from: string | null; install: string } | null>(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!editing) return;
@@ -135,7 +137,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
                 {f.help && <small>{f.help}</small>}
               </label>
             ) : (
-              <label key={f.key}>
+              <label key={f.key} className={f.key === "smartHost" && sshSetup ? "full" : undefined}>
                 {f.label}
                 {f.type === "textarea" && moduleId === "netcheck" && f.key === "targets" ? (
                   <ChecksEditor key={`${moduleId}:${editing ?? "new"}:${loading}`} value={String(values[f.key] ?? "")} onChange={(text, errors) => { setValues((v) => (v[f.key] === text ? v : { ...v, [f.key]: text })); setChecksErrors(errors); }} />
@@ -180,6 +182,40 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
                       } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
                     }}
                   >Detect from the device</button>
+                )}
+                {f.key === "smartHost" && String(values.smartHost ?? "").trim() !== "" && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    style={{ justifySelf: "start" }}
+                    onClick={async () => {
+                      const host = String(values.smartHost ?? "").trim();
+                      setError(null);
+                      setCopied(false);
+                      try {
+                        const r = await api.sshSetup(host);
+                        setSshSetup({ host, from: r.from, install: r.install });
+                      } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+                    }}
+                  >Show the server setup</button>
+                )}
+                {f.key === "smartHost" && sshSetup && sshSetup.host === String(values.smartHost ?? "").trim() && (
+                  <div className="ssh-setup">
+                    <small>
+                      Paste this once on <b>{sshSetup.host}</b> as root (for Proxmox: the node's <b>Shell</b> in its web page). It installs a small script that only reads drive health, and lets Lumina's key run that script and nothing else
+                      {sshSetup.from ? <>, and only when it connects from <b>{sshSetup.from}</b>.</> : "."} To undo it, delete the line ending in "lumina@…" from /root/.ssh/authorized_keys.
+                    </small>
+                    <pre>{sshSetup.install}</pre>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      style={{ justifySelf: "start" }}
+                      onClick={async () => {
+                        try { await navigator.clipboard.writeText(sshSetup.install); setCopied(true); } catch { setError("Copying was blocked by the browser: select the text and copy it instead."); }
+                      }}
+                    >{copied ? "Copied" : "Copy"}</button>
+                    {sshSetup.from && <small>If the server sees Lumina under another address (through NAT or a VPN), change from="{sshSetup.from}" in the last lines to that address.</small>}
+                  </div>
                 )}
               </label>
             ),

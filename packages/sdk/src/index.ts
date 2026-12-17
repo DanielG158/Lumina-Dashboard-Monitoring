@@ -87,6 +87,8 @@ export interface ModuleDefinition<TConfig = unknown> {
 }
 
 export * from "./http.js";
+export * from "./smart.js";
+export * from "./ssh.js";
 
 export function defineModule<TConfig>(def: ModuleDefinition<TConfig>): ModuleDefinition<TConfig> {
   return def;
