@@ -64,6 +64,7 @@ Use a dedicated, least-privilege account or token for Lumina on every device, ne
    - **View only:** role `PVEAuditor`.
    - **View and start/stop/reboot/snapshot:** `PVEAuditor` plus `PVEVMAdmin`.
    - **Also "Back up now":** the role also needs `Datastore.AllocateSpace` and `VM.Backup` (the built-in `PVEVMAdmin` and `PVEDatastoreUser` roles together cover it).
+   - Guest addresses and filesystems come from the QEMU guest agent, which needs `VM.GuestAgent.Audit` (Proxmox 9) or `VM.Monitor` (older versions); `PVEVMAdmin` covers both. Without it, a guest's addresses and filesystems are simply not shown.
 4. In Lumina: **Add → Proxmox VE**. Host URL `https://<proxmox-ip>:8006`, the Token ID and the Secret.
 5. Proxmox uses a self-signed certificate by default. Leave **Verify TLS certificate** off and press **Detect** next to *Certificate fingerprint* to pin it. Lumina then talks only to that exact certificate.
 

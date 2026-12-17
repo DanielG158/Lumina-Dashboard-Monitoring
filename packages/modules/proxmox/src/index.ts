@@ -44,6 +44,10 @@ interface PveResource {
   template?: number;
   tags?: string;
   pool?: string;
+  /** host memory a VM really takes (Proxmox 9); 0 for containers */
+  memhost?: number;
+  diskread?: number;
+  diskwrite?: number;
   hastate?: string;
   storage?: string;
   plugintype?: string;
@@ -61,6 +65,11 @@ interface PveNodeStatus {
   swap?: { used: number; total: number };
   rootfs?: { used: number; total: number };
   "boot-info"?: { mode?: string };
+  memory?: { total: number; used: number; free: number; available?: number };
+  "current-kernel"?: { release?: string };
+  ksm?: { shared?: number };
+  /** share of CPU time spent waiting for disks ("IO delay" in Proxmox) */
+  wait?: number;
 }
 
 interface PveDisk {
@@ -240,6 +249,85 @@ export function zfsAlerts(pools: ZfsPool[]): AlertCondition[] {
   return out;
 }
 
+/** The few numbers worth showing from a disk's SMART report, for SAS (plain text) and SATA (attribute table) disks alike. */
+export interface SmartSummary { powerOnHours: number | null; tempC: number | null; defects: number | null; writtenTB: number | null }
+export function parseSmart(r: Record<string, any> | null | undefined): SmartSummary | null {
+  if (!r) return null;
+  const out: SmartSummary = { powerOnHours: null, tempC: null, defects: null, writtenTB: null };
+  if (typeof r.text === "string" && r.text) {
+    const t = r.text as string;
+    const m = (re: RegExp) => { const x = re.exec(t); return x ? Number(x[1]) : null; };
+    out.powerOnHours = m(/power on time,\s*hours:minutes\s+(\d+):/i) ?? m(/Power_On_Hours\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)/);
+    out.tempC = m(/Current Drive Temperature:\s+(\d+)/i) ?? m(/Temperature:\s+(\d+) Celsius/i);
+    out.defects = m(/grown defect list:\s+(\d+)/i);
+    return out;
+  }
+  const attrs = (Array.isArray(r.attributes) ? r.attributes : []) as { id?: number | string; name?: string; raw?: string | number }[];
+  if (!attrs.length) return null;
+  const raw = (id: number) => { const a = attrs.find((x) => Number(x.id) === id); if (!a) return null; const v = parseInt(String(a.raw ?? "").trim(), 10); return Number.isFinite(v) ? v : null; };
+  out.powerOnHours = raw(9);
+  out.tempC = raw(194) ?? raw(190);
+  const bad = [raw(5), raw(197), raw(198)].filter((v): v is number => v !== null);
+  out.defects = bad.length ? bad.reduce((a, b) => a + b, 0) : null;
+  // Total_LBAs_Written counts 512-byte sectors on most drives; some count gigabytes, which would come out far too small to be real
+  const lba = attrs.find((x) => Number(x.id) === 241 && /LBAs_Written/i.test(String(x.name ?? "")));
+  const sectors = lba ? parseInt(String(lba.raw ?? ""), 10) : NaN;
+  out.writtenTB = Number.isFinite(sectors) && sectors > 1e7 ? Math.round((sectors * 512) / 1e12 * 10) / 10 : null;
+  return out;
+}
+
+/** The addresses a guest reports, without loopback and link-local ones. Works for the QEMU agent's and for a container's list. */
+export function guestAddresses(list: unknown): string[] {
+  const out: string[] = [];
+  for (const i of (Array.isArray(list) ? list : []) as Record<string, any>[]) {
+    if (/^(lo|Loopback)/i.test(String(i.name ?? ""))) continue;
+    for (const a of (Array.isArray(i["ip-addresses"]) ? i["ip-addresses"] : []) as Record<string, any>[]) {
+      const ip = String(a["ip-address"] ?? "");
+      if (!ip || /^(127\.|169\.254\.|::1$|fe80:)/i.test(ip)) continue;
+      const v6 = /ipv6|inet6/.test(String(a["ip-address-type"] ?? "")) || ip.includes(":");
+      if (!out.includes(ip)) out[v6 ? "push" : "unshift"](ip);
+    }
+  }
+  // IPv4 first; at most a handful
+  return [...out.filter((x) => !x.includes(":")), ...out.filter((x) => x.includes(":"))].slice(0, 6);
+}
+
+/** How full each filesystem inside a VM is, from the QEMU agent (only the ones that report a size). */
+export function guestFilesystems(list: unknown): { mount: string; type: string | null; used: number; total: number }[] {
+  const seenNames = new Set<string>();
+  const out: { mount: string; type: string | null; used: number; total: number }[] = [];
+  for (const f of (Array.isArray(list) ? list : []) as Record<string, any>[]) {
+    const total = Number(f["total-bytes"]), used = Number(f["used-bytes"]);
+    if (!(total > 0) || !Number.isFinite(used)) continue;
+    const mount = String(f.mountpoint ?? f.name ?? "");
+    // snap images, the EFI partition and a mounted CD or ISO are always "full"
+    if (/^\/(snap|boot\/efi)|^System Reserved$/i.test(mount) || /^(CDFS|UDF|iso9660|squashfs)$/i.test(String(f.type ?? ""))) continue;
+    const key = `${f.name ?? mount}`;
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
+    out.push({ mount, type: f.type ? String(f.type) : null, used, total });
+  }
+  return out.sort((a, b) => b.total - a.total).slice(0, 8);
+}
+
+const kernelParts = (v: string) => v.replace(/-pve$/, "").split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+export function newerKernel(a: string, b: string): boolean {
+  const x = kernelParts(a), y = kernelParts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+/** The kernel running now against the newest one installed: when they differ, the node needs a restart to use it. */
+export function kernelState(running: string | null, versions: Record<string, any>[] | null): { running: string; installed: string; rebootNeeded: boolean } | null {
+  if (!running || !versions) return null;
+  const cur = running.replace(/-pve$/, "");
+  let newest = cur;
+  for (const p of versions) {
+    const m = /^(?:proxmox|pve)-kernel-(\d+\.\d+\.\d+-\d+)-pve(?:-signed)?$/.exec(String(p.Package ?? ""));
+    if (m && /installed/i.test(String(p.CurrentState ?? "Installed")) && newerKernel(m[1], newest)) newest = m[1];
+  }
+  return { running: cur, installed: newest, rebootNeeded: newest !== cur };
+}
+
 const GuestTarget = z.object({
   node: z.string(),
   type: z.enum(["qemu", "lxc"]),
@@ -293,6 +381,74 @@ export default defineModule<Config>({
 
     const lastZfs = new Map<string, ZfsPool[]>();
 
+    // Details that need one request per guest (addresses, filesystems, snapshots) are fetched in the background, a few at a
+    // time, so the regular poll stays quick; each poll shows what is known so far.
+    interface GuestDetail { ips: string[] | null; fs: ReturnType<typeof guestFilesystems> | null; snaps: { name: string; time: number | null; description: string | null }[] | null; ipsAt: number; fsAt: number; snapsAt: number }
+    const details = new Map<string, GuestDetail>();
+    let detailRun: Promise<void> | null = null;
+    function refreshDetails(list: PveResource[]) {
+      if (detailRun) return;
+      const now = Date.now();
+      const jobs: (() => Promise<void>)[] = [];
+      const alive = new Set<string>();
+      for (const g of list) {
+        if (g.template === 1 || !g.node || typeof g.vmid !== "number") continue;
+        const k = `${g.node}/${g.vmid}`;
+        alive.add(k);
+        let e = details.get(k);
+        if (!e) { e = { ips: null, fs: null, snaps: null, ipsAt: 0, fsAt: 0, snapsAt: 0 }; details.set(k, e); }
+        const d = e;
+        const base = `/nodes/${g.node}/${g.type}/${g.vmid}`;
+        if (now - d.snapsAt > 600_000) jobs.push(async () => {
+          d.snapsAt = Date.now();
+          try {
+            const list = await pve.get<Record<string, unknown>[]>(`${base}/snapshot`);
+            d.snaps = list.filter((x) => x.name !== "current").map((x) => ({ name: String(x.name), time: typeof x.snaptime === "number" ? x.snaptime : null, description: x.description ? String(x.description).trim().slice(0, 200) || null : null }));
+          } catch { d.snapsAt = Date.now() + 1_200_000; }
+        });
+        if (g.status !== "running") { d.ips = null; d.fs = null; continue; }
+        if (now - d.ipsAt > 300_000) jobs.push(async () => {
+          d.ipsAt = Date.now();
+          try {
+            d.ips = g.type === "qemu"
+              ? guestAddresses((await pve.get<{ result?: unknown }>(`${base}/agent/network-get-interfaces`)).result)
+              : guestAddresses(await pve.get<unknown>(`${base}/interfaces`));
+          } catch { d.ips = null; d.ipsAt = Date.now() + 1_500_000; /* no guest agent: ask again in half an hour */ }
+        });
+        if (g.type === "qemu" && now - d.fsAt > 600_000) jobs.push(async () => {
+          d.fsAt = Date.now();
+          try { d.fs = guestFilesystems((await pve.get<{ result?: unknown }>(`${base}/agent/get-fsinfo`)).result); } catch { d.fs = null; d.fsAt = Date.now() + 1_200_000; }
+        });
+      }
+      for (const k of details.keys()) if (!alive.has(k)) details.delete(k);
+      if (!jobs.length) return;
+      let next = 0;
+      detailRun = Promise.all([0, 1, 2].map(async () => { while (next < jobs.length) await jobs[next++]().catch(() => undefined); }))
+        .then(() => undefined)
+        .finally(() => { detailRun = null; });
+    }
+
+    // SMART details, read in the background one disk at a time and only every half hour: they change slowly, and on SAS disks
+    // each read takes a second or two
+    const smartSeen = new Map<string, { at: number; value: SmartSummary | null }>();
+    let smartRun: Promise<void> | null = null;
+    function refreshSmart(node: string, devs: string[]) {
+      if (smartRun) return;
+      const due = devs.slice(0, 32).filter((dev) => Date.now() - (smartSeen.get(`${node}:${dev}`)?.at ?? 0) > 1_800_000);
+      if (!due.length) return;
+      smartRun = (async () => {
+        for (const dev of due) {
+          const k = `${node}:${dev}`;
+          try { smartSeen.set(k, { at: Date.now(), value: parseSmart(await pve.get<Record<string, unknown>>(`/nodes/${node}/disks/smart?disk=${encodeURIComponent(dev)}`)) }); }
+          catch { smartSeen.set(k, { at: Date.now(), value: smartSeen.get(k)?.value ?? null }); }
+        }
+      })().finally(() => { smartRun = null; });
+    }
+
+    // Disk and network rates per guest, from the counters Proxmox keeps, measured over at least a minute
+    const ioPrev = new Map<string, { t: number; r: number; w: number; i: number; o: number }>();
+    const ioRate = new Map<string, { diskRead: number; diskWrite: number; netIn: number; netOut: number }>();
+
     // Guests seen running this session. A guest that leaves this set only through Lumina's own stop/reboot is not "unexpected".
     const seenRunning = new Set<string>();
     const guestKey = (g: { node: string; vmid: number }) => `${g.node}/${g.vmid}`;
@@ -332,6 +488,15 @@ export default defineModule<Config>({
           nodes
             .filter((n) => n.status === "online")
             .map(async (n) => {
+              const quiet = <T,>(p: Promise<T>) => p.catch(() => null);
+              const [rrd, updates, versions, certs, subscription] = await Promise.all([
+                quiet(cached(`rrd:${n.node}`, 60_000, () => pve.get<Record<string, number | null>[]>(`/nodes/${n.node}/rrddata?timeframe=hour`))),
+                // these need the token to see the node's packages; without that permission they are simply not shown
+                quiet(cached(`apt:${n.node}`, 3_600_000, () => pve.get<Record<string, unknown>[]>(`/nodes/${n.node}/apt/update`))),
+                quiet(cached(`aptv:${n.node}`, 3_600_000, () => pve.get<Record<string, unknown>[]>(`/nodes/${n.node}/apt/versions`))),
+                quiet(cached(`cert:${n.node}`, 21_600_000, () => pve.get<Record<string, unknown>[]>(`/nodes/${n.node}/certificates/info`))),
+                quiet(cached(`sub:${n.node}`, 21_600_000, () => pve.get<Record<string, unknown>>(`/nodes/${n.node}/subscription`))),
+              ]);
               const [status, network, disks, zfs] = await Promise.all([
                 safe(`${n.node} status`, pve.get<PveNodeStatus>(`/nodes/${n.node}/status`), {} as PveNodeStatus),
                 safe(`${n.node} network`, cached(`net:${n.node}`, 60_000, () => pve.get<PveIface[]>(`/nodes/${n.node}/network`)), []),
@@ -353,11 +518,28 @@ export default defineModule<Config>({
                   return pools;
                 }).catch(() => lastZfs.get(n.node) ?? null),
               ]);
-              return { node: n.node, status, network, disks, zfs };
+              refreshSmart(n.node, disks.map((d) => d.devpath));
+              return { node: n.node, status, network, disks, zfs, rrd, updates, versions, certs, subscription };
             }),
         );
 
         const guests = resources.filter((r) => r.type === "qemu" || r.type === "lxc");
+        refreshDetails(guests);
+        const nowMs = Date.now();
+        for (const g of guests) {
+          const k = `${g.node}/${g.vmid}`;
+          if (g.status !== "running" || typeof g.diskread !== "number") { ioPrev.delete(k); ioRate.delete(k); continue; }
+          const cur = { t: nowMs, r: g.diskread ?? 0, w: g.diskwrite ?? 0, i: g.netin ?? 0, o: g.netout ?? 0 };
+          const p = ioPrev.get(k);
+          if (!p) { ioPrev.set(k, cur); continue; }
+          const dt = (nowMs - p.t) / 1000;
+          if (dt < 60) continue;
+          const rate = (a: number, b: number) => (a >= b ? (a - b) / dt : null);
+          const r = rate(cur.r, p.r), w = rate(cur.w, p.w), i = rate(cur.i, p.i), o = rate(cur.o, p.o);
+          if (r === null || w === null || i === null || o === null) ioRate.delete(k); // counters restarted with the guest
+          else ioRate.set(k, { diskRead: r, diskWrite: w, netIn: i, netOut: o });
+          ioPrev.set(k, cur);
+        }
 
         // How old is each guest's newest backup? Read from the backup-capable storages, cached because backups change slowly.
         const excluded = new Set((config.backupExclude ?? "").split(/[,\s]+/).filter(Boolean).map(Number));
@@ -398,10 +580,27 @@ export default defineModule<Config>({
         return {
           backupPolicy: { maxAgeDays: config.backupMaxAgeDays, listOk: backupListOk },
           nodes: nodes.map((n) => {
-            const s = perNode.find((p) => p.node === n.node)?.status;
+            const pn = perNode.find((p) => p.node === n.node);
+            const s = pn?.status;
+            const last = (pn?.rrd ?? []).filter((r) => typeof r?.arcsize === "number").pop() ?? null;
+            const certList = (pn?.certs ?? []) as Record<string, unknown>[];
+            const cert = certList.find((c) => c.filename === "pveproxy-ssl.pem") ?? certList.find((c) => c.filename === "pve-ssl.pem") ?? null;
+            const upd = pn?.updates ?? null;
             return {
               ...n,
               details: s && {
+                /** ZFS's read cache: counted as used memory, but handed back when programs need it */
+                arc: typeof last?.arcsize === "number" ? Math.round(last.arcsize) : null,
+                memAvailable: s.memory?.available ?? null,
+                ioWait: typeof s.wait === "number" ? s.wait : null,
+                ksmShared: s.ksm?.shared ?? null,
+                /** share of time something had to wait for CPU, disks or memory (Linux pressure stall), last minute or so */
+                pressure: last && typeof last.pressurecpusome === "number" ? { cpu: last.pressurecpusome, io: Number(last.pressureiosome ?? 0), mem: Number(last.pressurememorysome ?? 0) } : null,
+                updates: upd ? { count: upd.length, list: upd.slice(0, 80).map((u) => ({ pkg: String(u.Package ?? ""), from: u.OldVersion ? String(u.OldVersion) : null, to: String(u.Version ?? ""), origin: u.Origin ? String(u.Origin) : null })) } : null,
+                kernelState: kernelState(s["current-kernel"]?.release ?? null, (pn?.versions ?? null) as Record<string, any>[] | null),
+                certExpires: typeof cert?.notafter === "number" ? cert.notafter : null,
+                certName: cert ? String(cert.filename) : null,
+                subscription: pn?.subscription ? String(pn.subscription.status ?? "") || null : null,
                 version: s.pveversion?.replace(/^pve-manager\//, "").split("/")[0] ?? null,
                 kernel: s.kversion ?? null,
                 cpuModel: s.cpuinfo?.model ?? null,
@@ -426,6 +625,15 @@ export default defineModule<Config>({
             mem: g.mem,
             maxmem: g.maxmem,
             maxdisk: g.maxdisk ?? 0,
+            /** bytes used on the guest's disks: containers report it; for a VM it comes from its guest agent, when it has one */
+            disk: g.type === "lxc" ? (g.status === "running" ? (g.disk ?? null) : null) : (() => { const f = details.get(`${g.node}/${g.vmid}`)?.fs; return f && f.length ? f.reduce((a, x) => a + x.used, 0) : null; })(),
+            /** the size of the disks the guest agent reports on (a VM can have more than its boot disk) */
+            diskTotal: g.type === "lxc" ? null : (() => { const f = details.get(`${g.node}/${g.vmid}`)?.fs; return f && f.length ? f.reduce((a, x) => a + x.total, 0) : null; })(),
+            memhost: g.type === "qemu" && g.memhost ? g.memhost : null,
+            rates: ioRate.get(`${g.node}/${g.vmid}`) ?? null,
+            ips: details.get(`${g.node}/${g.vmid}`)?.ips ?? null,
+            fs: details.get(`${g.node}/${g.vmid}`)?.fs ?? null,
+            snapshots: details.get(`${g.node}/${g.vmid}`)?.snaps ?? null,
             uptime: g.uptime ?? 0,
             netin: g.netin ?? 0,
             netout: g.netout ?? 0,
@@ -465,6 +673,7 @@ export default defineModule<Config>({
               wearout: d.wearout === undefined || d.wearout === "N/A" ? null : Number(d.wearout),
               usedBy: d.used ?? null,
               rpm: d.rpm ?? null,
+              smart: smartSeen.get(`${p.node}:${d.devpath}`)?.value ?? null,
             })),
           ),
           network: perNode.flatMap((p) =>
@@ -532,7 +741,14 @@ export default defineModule<Config>({
         const out: AlertCondition[] = [];
         for (const n of d.nodes ?? []) {
           if (n.status !== "online") out.push({ key: `node-offline:${n.node}`, severity: "critical", title: `Node ${n.node} is ${n.status}` });
-          else if (n.maxmem && n.mem / n.maxmem >= 0.95) out.push({ key: `node-mem:${n.node}`, severity: "warning", title: `Node ${n.node} is almost out of memory`, detail: `${Math.round((n.mem / n.maxmem) * 100)}% used` });
+          else if (n.maxmem && (n.mem - (n.details?.arc ?? 0)) / n.maxmem >= 0.95) out.push({ key: `node-mem:${n.node}`, severity: "warning", title: `Node ${n.node} is almost out of memory`, detail: `${Math.round(((n.mem - (n.details?.arc ?? 0)) / n.maxmem) * 100)}% used, not counting the ZFS cache` });
+          const ks = n.details?.kernelState;
+          if (n.status === "online" && ks?.rebootNeeded) out.push({ key: `kernel-reboot:${n.node}`, severity: "info", title: `Node ${n.node} needs a restart to use its new kernel`, detail: "A newer kernel is installed and is used after the next restart (the versions are on the Proxmox card)" });
+          const exp = n.details?.certExpires;
+          if (typeof exp === "number") {
+            const days = (exp * 1000 - Date.now()) / 86400_000;
+            if (days < 14) out.push({ key: `cert:${n.node}`, severity: days < 3 ? "critical" : "warning", title: days < 0 ? `The web certificate of ${n.node} has expired` : `The web certificate of ${n.node} expires in ${Math.max(0, Math.floor(days))} days`, detail: `${n.details.certName ?? "certificate"}; renew it under the node's System, Certificates` });
+          }
         }
         if (d.cluster && !d.cluster.quorate) out.push({ key: "no-quorum", severity: "critical", title: `Cluster ${d.cluster.name} has lost quorum` });
         for (const s of d.storage ?? []) {
@@ -545,6 +761,7 @@ export default defineModule<Config>({
         }
         for (const k of d.disks ?? []) {
           if (k.health && !/^(OK|PASSED|UNKNOWN)$/i.test(k.health)) out.push({ key: `disk-health:${k.node}:${k.dev}`, severity: "critical", title: `Disk ${k.dev} on ${k.node} SMART status: ${k.health}`, detail: k.model ?? undefined });
+          if (typeof k.smart?.defects === "number" && k.smart.defects > 0) out.push({ key: `disk-defects:${k.node}:${k.dev}`, severity: k.smart.defects >= 10 ? "warning" : "info", title: `Disk ${k.dev} on ${k.node} has ${k.smart.defects} bad sector${k.smart.defects === 1 ? "" : "s"}`, detail: `${k.model ?? ""} · the disk has moved them aside; a growing number means it is wearing out`.replace(/^ · /, "") });
           if (typeof k.wearout === "number" && k.wearout <= 10) out.push({ key: `disk-wear:${k.node}:${k.dev}`, severity: "warning", title: `SSD ${k.dev} on ${k.node} is nearly worn out`, detail: `${k.wearout}% life left` });
         }
         for (const g of d.guests ?? []) {
@@ -584,7 +801,7 @@ export default defineModule<Config>({
         for (const n of d.nodes ?? []) {
           if (typeof n.cpu !== "number") continue;
           m[`cpu:${n.node}`] = n.cpu * 100;
-          if (n.maxmem) m[`mem:${n.node}`] = (n.mem / n.maxmem) * 100;
+          if (n.maxmem) m[`mem:${n.node}`] = ((n.mem - (n.details?.arc ?? 0)) / n.maxmem) * 100;
           if (n.maxdisk) m[`rootfs:${n.node}`] = (n.disk / n.maxdisk) * 100;
         }
         const guests = (d.guests ?? []).filter((g: any) => !g.template);

@@ -18,27 +18,30 @@ interface Drive {
   /** from the iLO's own pages: OK, Rebuilding, Failed, Predicted to fail ... */
   state?: string; role?: string; volume?: string | null; insertedAt?: number | null;
 }
-interface Entry { id: string; time: string | null; severity: string; message: string }
+/** time is already moved by the iLO's clock error; iloTime is what the iLO itself wrote */
+interface Entry { id: string; time: string | null; iloTime?: string | null; severity: string; message: string }
+interface IloSettings { ntp: string[] | null; timeZone: string | null; certExpires: string | null; defaultCert: boolean | null; ipmi: boolean | null; snmpPublic: boolean | null; virtualMedia: string[] }
 interface IloData {
   model: string | null; serial: string | null; sku: string | null; hostName: string | null; powerState: string | null; health: string | null; healthParts?: { name: string; health: string }[];
   indicatorLed: string | null; postState: string | null; bios: string | null; provisioning: string | null; powerRegulator: string | null;
   hostOs: { name: string; description: string | null } | null; tpm: string | null;
   smartBattery: { model: string; health: string | null; maxCapW: number | null; firmware: string | null }[];
   cpu: { count: number | null; model: string | null; health: string | null;
-    processors: { socket: string | null; model: string | null; cores: number | null; threads: number | null; maxMHz: number | null; health: string | null }[] | null };
+    processors: { socket: string | null; model: string | null; cores: number | null; threads: number | null; maxMHz: number | null; ratedMHz?: number | null; l3KB?: number | null; health: string | null }[] | null };
   memory: { totalGiB: number | null; health: string | null;
-    dimms: { slot: string; sizeGB: number | null; type: string | null; technology: string | null; mhz: number | null; rank: number | null; ecc: string | null; status: string | null }[] | null };
-  power: { nowW: number | null; avgW: number | null; minW: number | null; maxW: number | null; capacityW: number | null };
-  supplies: { name: string; model: string | null; serial: string | null; firmware: string | null; inputV: number | null; outputW: number | null; maxW: number | null; capacityW: number | null; health: string | null; state: string | null }[];
+    dimms: { slot: string; sizeGB: number | null; type: string | null; technology: string | null; mhz: number | null; rank: number | null; ecc: string | null; status: string | null }[] | null; mode?: string | null };
+  power: { nowW: number | null; avgW: number | null; minW: number | null; maxW: number | null; capacityW: number | null; intervalMin?: number | null; autoOn?: string | null; redundancy?: string | null };
+  supplies: { name: string; model: string | null; serial: string | null; firmware: string | null; inputV: number | null; outputW: number | null; avgW?: number | null; mismatched?: boolean; maxW: number | null; capacityW: number | null; health: string | null; state: string | null }[];
   temperatures: { name: string; celsius: number; criticalC: number | null; context: string | null; health: string | null }[];
   fans: { name: string; reading: number | null; units: string; health: string | null }[];
   ilo: { firmware: string | null; license: string | null; licenseType: string | null; health: string | null; selfTests: { name: string; status: string; notes: string | null }[];
-    hostName: string | null; ip: string | null; ipOrigin: string | null; mac: string | null; speedMbps: number | null } | null;
-  storage: { health: string | null; controllers: { model: string | null; location: string | null; firmware: string | null; health: string | null }[];
+    hostName: string | null; ip: string | null; ipOrigin: string | null; mac: string | null; speedMbps: number | null;
+    clock?: { offsetMs: number; ntp: string[] | null; timeZone: string | null } | null; settings?: IloSettings | null } | null;
+  storage: { health: string | null; controllers: { model: string | null; location: string | null; firmware: string | null; health: string | null; mode?: string | null }[];
     logical?: { name: string; raid: string | null; type: string | null; capacityGiB: number | null; health: string | null; state: string; rebuilding: boolean; percent: number | null; reasons: string[]; members?: string[]; rebuildingOn?: string[] }[]; drives: Drive[]; webDetail?: boolean } | null;
   network: { name: string; firmware: string | null; ports: Port[] }[] | null;
-  firmware: { name: string; version: string }[] | null;
-  logs: { iml: Entry[] | null; iel: Entry[] | null };
+  firmware: { name: string; version: string; location?: string | null }[] | null;
+  logs: { iml: Entry[] | null; iel: Entry[] | null; imlTotal?: number | null; ielTotal?: number | null };
   warnings: string[];
 }
 
@@ -47,23 +50,56 @@ const sevDot = (s: string) => (s === "Critical" ? "down" : s === "Warning" ? "pe
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—");
 const count = (n: number | null) => (n === null ? "—" : n.toLocaleString());
 
-function Log({ id, title, entries }: { id: string; title: string; entries: Entry[] | null }) {
+const offsetText = (ms: number) => { const h = Math.abs(ms) / 3600_000; return `${h >= 1 ? `${Math.round(h * 10) / 10} h` : `${Math.round(Math.abs(ms) / 60_000)} min`} ${ms > 0 ? "ahead" : "behind"}`; };
+
+function Log({ id, title, entries, total, offsetMs }: { id: string; title: string; entries: Entry[] | null; total?: number | null; offsetMs?: number | null }) {
   if (!entries) return null;
   const bad = entries.filter((e) => e.severity !== "OK" && e.severity !== "Informational").length;
+  const moved = typeof offsetMs === "number" && Math.abs(offsetMs) > 120_000;
+  const meta = [bad ? `${bad} warning/critical` : "", total && total > entries.length ? `newest ${entries.length} of ${total.toLocaleString()}` : "", moved ? "times corrected" : ""].filter(Boolean).join(" · ");
   return (
-    <Section id={id} title={title} count={entries.length} meta={bad ? `${bad} warning/critical` : undefined} defaultCollapsed>
+    <Section id={id} title={title} count={entries.length} meta={meta || undefined} defaultCollapsed>
+      {moved && <div className="hint">The iLO's clock is {offsetText(offsetMs!)}, so the times it wrote are moved to the real time here. Hover a time to see what the iLO wrote.</div>}
       <table>
         <thead><tr><th></th><th>Time</th><th>Message</th></tr></thead>
         <tbody>
           {entries.map((e) => (
             <tr key={e.id}>
               <td><span className={`dot ${sevDot(e.severity)}`} title={e.severity} /></td>
-              <td>{when(e.time)}</td>
+              <td title={e.iloTime && e.iloTime !== e.time ? `The iLO wrote ${when(e.iloTime)}` : undefined}>{when(e.time)}</td>
               <td className="sub" style={{ whiteSpace: "normal" }}>{e.message}</td>
             </tr>
           ))}
         </tbody>
       </table>
+    </Section>
+  );
+}
+
+/** The iLO's own settings that are worth a look, each with what it means. Only signed-in users get these. */
+function IloChecklist({ id, s, clock }: { id: string; s: IloSettings; clock: { offsetMs: number } | null }) {
+  const days = s.certExpires ? (Date.parse(s.certExpires) - Date.now()) / 86400_000 : null;
+  const rows: { ok: boolean | null; what: string; detail: string }[] = [];
+  if (s.ntp) rows.push(s.ntp.length
+    ? { ok: !clock || Math.abs(clock.offsetMs) < 5 * 60_000, what: "Time server", detail: `${s.ntp.join(", ")}${s.timeZone ? ` · ${s.timeZone}` : ""}` }
+    : { ok: false, what: "Time server", detail: `None set, so the clock drifts${clock ? ` (now ${offsetText(clock.offsetMs)})` : ""} and the logs carry wrong times.${clock && Math.round(clock.offsetMs / 3600_000) !== 0 && Math.abs(clock.offsetMs - Math.round(clock.offsetMs / 3600_000) * 3600_000) < 180_000 ? ` It looks set to local time while the time zone is ${s.timeZone ?? "UTC"}.` : ""} Set a time server and your time zone under Network, SNTP.` });
+  if (s.defaultCert !== null || days !== null) rows.push({ ok: days !== null && days < 30 ? false : null, what: "Web certificate", detail: `${s.defaultCert ? "The iLO's own self-signed one, so browsers warn" : "Installed certificate"}${s.certExpires ? ` · valid until ${new Date(s.certExpires).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}` : ""}` });
+  if (s.ipmi !== null) rows.push({ ok: s.ipmi ? false : true, what: "IPMI over the network", detail: s.ipmi ? "On. An old protocol that lets anyone who can reach the iLO try passwords quickly; turn it off under Access Settings if nothing uses it." : "Off" });
+  if (s.snmpPublic !== null) rows.push({ ok: !s.snmpPublic, what: "SNMP community", detail: s.snmpPublic ? "\"public\" is set, so anyone on the network can read the server's details. Change or remove it under Management, SNMP." : "No default community" });
+  if (s.virtualMedia.length) rows.push({ ok: null, what: "Virtual media", detail: `Mounted: ${s.virtualMedia.join(", ")}` });
+  if (!rows.length) return null;
+  const todo = rows.filter((r) => r.ok === false).length;
+  return (
+    <Section id={id} title="iLO settings" count={rows.length} meta={todo ? `${todo} worth changing` : "nothing to change"} defaultCollapsed>
+      <div className="checklist">
+        {rows.map((r) => (
+          <div key={r.what}>
+            <span className={`dot ${r.ok === false ? "pending" : r.ok ? "up" : "unknown"}`} title={r.ok === false ? "worth changing" : r.ok ? "fine" : "for information"} />
+            <span>{r.what}</span>
+            <span className={r.ok === false ? "sub warn" : "sub"} style={{ whiteSpace: "normal" }}>{r.detail}</span>
+          </div>
+        ))}
+      </div>
     </Section>
   );
 }
@@ -152,6 +188,7 @@ export function IloCard(props: CardProps) {
                 {can.operate && !locked && d.powerState === "On" && <button className="btn sm danger" disabled={!!busy} onClick={() => power("restart", "Hard reset")}>{busy === "restart" ? "…" : "Hard reset"}</button>}
                 {can.operate && !locked && d.powerState === "On" && <button className="btn sm danger" disabled={!!busy} onClick={() => power("force-off", "Force off")}>{busy === "force-off" ? "…" : "Force off"}</button>}
               </div>
+              {d.power.autoOn && <div className="sub" title="What the server does when mains power comes back after a cut (set in the BIOS, Server Availability)">After a power cut: {d.power.autoOn === "PowerOn" ? "turns on" : d.power.autoOn === "RestoreLastState" ? "returns to how it was" : d.power.autoOn === "PowerOff" || d.power.autoOn === "Off" ? "stays off" : d.power.autoOn}</div>}
               {d.hostOs && <div className="sub" title={d.hostOs.description ?? ""}>{d.hostName ? `${d.hostName} · ` : ""}{d.hostOs.name}</div>}
             </div>
             <div className="stat">
@@ -161,25 +198,36 @@ export function IloCard(props: CardProps) {
                 <div className="bar"><i className={barClass((d.power.nowW ?? 0) / d.power.capacityW)} style={{ width: clamp(((d.power.nowW ?? 0) / d.power.capacityW) * 100) }} /></div>
               ) : null}
               <Spark instanceId={props.instance.instanceId} metric="power" unit=" W" />
-              <div className="sub" style={{ marginTop: 6 }}>avg {d.power.avgW ?? "—"} · min {d.power.minW ?? "—"} · max {d.power.maxW ?? "—"} W</div>
+              <div className="sub" style={{ marginTop: 6 }}>avg {d.power.avgW ?? "—"} · min {d.power.minW ?? "—"} · max {d.power.maxW ?? "—"} W{d.power.intervalMin ? <span title="The iLO's own figures cover this period"> · last {d.power.intervalMin} min</span> : null}</div>
               {d.powerRegulator && <div className="sub">Regulator: {d.powerRegulator}</div>}
             </div>
             <div className="stat">
               <div className="label"><span className={`dot ${healthDot(d.cpu.health)}`} />Processors</div>
               <div className="value">{d.cpu.count ?? "—"} <span className="sub">socket{d.cpu.count === 1 ? "" : "s"}</span></div>
-              <div className="sub">{d.cpu.model ?? ""}</div>
-              {d.cpu.processors && <div className="sub">{d.cpu.processors.reduce((a, p) => a + (p.cores ?? 0), 0)} cores · {d.cpu.processors.reduce((a, p) => a + (p.threads ?? 0), 0)} threads</div>}
+              <div className="sub">{(d.cpu.model ?? "").replace(/\(R\)|\(TM\)|CPU /g, "").replace(/\s+/g, " ").trim()}</div>
+              {d.cpu.processors && <div className="sub">{d.cpu.processors.reduce((a, p) => a + (p.cores ?? 0), 0)} cores · {d.cpu.processors.reduce((a, p) => a + (p.threads ?? 0), 0)} threads{d.cpu.processors[0]?.l3KB ? ` · ${Math.round(d.cpu.processors[0].l3KB / 1024)} MB cache` : ""}</div>}
             </div>
             <div className="stat">
               <div className="label"><span className={`dot ${healthDot(d.memory.health)}`} />Memory</div>
               <div className="value">{d.memory.totalGiB ?? "—"} <span className="sub">GiB</span></div>
-              {d.memory.dimms && <div className="sub">{[`${d.memory.dimms.length} DIMM${d.memory.dimms.length === 1 ? "" : "s"}`, [d.memory.dimms[0]?.type, d.memory.dimms[0]?.mhz ? `${d.memory.dimms[0].mhz} MHz` : null].filter(Boolean).join(" ")].filter(Boolean).join(" · ")}</div>}
+              {d.memory.dimms && (() => {
+                const speeds = d.memory.dimms.map((m) => m.mhz).filter((v): v is number => !!v);
+                const slowest = speeds.length ? Math.min(...speeds) : null;
+                const mixed = speeds.length > 1 && Math.max(...speeds) !== slowest;
+                return (
+                  <>
+                    <div className="sub">{[`${d.memory.dimms.length} DIMM${d.memory.dimms.length === 1 ? "" : "s"}`, d.memory.dimms[0]?.type, d.memory.mode ? d.memory.mode.replace(/([a-z])([A-Z])/g, "$1 $2") : null].filter(Boolean).join(" · ")}</div>
+                    {slowest && <div className="sub" title={mixed ? "Modules rated for different speeds all run at the speed of the slowest one" : "The speed the modules are rated for"}>{mixed ? `runs at up to ${slowest} MHz (slowest module)` : `rated ${slowest} MHz`}</div>}
+                  </>
+                );
+              })()}
             </div>
             <div className="stat">
               <div className="label"><span className={`dot ${healthDot(d.ilo?.health ?? null)}`} />iLO</div>
               <div className="value" style={{ fontSize: 16 }}>{d.ilo?.firmware ?? "…"}</div>
               <div className="sub">{d.ilo?.license ?? ""}{d.ilo?.licenseType ? ` (${d.ilo.licenseType})` : ""}</div>
               <div className="sub">{d.ilo?.ip ? `${d.ilo.ip}${d.ilo.ipOrigin ? ` · ${d.ilo.ipOrigin}` : ""}` : ""}</div>
+              {d.ilo?.clock && Math.abs(d.ilo.clock.offsetMs) > 5 * 60_000 && <div className="sub warn" title="The iLO stamps its logs with this clock; Lumina corrects the times it shows">Clock {offsetText(d.ilo.clock.offsetMs)}{d.ilo.clock.ntp && d.ilo.clock.ntp.length ? "" : ", no time server"}</div>}
             </div>
             <div className="stat">
               <div className="label">BIOS</div>
@@ -225,25 +273,31 @@ export function IloCard(props: CardProps) {
             </table>
           </Section>
 
-          <Section id={sid("fans")} title="Fans" count={d.fans.length}>
-            <table>
-              <thead><tr><th></th><th>Fan</th><th className="num">Speed</th></tr></thead>
-              <tbody>
-                {d.fans.map((f, i) => (
-                  <tr key={`${f.name}-${i}`}>
-                    <td><span className={`dot ${healthDot(f.health)}`} /></td>
-                    <td>{f.name}</td>
-                    <td className="num">
-                      {f.reading ?? "—"}{f.units === "Percent" ? "%" : ` ${f.units}`}
-                      {f.units === "Percent" && f.reading !== null && <div className="bar" style={{ width: 90, marginLeft: "auto" }}><i style={{ width: clamp(f.reading) }} /></div>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <Section id={sid("fans")} title="Fans" count={d.fans.length} meta={d.fans.some((f) => f.health && f.health !== "OK") ? `${d.fans.filter((f) => f.health && f.health !== "OK").length} not OK` : "all OK"}>
+            <div className="fan-grid">
+              {d.fans.map((f, i) => (
+                <div key={`${f.name}-${i}`} title={f.health ?? undefined}>
+                  <div className="sub"><span className={`dot ${healthDot(f.health)}`} style={{ marginRight: 6 }} />{f.name}</div>
+                  <div className="v">{f.reading ?? "—"}{f.units === "Percent" ? "%" : ` ${f.units}`}{f.health && f.health !== "OK" ? <small className="warn"> {f.health}</small> : null}</div>
+                  {f.units === "Percent" && f.reading !== null && <div className="bar thin"><i style={{ width: clamp(f.reading) }} /></div>}
+                </div>
+              ))}
+            </div>
           </Section>
 
-          <Section id={sid("psu")} title="Power supplies" count={d.supplies.length}>
+          <Section id={sid("psu")} title="Power supplies" count={d.supplies.length} meta={d.power.redundancy ? `${d.power.redundancy === "Failover" ? "redundant" : d.power.redundancy}` : undefined}>
+            {(() => {
+              // with redundant supplies HPE lets one carry the load and keeps the other on standby (a few watts): that is normal
+              const loads = d.supplies.map((s) => s.outputW ?? 0);
+              const standby = d.supplies.length > 1 ? d.supplies.filter((s) => s.outputW !== null && s.outputW <= 10 && Math.max(...loads) > 30).map((s) => s.name) : [];
+              const mixed = d.supplies.some((s) => s.mismatched);
+              return (
+                <>
+                  {d.supplies.length > 1 && <div className="hint">{d.supplies.length === 2 && d.power.redundancy ? "Either supply can run the server alone, so one can fail or be unplugged without it going down. " : ""}{standby.length ? `${standby.join(", ")} is on standby, carrying almost nothing until it is needed.` : ""}</div>}
+                  {mixed && <div className="error">The power supplies do not match (different models or ratings). HPE expects identical supplies for redundancy.</div>}
+                </>
+              );
+            })()}
             <table>
               <thead><tr><th></th><th>Bay</th><th>Model</th><th>Serial</th><th>Firmware</th><th className="num">Input</th><th className="num">Output</th><th className="num">Capacity</th></tr></thead>
               <tbody>
@@ -255,7 +309,7 @@ export function IloCard(props: CardProps) {
                     <td className="sub">{s.serial ?? "—"}</td>
                     <td className="sub">{s.firmware ?? "—"}</td>
                     <td className="num">{s.inputV !== null ? `${s.inputV} V` : "—"}</td>
-                    <td className="num">{s.outputW !== null ? `${s.outputW} W` : "—"}</td>
+                    <td className="num">{s.outputW !== null ? `${s.outputW} W` : "—"}{d.supplies.length > 1 && s.outputW !== null && s.outputW <= 10 && Math.max(...d.supplies.map((x) => x.outputW ?? 0)) > 30 ? <span className="sub"> standby</span> : null}</td>
                     <td className="num">{s.capacityW !== null ? `${s.capacityW} W` : "—"}</td>
                   </tr>
                 ))}
@@ -264,7 +318,10 @@ export function IloCard(props: CardProps) {
           </Section>
 
           {d.storage && (
-            <Section id={sid("storage")} title="Storage" count={d.storage.drives.length} meta={d.storage.controllers.map((c) => `${c.model ?? "controller"} (${c.health ?? "?"})`).join(" · ")}>
+            <Section id={sid("storage")} title="Storage" count={d.storage.drives.length} meta={d.storage.controllers.map((c) => `${c.model ?? "controller"}${c.mode ? ` · ${c.mode}` : ""} (${c.health ?? "?"})`).join(" · ")}>
+              {d.storage.controllers.some((c) => /hba/i.test(c.mode ?? "")) && (d.storage.logical ?? []).length === 0 && (
+                <div className="hint" style={{ marginBottom: 6 }}>The {d.storage.controllers.find((c) => /hba/i.test(c.mode ?? ""))?.model ?? "controller"} is in HBA mode: each drive goes straight to the operating system (for example to ZFS), so there are no RAID volumes here and the drives' redundancy is set up in the operating system.</div>
+              )}
               {(d.storage.logical ?? []).length > 0 && (
                 <table>
                   <thead><tr><th></th><th>RAID volume</th><th>Level</th><th className="num">Size</th><th>Status</th></tr></thead>
@@ -311,7 +368,7 @@ export function IloCard(props: CardProps) {
           {d.cpu.processors && (
             <Section id={sid("cpus")} title="Processors" count={d.cpu.processors.length} defaultCollapsed>
               <table>
-                <thead><tr><th></th><th>Socket</th><th>Model</th><th className="num">Cores</th><th className="num">Threads</th><th className="num">Max clock</th></tr></thead>
+                <thead><tr><th></th><th>Socket</th><th>Model</th><th className="num">Cores</th><th className="num">Threads</th><th className="num" title="The processor's own rated speed (it runs faster for short bursts)">Speed</th><th className="num">L3 cache</th></tr></thead>
                 <tbody>
                   {d.cpu.processors.map((p, i) => (
                     <tr key={i}>
@@ -320,7 +377,8 @@ export function IloCard(props: CardProps) {
                       <td>{p.model ?? "—"}</td>
                       <td className="num">{p.cores ?? "—"}</td>
                       <td className="num">{p.threads ?? "—"}</td>
-                      <td className="num">{p.maxMHz ? `${(p.maxMHz / 1000).toFixed(1)} GHz` : "—"}</td>
+                      <td className="num">{p.ratedMHz ? `${(p.ratedMHz / 1000).toFixed(2)} GHz` : p.maxMHz ? <span title="The most the socket allows; the processor's own speed was not reported">up to {(p.maxMHz / 1000).toFixed(1)} GHz</span> : "—"}</td>
+                      <td className="num">{p.l3KB ? `${Math.round(p.l3KB / 1024)} MB` : "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -331,7 +389,7 @@ export function IloCard(props: CardProps) {
           {d.memory.dimms && (
             <Section id={sid("dimms")} title="Memory modules" count={d.memory.dimms.length} defaultCollapsed>
               <table>
-                <thead><tr><th></th><th>Slot</th><th className="num">Size</th><th>Type</th><th className="num">Speed</th><th className="num">Ranks</th><th>ECC</th><th>Status</th></tr></thead>
+                <thead><tr><th></th><th>Slot</th><th className="num">Size</th><th>Type</th><th className="num" title="The speed each module is rated for. All modules run at the speed of the slowest one.">Rated speed</th><th className="num">Ranks</th><th>ECC</th><th>Status</th></tr></thead>
                 <tbody>
                   {d.memory.dimms.map((m) => (
                     <tr key={m.slot}>
@@ -373,11 +431,11 @@ export function IloCard(props: CardProps) {
           )}
 
           {(d.firmware || d.ilo) && (
-            <Section id={sid("firmware")} title="Firmware" count={(d.firmware?.length ?? 0) + 3} defaultCollapsed>
+            <Section id={sid("firmware")} title="Firmware" count={d.firmware?.some((f) => f.location) ? d.firmware.length : (d.firmware?.length ?? 0) + 3} defaultCollapsed>
               <table>
-                <thead><tr><th>Component</th><th>Version</th></tr></thead>
+                <thead><tr><th>Component</th>{d.firmware?.some((f) => f.location) && <th>Where</th>}<th>Version</th></tr></thead>
                 <tbody>
-                  {[
+                  {d.firmware?.some((f) => f.location) ? d.firmware.map((f, i) => <tr key={`${f.name}-${f.location}-${i}`}><td>{f.name}</td><td className="sub">{f.location ?? "—"}</td><td className="sub">{f.version}</td></tr>) : [
                     { name: "iLO", version: d.ilo?.firmware ?? "" },
                     { name: "System ROM (BIOS)", version: d.bios ?? "" },
                     { name: "Smart Array controller", version: d.storage?.controllers[0]?.firmware ?? "" },
@@ -406,8 +464,10 @@ export function IloCard(props: CardProps) {
             </Section>
           )}
 
-          <Log id={sid("iml")} title="Hardware log (IML)" entries={d.logs.iml} />
-          <Log id={sid("iel")} title="iLO event log" entries={d.logs.iel} />
+          {d.ilo?.settings && <IloChecklist id={sid("settings")} s={d.ilo.settings} clock={d.ilo.clock ?? null} />}
+
+          <Log id={sid("iml")} title="Hardware log (IML)" entries={d.logs.iml} total={d.logs.imlTotal} offsetMs={d.ilo?.clock?.offsetMs} />
+          <Log id={sid("iel")} title="iLO event log" entries={d.logs.iel} total={d.logs.ielTotal} offsetMs={d.ilo?.clock?.offsetMs} />
         </>
       )}
     </CardShell>

@@ -2,6 +2,9 @@ import type { InstanceUpdate } from "./api";
 import { bitrate, mbps } from "./format";
 import { isDown, isRetrying, isStale, plainError } from "./status";
 
+/** A Proxmox node's used memory without its ZFS cache (ARC), which Linux counts as used but gives back on demand. */
+const realMem = (n: Obj) => Math.max(0, (n.mem ?? 0) - Math.min(n.details?.arc ?? 0, n.mem ?? 0));
+
 type Obj = Record<string, any>;
 const data = (i: InstanceUpdate): Obj | null => (i.data && typeof i.data === "object" ? (i.data as Obj) : null);
 
@@ -34,7 +37,8 @@ function describe(i: InstanceUpdate, d: Obj): string {
       const g = ((d.guests ?? []) as Obj[]).filter((x) => !x.template);
       const n = (d.nodes ?? []) as Obj[];
       const cpu = n.length ? Math.round((n.reduce((a, x) => a + (x.cpu ?? 0), 0) / n.length) * 100) : null;
-      const mem = n.length && n[0].maxmem ? Math.round((n.reduce((a, x) => a + x.mem, 0) / n.reduce((a, x) => a + x.maxmem, 0)) * 100) : null;
+      // memory programs use: the ZFS cache is counted as used by Proxmox but is handed back when needed
+      const mem = n.length && n[0].maxmem ? Math.round((n.reduce((a, x) => a + realMem(x), 0) / n.reduce((a, x) => a + x.maxmem, 0)) * 100) : null;
       return `${g.filter((x) => x.status === "running").length}/${g.length} guests running${cpu !== null ? ` · CPU ${cpu}%` : ""}${mem !== null ? ` · RAM ${mem}%` : ""}`;
     }
     case "apcupsd":
@@ -156,7 +160,7 @@ export function gather(instances: InstanceUpdate[], now = Date.now()): Fleet {
       }
       // the rest are live readings: old ones are left out rather than shown as the present
       if (old) continue;
-      for (const n of (d.nodes ?? []) as Obj[]) if (typeof n.maxmem === "number") f.proxmox.push({ instanceId: i.instanceId, node: n.node, cpu: n.cpu * 100, mem: (n.mem / n.maxmem) * 100 });
+      for (const n of (d.nodes ?? []) as Obj[]) if (typeof n.maxmem === "number") f.proxmox.push({ instanceId: i.instanceId, node: n.node, cpu: n.cpu * 100, mem: (realMem(n) / n.maxmem) * 100 });
       for (const s of (d.storage ?? []) as Obj[]) {
         if (!s.total) continue;
         const pct = (s.used / s.total) * 100;

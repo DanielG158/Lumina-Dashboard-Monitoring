@@ -2,6 +2,26 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.27.0 — 2026-12-17
+**Proxmox**
+- Each host has a full-width panel with four parts: processor, memory, disks and software. Memory splits what programs use from the ZFS cache, which Proxmox counts as used but hands back when needed. On a ZFS host the RAM figure was too high, and now it isn't: on the Overview, in the device summary, in the memory history and for the "almost out of memory" alert.
+- The memory part also shows swap (in amber once half is used) and how much KSM saves by sharing identical pages. The disks part shows IO delay, and the processor and disks parts show how often something had to wait for them.
+- The software part shows the running kernel and how many updates are waiting. When a newer kernel is installed it says a restart is needed and raises an info alert. It also shows when the web certificate runs out (a warning two weeks before) and whether there is a subscription. A new Updates section lists the waiting packages, marking kernels.
+- Each guest row shows its address, how full its disk is and its disk and network traffic over the last minute. A container reports its own disk use; a VM's comes from the QEMU guest agent and includes all its filesystems. A VM's row also shows how much host memory it really takes. Guests with snapshots get a tag, in amber when the oldest is over 30 days.
+- Click a guest's name to open its details: every address, each filesystem with a bar, its snapshots with dates and notes, and its traffic. The Virtual machines heading counts guests that are in no backup job. The Node column is left out when there is only one host.
+- Disks (SMART) has new columns: time powered on, temperature, bad sectors and data written. A disk with bad sectors raises an info alert, or a warning from ten.
+
+**iLO**
+- Lumina now signs in to the iLO once and keeps that session. Before, every request carried the password, so the iLO logged a login and a logout every minute and lost its real events within hours.
+- The iLO event log shows the newest entries. iLO 4 keeps the oldest first, 30 to a page, and Lumina used to read only the first page, so the list stopped at old entries.
+- Times in the iLO's logs are corrected when its clock is wrong. An info alert says by how much, and spots a clock set to local time while its time zone is UTC. The "recent hardware log entry" alert uses the corrected time too.
+- Processors show their real speed (2.0 GHz rather than the socket's 4.0 GHz limit) and their cache size. Memory shows the speed the modules run at when they are rated differently, and the memory mode. The table column is now called "Rated speed".
+- Firmware lists every part the iLO knows, with where it sits: System ROM and its backup, iLO, Smart Array, network card, both power supplies, the storage battery and more.
+- Power supplies: redundancy is noted, and a supply idling at a few watts is marked as standby. Mismatched supplies are flagged. The server panel also says what the server does when power comes back after a cut.
+- A controller in HBA mode is explained: the drives go straight to the operating system, so no RAID volumes are listed. Fans are shown as a compact strip.
+- A new iLO settings section, for signed-in users only, lists what is worth changing: no time server, the iLO's own self-signed certificate, IPMI over the network turned on, the SNMP community "public", and any mounted image.
+- Anonymous viewers are not shown guest addresses, snapshot names and notes, kernel and package versions, or the iLO's settings.
+
 ## 1.26.0 — 2026-12-16
 - Hold to delete: deleting a maintenance window, scheduled action, notification channel, API token, Cloudflare DNS record or tunnel hostname no longer opens an "Are you sure?" box. Press and hold the button for a second while red fills it from the left; let go early and nothing happens. Hold Enter or Space to do it from the keyboard. Removing a device or a user account still asks you to type its name.
 - While the device list loads, the Overview and the Devices page show grey placeholders in the shape of the rows and cards. When the data arrives they fade out as the real ones settle into place.
