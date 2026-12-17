@@ -273,6 +273,27 @@ tbody tr:hover td { background: color-mix(in srgb, var(--seal) 35%, transparent)
 .panel.inst[data-status="disconnected"] { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, transparent); }
 .panel.inst[data-status="disabled"] { opacity: 0.75; }
 .mod-icon { display: inline-grid; place-items: center; flex: none; color: var(--text); border: 1px solid var(--border); background: transparent; }
+/* Devices: closed devices are tiles side by side (one column on a phone); an open device takes the whole row */
+.inst-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 18px; margin-bottom: 18px; }
+.inst-grid > .panel { margin: 0; min-width: 0; }
+.inst-grid > .inst.open, .inst-grid > .crash { grid-column: 1 / -1; }
+/* a tile: name on the first line, what it is doing and how fresh that is on the second, alerts under them */
+.inst-grid > .inst:not(.open) .card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title title" "sum tools"; align-items: baseline; gap: 8px 12px; }
+.inst-grid > .inst:not(.open) .card-title { grid-area: title; min-width: 0; white-space: nowrap; }
+.inst-grid > .inst:not(.open) .card-title > .tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inst-grid > .inst:not(.open) .card-summary { grid-area: sum; min-width: 0; }
+.inst-grid > .inst:not(.open) .card-tools { grid-area: tools; margin: 0; }
+.card-admin { display: contents; }
+.inst-grid > .inst:not(.open) .card-admin { display: none; }
+/* alerts on a tile are a tight list instead of boxes */
+.inst-grid > .inst:not(.open) .pills { flex-direction: column; align-items: flex-start; gap: 0; margin-top: 10px; }
+.inst-grid > .inst:not(.open) .pill { border: 0; padding: 3px 0; background: none; }
+.inst-grid > .inst:not(.open) .pill:hover span { text-decoration: underline; text-underline-offset: 3px; }
+/* signed in as an admin the buttons get their own line under the summary */
+.inst-grid > .inst:not(.open) .card-head:has(.card-tools .btn:not(.icon)) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "sum" "tools"; }
+.inst-grid > .inst:not(.open) .card-head:has(.card-tools .btn:not(.icon)) .card-tools { margin-top: 4px; }
+/* the corner crosshairs mark the open plates; on every tile they would crowd the gutters */
+.inst-grid > .inst:not(.open)::before, .inst-grid > .inst:not(.open)::after, .inst-grid.skel > .panel::before, .inst-grid.skel > .panel::after { display: none; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
 .pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; border: 1px solid var(--border); background: transparent; max-width: 100%; }
 .pill.critical { border-color: var(--bad); color: var(--bad); }

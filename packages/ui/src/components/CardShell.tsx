@@ -68,7 +68,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
   };
 
   return (
-    <section className="panel inst" data-status={instance.status} id={`inst-${slug(instance.instanceId)}`}>
+    <section className={open ? "panel inst open" : "panel inst"} data-status={instance.status} id={`inst-${slug(instance.instanceId)}`}>
       <div className="card-head">
         <button className="card-title" onClick={toggle} aria-expanded={open}>
           <ModuleIcon moduleId={instance.moduleId} />
@@ -86,6 +86,8 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
           )}
           {!remote && can.admin && (
             <>
+              {/* the rarer management buttons; a closed device tile on the Devices grid shows them only once it is opened */}
+              <span className="card-admin">
               <button className="btn sm" disabled={busy} title={instance.enabled ? "Stop checking this device; it no longer counts toward the health status" : "Start checking this device again"} onClick={() => run("toggle", async () => {
                 const was = instance.enabled;
                 await api.setEnabled(instance.instanceId, !was);
@@ -103,7 +105,9 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
                 }}>{instance.protected ? "Unprotect" : "Protect"}</button>
               <button className="btn sm icon" title="Move up" disabled={busy || idx <= 0} onClick={() => move(-1)}><Icon name="chev-up" size={14} /></button>
               <button className="btn sm icon" title="Move down" disabled={busy || idx === ids.length - 1} onClick={() => move(1)}><Icon name="chev-down" size={14} /></button>
+              </span>
               <button className="btn sm" onClick={() => edit(instance.instanceId)}>Edit</button>
+              <span className="card-admin">
               <button
                 className="btn sm danger"
                 disabled={busy}
@@ -114,6 +118,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
                   })();
                 }}
               >Remove</button>
+              </span>
             </>
           )}
         </div>

@@ -83,7 +83,7 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
     (!q.trim() || `${i.instanceId} ${modName(i.moduleId)}`.toLowerCase().includes(q.trim().toLowerCase())));
   const filtering = q.trim() !== "" || kind !== "all" || problems;
   const phase = useHandoff(L.loaded.instances !== "loading");
-  const skeleton = <SkelCards n={Math.min(lastDeviceCount(), 5)} />;
+  const skeleton = <SkelCards n={Math.min(lastDeviceCount(), 6)} className="inst-grid" />;
   return (
     <div>
       <div className="page-title">
@@ -128,7 +128,8 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
       {filtering && <div className="sub" style={{ margin: "0 0 8px" }}>Showing {shown.length} of {L.instances.length}. Moving a card up or down moves it in the full list.{" "}<button className="btn sm" onClick={() => { setQ(""); setKind("all"); setProblems(false); }}>Show everything</button></div>}
       {filtering && shown.length === 0 && <div className="panel empty">Nothing matches.</div>}
 
-      <div className={phase === "in" ? "handoff-in" : undefined}>
+      {/* closed devices sit side by side as tiles on a wide screen; an open one takes the whole row */}
+      <div className={phase === "in" ? "inst-grid handoff-in" : "inst-grid"}>
       {phase === "in" && <Ghost>{skeleton}</Ghost>}
       {shown.map((i) => {
         const Card = CARDS[i.moduleId];
