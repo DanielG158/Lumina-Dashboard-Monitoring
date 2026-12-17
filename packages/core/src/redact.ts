@@ -34,6 +34,8 @@ function redactData(moduleId: string, d: Obj): Obj {
           ...d.storage,
           controllers: d.storage.controllers.map((c: Obj) => ({ ...c, serial: null })),
           drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null })),
+          // the reason a reading failed names the server's address
+          smartRead: d.storage.smartRead ? { ...d.storage.smartRead, error: d.storage.smartRead.error ? "Could not read the drives" : null } : d.storage.smartRead,
         },
         network: d.network && d.network.map((a: Obj) => ({ ...a, ports: a.ports.map((p: Obj) => ({ ...p, mac: null, ips: [], team: null })) })),
         logs: { iml: null, iel: null, imlTotal: null, ielTotal: null },

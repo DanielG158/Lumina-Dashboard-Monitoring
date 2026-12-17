@@ -31,7 +31,7 @@ say() { printf '\n==> %s\n' "$*"; }
 say "Installing prerequisites"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq curl git ca-certificates build-essential python3 openssl rsync >/dev/null
+apt-get install -y -qq curl git ca-certificates build-essential python3 openssl rsync openssh-client >/dev/null
 
 need_node=1
 if command -v node >/dev/null 2>&1; then

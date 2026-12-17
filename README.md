@@ -82,6 +82,16 @@ Works with ProLiant Gen8/Gen9 (iLO 4, firmware 2.30 or newer) and Gen10 (iLO 5).
 
 The first load of drives, memory and logs takes about 30 seconds. Parts the iLO will not give are listed on the card and appear in the Alerts page as low-priority "Could not read ..." entries. Fan speed cannot be changed (iLO does not allow it), so the cooling view is read-only. The iLO also does not like many simultaneous connections, so use a refresh rate of 15 seconds or slower.
 
+#### Drive health behind a hardware RAID controller
+
+With a Smart Array in RAID mode, neither the operating system nor the iLO shows a drive's own health counters: Proxmox sees one "LOGICAL VOLUME", and the iLO only says OK or failed. A drive can have dozens of bad sectors and unreadable spots while both still say OK. Lumina can read the counters from the server itself, over SSH:
+
+1. In the iLO's settings in Lumina (Devices → **Edit**), fill in **Server address, for drive health** with the address of the server's operating system (for example the Proxmox host), not the iLO. Add `:port` if SSH is not on 22.
+2. Press **Show the server setup** and paste what it shows once on that server as root (for Proxmox: the node's **Shell** in its web page). It installs a small read-only script, `/usr/local/bin/lumina-smart`, and adds Lumina's own SSH key to `/root/.ssh/authorized_keys` with `restrict` and a forced command: the key can run that script and nothing else (no shell, no file access, no tunnels), and only from Lumina's address.
+3. Save. The card gets a **Drive health** section: per bay, hours powered on, temperature, bad sectors (replaced with spares), reads and writes the drive could not recover, and data read and written. It is read every 30 minutes (every 5 while it fails) and with **Read now**. Many bad sectors or unrecoverable errors (ten or more) raise a warning, a few raise an info alert, and a drive whose own health check fails is critical.
+
+The script uses `smartctl` (smartmontools 7.0 or newer; Proxmox has it) and asks the controller about each drive with `-d cciss,N`, which works for HPE Smart Array controllers (tested on a P440ar and a P408i-a). Drives the operating system sees directly (HBA mode, NVMe) are read too; card readers and sleeping disks are skipped. Dell PERC and LSI MegaRAID controllers are tried with `-d megaraid,N` but have **not been tested on real hardware yet**. Lumina's key is made on first use and kept in its data folder (`ssh/id_ed25519`); the server's SSH identity is remembered on first contact, and if you reinstall the server, use **Forget the server's SSH identity** (an action on the device). To stop it, delete the line ending in `lumina@…` from the server's `/root/.ssh/authorized_keys`. Lumina needs `ssh` on its own machine (`openssh-client`, which the installer adds).
+
 ### HPE iLO over SNMP (the other way to read a ProLiant)
 
 If a server has no Redfish interface (ProLiant Gen7 and older, iLO 2 and iLO 3), or its iLO struggles with the many requests the Redfish module makes, read it over SNMP instead: **Add → HPE iLO (SNMP)**.

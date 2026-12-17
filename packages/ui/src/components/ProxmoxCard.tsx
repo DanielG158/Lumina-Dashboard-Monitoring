@@ -561,7 +561,7 @@ export function ProxmoxCard(props: CardProps) {
                   <td><span className={`dot ${healthDot(d.health)}`} title={d.health ?? "unknown"} /></td>
                   <td>{d.dev}</td>
                   <td>{d.node}</td>
-                  <td>{d.model ?? "—"}</td>
+                  <td>{d.model ?? "—"}{/LOGICAL VOLUME|PERC|MegaRAID/i.test(d.model ?? "") ? <div className="sub" style={{ whiteSpace: "normal" }}>a hardware RAID volume: the health of the drives inside it is on the server's iLO card ("Drive health")</div> : null}</td>
                   {data.disks.some((x) => x.serial) && <td className="sub">{d.serial ?? "—"}</td>}
                   <td><span className="tag">{d.kind ?? "?"}</span></td>
                   <td className="num">{size(d.sizeBytes)}</td>

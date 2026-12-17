@@ -2,6 +2,15 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.28.0 — 2026-12-17
+**Drive health behind a hardware RAID controller**
+- A RAID controller keeps each drive's own health counters to itself: the iLO only says OK or failed, and Proxmox only sees the RAID volume. Lumina can now read them from the server over SSH. Give the iLO device the server's address and paste the setup it shows on the server once.
+- The setup installs a small read-only script and adds Lumina's own key so that it can only run that script (a forced command with `restrict`), only from Lumina's address. Lumina makes the key itself on first use.
+- The iLO card gets a Drive health section: for each bay, hours powered on, temperature, bad sectors, reads and writes the drive could not recover, and data read and written. It is read every 30 minutes and with Read now. When a reading fails, the card says why and keeps the last good numbers.
+- A drive with ten or more bad sectors or unrecoverable errors raises a warning, even while the controller still calls it OK. A drive with a few raises an info alert, and a drive whose own health check fails is critical.
+- On the Proxmox card, a hardware RAID volume points to the iLO card for its drives' health.
+- The installer adds `openssh-client`.
+
 ## 1.27.0 — 2026-12-17
 **Proxmox**
 - Each host has a full-width panel with four parts: processor, memory, disks and software. Memory splits what programs use from the ZFS cache, which Proxmox counts as used but hands back when needed. On a ZFS host the RAM figure was too high, and now it isn't: on the Overview, in the device summary, in the memory history and for the "almost out of memory" alert.

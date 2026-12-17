@@ -17,7 +17,14 @@ interface Drive {
   health: string | null; tempC: number | null; rpm: number | null; firmware: string | null; powerOnHours: number | null; ssdWearPct: number | null; reasons: string[];
   /** from the iLO's own pages: OK, Rebuilding, Failed, Predicted to fail ... */
   state?: string; role?: string; volume?: string | null; insertedAt?: number | null;
+  /** the drive's own counters, read from the server over SSH (the RAID controller does not pass them to the iLO) */
+  smart?: SmartInfo | null;
 }
+interface SmartInfo {
+  via: string; protocol: string | null; passed: boolean | null; powerOnHours: number | null; tempC: number | null;
+  defects: number | null; pending: number | null; uncorrected: number | null; readTB: number | null; writtenTB: number | null; wearPct: number | null;
+}
+interface SmartRead { at: number | null; tried: number | null; error: string | null; matched: number }
 /** time is already moved by the iLO's clock error; iloTime is what the iLO itself wrote */
 interface Entry { id: string; time: string | null; iloTime?: string | null; severity: string; message: string }
 interface IloSettings { ntp: string[] | null; timeZone: string | null; certExpires: string | null; defaultCert: boolean | null; ipmi: boolean | null; snmpPublic: boolean | null; virtualMedia: string[] }
@@ -38,7 +45,7 @@ interface IloData {
     hostName: string | null; ip: string | null; ipOrigin: string | null; mac: string | null; speedMbps: number | null;
     clock?: { offsetMs: number; ntp: string[] | null; timeZone: string | null } | null; settings?: IloSettings | null } | null;
   storage: { health: string | null; controllers: { model: string | null; location: string | null; firmware: string | null; health: string | null; mode?: string | null }[];
-    logical?: { name: string; raid: string | null; type: string | null; capacityGiB: number | null; health: string | null; state: string; rebuilding: boolean; percent: number | null; reasons: string[]; members?: string[]; rebuildingOn?: string[] }[]; drives: Drive[]; webDetail?: boolean } | null;
+    logical?: { name: string; raid: string | null; type: string | null; capacityGiB: number | null; health: string | null; state: string; rebuilding: boolean; percent: number | null; reasons: string[]; members?: string[]; rebuildingOn?: string[] }[]; drives: Drive[]; webDetail?: boolean; smartRead?: SmartRead | null } | null;
   network: { name: string; firmware: string | null; ports: Port[] }[] | null;
   firmware: { name: string; version: string; location?: string | null }[] | null;
   logs: { iml: Entry[] | null; iel: Entry[] | null; imlTotal?: number | null; ielTotal?: number | null };
@@ -104,6 +111,67 @@ function IloChecklist({ id, s, clock }: { id: string; s: IloSettings; clock: { o
   );
 }
 
+const lifeText = (h: number | null) => (h === null ? "—" : h < 24 * 60 ? `${Math.max(1, Math.round(h / 24))} days` : `${(h / 8766).toFixed(1)} years`);
+const tbText = (x: number | null) => (x === null ? "—" : x >= 1000 ? `${(x / 1000).toFixed(1)} PB` : `${x.toLocaleString()} TB`);
+const agoText = (t: number) => { const m = Math.round((Date.now() - t) / 60_000); return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+/** worst first: the drive says it is failing, then many bad sectors or unrecoverable reads, then a few */
+const smartLevel = (x: SmartInfo) => {
+  const worst = Math.max(x.defects ?? 0, x.uncorrected ?? 0, x.pending ?? 0);
+  return x.passed === false ? 3 : worst >= 10 ? 2 : worst > 0 ? 1 : 0;
+};
+
+/**
+ * Each drive's own health counters. Behind a RAID controller the operating system and the iLO only see the volume, so these are
+ * read from the server itself over SSH (see the device's "Server address" setting).
+ */
+function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, onRead }: { id: string; drives: Drive[]; read: SmartRead | null | undefined; hasVolumes: boolean; canRead: boolean; canSetUp: boolean; busy: boolean; onRead: () => void }) {
+  const rows = drives.filter((x) => x.smart);
+  if (!read) {
+    if (!hasVolumes || !canSetUp) return null;
+    return (
+      <Section id={id} title="Drive health" meta="not set up" defaultCollapsed>
+        <div className="hint">The RAID controller keeps each drive's own error counters (bad sectors, unreadable data, hours powered on) to itself, and the iLO only says OK or failed. Lumina can read them from the server instead: set <b>Server address, for drive health</b> in this device's settings.</div>
+      </Section>
+    );
+  }
+  const worst = rows.reduce((a, x) => Math.max(a, smartLevel(x.smart!)), 0);
+  const flagged = rows.filter((x) => smartLevel(x.smart!) > 0).length;
+  const meta = [read.at ? `read ${agoText(read.at)}` : "not read yet", flagged ? `${flagged} with bad sectors or errors` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
+  return (
+    <Section id={id} title="Drive health" count={rows.length || undefined} meta={meta}>
+      {read.error && <div className={rows.length ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{rows.length ? `The last reading failed, so these are from ${read.at ? agoText(read.at) : "earlier"}: ` : "Could not read the drives: "}{read.error}</div>}
+      {!read.error && read.at && !rows.length && <div className="hint">The server answered, but none of its drives matched the iLO's drives by serial number.</div>}
+      {rows.length > 0 && (
+        <table>
+          <thead><tr><th></th><th>Bay</th><th className="num">Powered on</th><th className="num">Temp</th><th className="num" title="Sectors the drive has replaced with spare ones (grown defect list)">Bad sectors</th><th className="num" title="Reads and writes the drive could not recover, even with its own error correction. In RAID the controller fills them in from the other drives, which only works while those are healthy.">Unrecovered</th><th className="num">Read</th><th className="num">Written</th></tr></thead>
+          <tbody>
+            {rows.map((x, i) => {
+              const m = x.smart!;
+              const lvl = smartLevel(m);
+              return (
+                <tr key={`${x.location}-${i}`}>
+                  <td><span className={`dot ${lvl === 3 ? "down" : lvl === 2 ? "degraded" : lvl === 1 ? "info" : "up"}`} title={lvl === 3 ? "The drive reports that it is failing" : lvl === 2 ? "Wearing out: plan a replacement" : lvl === 1 ? "A few errors: watch whether they grow" : "No errors"} /></td>
+                  <td>{x.location ?? "—"}{m.passed === false ? <small className="warn"> failing</small> : null}</td>
+                  <td className="num">{lifeText(m.powerOnHours)}</td>
+                  <td className="num">{m.tempC !== null ? `${m.tempC}°C` : "—"}</td>
+                  <td className={`num${(m.defects ?? 0) >= 10 ? " warn" : ""}`}>{count(m.defects)}{m.pending ? <div className="sub">{m.pending} waiting</div> : null}</td>
+                  <td className={`num${(m.uncorrected ?? 0) >= 10 ? " warn" : ""}`}>{count(m.uncorrected)}</td>
+                  <td className="num">{tbText(m.readTB)}</td>
+                  <td className="num">{tbText(m.writtenTB)}{m.wearPct !== null ? <div className="sub">wear {m.wearPct}%</div> : null}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <div className="hint" style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : "Read from the server over SSH, because the RAID controller does not pass these counters to the iLO."}</span>
+        {canRead && <button className="btn sm" disabled={busy} onClick={onRead}>{busy ? "Reading…" : "Read now"}</button>}
+      </div>
+    </Section>
+  );
+}
+
 const POWER_CONFIRM: Record<string, string> = {
   shutdown: "Send a graceful shutdown (power-button press) to this server? The operating system will shut itself down.",
   restart: "HARD RESET this server? This restarts it immediately without shutting the operating system down, and unsaved data and running VMs will be lost.",
@@ -136,6 +204,18 @@ export function IloCard(props: CardProps) {
         }, 900);
       }
       setTimeout(() => void api.refresh(props.instance.instanceId).catch(() => undefined), 5000);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function readSmart() {
+    setBusy("read-smart");
+    try {
+      const r = (await api.action(props.instance.instanceId, "read-smart", {})).result as { drives?: number } | undefined;
+      notify(`Read the health of ${r?.drives ?? 0} drive${r?.drives === 1 ? "" : "s"}`);
+      await api.refresh(props.instance.instanceId).catch(() => undefined);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -363,6 +443,11 @@ export function IloCard(props: CardProps) {
                 </tbody>
               </table>
             </Section>
+          )}
+
+          {d.storage && (
+            <DriveHealth id={sid("drive-health")} drives={d.storage.drives} read={d.storage.smartRead} hasVolumes={(d.storage.logical ?? []).length > 0}
+              canRead={can.operate} canSetUp={can.admin} busy={busy === "read-smart"} onRead={readSmart} />
           )}
 
           {d.cpu.processors && (
