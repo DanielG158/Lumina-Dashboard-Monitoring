@@ -146,6 +146,59 @@ export function healthComponents(system: Obj): { name: string; health: string }[
   return out;
 }
 const href = (m: Obj): string => m?.links?.self?.href ?? m?.["@odata.id"] ?? "";
+
+export interface LogEntry { id: string; time: string | null; iloTime: string | null; severity: string; message: string; number: number | null }
+/**
+ * The newest entries of an iLO log. iLO 4 lists them oldest first and 30 to a page, so the newest are on the last page;
+ * the times are moved by the iLO's clock error (offsetMs = iLO clock minus real time) so they show when things really happened.
+ */
+export function newestEntries(items: Obj[], n: number, offsetMs: number): LogEntry[] {
+  const fix = Math.abs(offsetMs) > 120_000;
+  return items
+    .map((e) => {
+      const raw = (e.Created ?? null) as string | null;
+      const t = raw ? Date.parse(raw) : NaN;
+      return {
+        id: String(e.Id ?? e.RecordId ?? ""),
+        time: raw && Number.isFinite(t) ? new Date(fix ? t - offsetMs : t).toISOString() : raw,
+        iloTime: raw,
+        severity: String(e.Severity ?? "OK"),
+        message: String(e.Message ?? ""),
+        number: num(e.RecordId) ?? num(hp(e).EventNumber) ?? num(Number(e.Id)),
+      };
+    })
+    .sort((a, b) => (b.time ?? "").localeCompare(a.time ?? "") || (b.number ?? 0) - (a.number ?? 0))
+    .slice(0, n);
+}
+
+/** What the iLO's own settings say that is worth a look: no time server, the factory certificate, IPMI, SNMP "public", a mounted image. */
+export interface IloSettings { ntp: string[] | null; timeZone: string | null; certExpires: string | null; defaultCert: boolean | null; ipmi: boolean | null; snmpPublic: boolean | null; virtualMedia: string[] }
+export function iloSettings(parts: { dateTime?: Obj | null; cert?: Obj | null; network?: Obj | null; snmp?: Obj | null; media?: Obj[] | null }): IloSettings {
+  const x509 = parts.cert?.X509CertificateInformation ?? parts.cert ?? null;
+  const ntp = parts.dateTime ? ((parts.dateTime.NTPServers ?? parts.dateTime.StaticNTPServers ?? []) as unknown[]).map(String).filter((v) => v.trim()) : null;
+  const ipmi = parts.network ? (parts.network.IPMI?.ProtocolEnabled ?? parts.network.IPMI?.Enabled ?? null) : null;
+  const communities = parts.snmp ? ((parts.snmp.ReadCommunities ?? []) as unknown[]).map(String) : null;
+  return {
+    ntp,
+    timeZone: parts.dateTime?.TimeZone?.Name ?? null,
+    certExpires: x509?.ValidNotAfter ?? null,
+    defaultCert: x509?.Issuer ? /Default Issuer|Do not trust/i.test(String(x509.Issuer)) : null,
+    ipmi: typeof ipmi === "boolean" ? ipmi : null,
+    snmpPublic: communities ? communities.some((c) => c.trim().toLowerCase() === "public") : null,
+    virtualMedia: (parts.media ?? []).filter((m) => m?.Inserted === true).map((m) => String(m.Image || m.Name || "an image")),
+  };
+}
+
+/** iLO 4's complete firmware list (Systems/1/FirmwareInventory: { Current: { key: [{ Name, VersionString, Location }] } }). */
+export function firmwareList(inv: Obj | null | undefined): { name: string; version: string; location: string | null }[] {
+  const cur = (inv?.Current ?? {}) as Obj;
+  const out: { name: string; version: string; location: string | null }[] = [];
+  for (const list of Object.values(cur)) for (const f of (Array.isArray(list) ? list : []) as Obj[]) {
+    const version = String(f.VersionString ?? "").trim();
+    if (version) out.push({ name: String(f.Name ?? "firmware"), version, location: f.Location ? String(f.Location) : null });
+  }
+  return out;
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -174,17 +227,50 @@ export default defineModule<Config>({
 
     // iLO 4's web server drops connections when requests overlap, so every request goes through one queue.
     let chain: Promise<unknown> = Promise.resolve();
+
+    // One Redfish session for everything. With a user name and password on every request the iLO writes a login and a logout
+    // to its event log every minute, which pushes real events out of it within hours. An iLO that does not hand out a session
+    // is asked with the password on each request, and asked about a session again an hour later.
+    let token: string | null = null;
+    let tokenPath: string | null = null;
+    let sessionOffUntil = 0;
+    async function openSession(): Promise<void> {
+      if (token || Date.now() < sessionOffUntil) return;
+      try {
+        const res = await httpRequestRaw(`${base}/redfish/v1/Sessions/`, { method: "POST", body: { UserName: config.username, Password: config.password }, verifyTls: config.verifyTls, fingerprint: config.fingerprint, timeoutMs: 15_000 });
+        const t = first(res.headers["x-auth-token"]);
+        if (res.status < 300 && t) {
+          token = t;
+          const loc = first(res.headers.location);
+          try { tokenPath = loc ? new URL(loc, base).pathname : null; } catch { tokenPath = null; }
+          return;
+        }
+      } catch { /* the password is used below */ }
+      sessionOffUntil = Date.now() + 3600_000;
+    }
+    const auth = (): Record<string, string> => (token ? { "x-auth-token": token } : { authorization: basicAuth(config.username, config.password) });
+    async function closeSession(): Promise<void> {
+      const t = token, path = tokenPath;
+      token = null;
+      tokenPath = null;
+      if (!t || !path) return;
+      try { await httpRequestRaw(`${base}${path}`, { method: "DELETE", headers: { "x-auth-token": t }, verifyTls: config.verifyTls, fingerprint: config.fingerprint, timeoutMs: 10_000 }); } catch { /* it expires by itself */ }
+    }
+
     function get<T = Obj>(path: string): Promise<T> {
       const run = chain.then(async () => {
+        await openSession();
         for (let attempt = 0; ; attempt++) {
           try {
             return await httpJson<T>(`${base}${path}`, {
-              headers: { authorization: basicAuth(config.username, config.password) },
+              headers: auth(),
               verifyTls: config.verifyTls,
               fingerprint: config.fingerprint,
               timeoutMs: 15_000,
             });
           } catch (err) {
+            // the session ran out (an iLO restart, a reset): open a new one and ask again
+            if (token && (err as { status?: number }).status === 401 && attempt === 0) { token = null; tokenPath = null; await openSession(); continue; }
             if (attempt >= 2 || !/hang up|ECONNRESET/i.test(msg(err))) throw err;
             await sleep(700);
           }
@@ -197,14 +283,18 @@ export default defineModule<Config>({
     // Commands are never retried: a dropped connection must not turn one restart into two.
     function send(method: string, path: string, body: unknown): Promise<void> {
       const run = chain.then(async () => {
-        const res = await httpRequestRaw(`${base}${path}`, {
+        await openSession();
+        const sendOnce = () => httpRequestRaw(`${base}${path}`, {
           method,
           body,
-          headers: { authorization: basicAuth(config.username, config.password) },
+          headers: auth(),
           verifyTls: config.verifyTls,
           fingerprint: config.fingerprint,
           timeoutMs: 20_000,
         });
+        let res = await sendOnce();
+        // an expired session is refused before anything runs, so signing in again and sending it once more is safe
+        if (res.status === 401 && token) { token = null; tokenPath = null; await openSession(); res = await sendOnce(); }
         if (res.status >= 400) {
           let reason = `${res.status} ${res.statusText}`.trim();
           try {
@@ -222,7 +312,7 @@ export default defineModule<Config>({
     // and closed when the instance stops. Any failure just leaves the status as Redfish reported it.
     let webKey: string | null = null;
     let webSession: string | null = null;
-    let webKind: "json" | "redfish" | null = null;
+    let webKind: "json" | "redfish" | "shared" | null = null;
     const trace: string[] = [];
     const note = (line: string) => { trace.push(line); if (trace.length > 12) trace.shift(); };
     const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -240,7 +330,15 @@ export default defineModule<Config>({
         note(`web login: HTTP ${res.status}${typeof key === "string" && key ? ", key received" : ", no key"}`);
         if (res.status < 300 && typeof key === "string" && key) { webKey = key; webKind = "json"; return true; }
       } catch (err) { note(`web login: ${msg(err)}`); }
-      // 2. a Redfish session, whose token the web interface also accepts on many firmware versions
+      // 2. a Redfish session, whose token the web interface also accepts on many firmware versions: the one Lumina already has,
+      // when it has one, so the iLO does not get a second login
+      if (token) {
+        webKey = token;
+        webKind = "shared";
+        webSession = null;
+        note("redfish login: using the open session");
+        return true;
+      }
       try {
         const res = await rawCall("POST", "/redfish/v1/Sessions/", { UserName: config.username, Password: config.password });
         const token = first(res.headers["x-auth-token"]);
@@ -289,7 +387,7 @@ export default defineModule<Config>({
       webKey = null;
       webSession = null;
       webKind = null;
-      if (!key) return;
+      if (!key || kind === "shared") return; // the shared session stays open for the regular checks
       try {
         await (kind === "redfish" && path ? rawCall("DELETE", path, undefined, { "x-auth-token": key }) : rawCall("POST", "/json/login_session", { method: "logout", session_key: key }, { cookie: `sessionKey=${key}` }));
       } catch { /* it expires by itself */ }
@@ -327,13 +425,35 @@ export default defineModule<Config>({
       for (const m of (await members(path)).slice(0, limit)) out.push(await get(href(m)));
       return out;
     };
+    /** The newest n entries and how many the log holds. iLO 4 pages its logs (30 at a time, oldest first); iLO 5 takes $skip. */
     const lastEntries = async (path: string, n = 12) => {
-      const list = await members(path);
-      const out: Obj[] = [];
-      for (const m of list.slice(-n)) out.push(await get(href(m)));
-      return out
-        .map((e) => ({ id: e.Id, time: e.Created ?? null, severity: e.Severity ?? "OK", message: String(e.Message ?? "") }))
-        .reverse();
+      const page1 = await get(path);
+      const listed = (page1.Members ?? []) as Obj[];
+      const total = num(page1.Total) ?? num(page1["Members@odata.count"]) ?? listed.length;
+      const pages: Obj[] = [page1];
+      if (total > listed.length && listed.length > 0) {
+        const last = Math.ceil(total / listed.length);
+        const firstHref = href(listed[0]);
+        const differs = (p: Obj) => ((p.Members ?? []) as Obj[]).length > 0 && href((p.Members as Obj[])[0]) !== firstHref;
+        let got: Obj | null = await get(`${path}?page=${last}`).catch(() => null);
+        if (got && differs(got)) {
+          pages.push(got);
+          // a last page with only a few entries: the one before it holds the rest of the newest
+          if (((got.Members ?? []) as Obj[]).length < n && last > 2) { const prev = await get(`${path}?page=${last - 1}`).catch(() => null); if (prev && differs(prev)) pages.push(prev); }
+        } else {
+          got = await get(`${path}?$skip=${Math.max(0, total - n)}`).catch(() => null);
+          if (got && differs(got)) pages.push(got);
+        }
+      }
+      const items: Obj[] = [];
+      for (const p of pages) {
+        if (Array.isArray(p.Items) && p.Items.length) items.push(...(p.Items as Obj[]));
+        else for (const m of ((p.Members ?? []) as Obj[]).slice(-n)) items.push(await get(href(m)));
+      }
+      const seenIds = new Set<string>();
+      const unique = items.filter((e) => { const k = String(e.Id ?? e["@odata.id"] ?? Math.random()); if (seenIds.has(k)) return false; seenIds.add(k); return true; });
+      const offset = ((store.manager as Obj | undefined)?.clock?.offsetMs ?? 0) as number;
+      return { total, entries: newestEntries(unique, n, offset) };
     };
 
     // Slow-changing data is loaded in the background (one section at a time) and cached, so the 15s poll stays quick.
@@ -347,6 +467,16 @@ export default defineModule<Config>({
         load: async () => {
           const m = await get("/redfish/v1/Managers/1/");
           const nic = (await each("/redfish/v1/Managers/1/EthernetInterfaces/", 1))[0] ?? {};
+          // each of these is optional: an older or newer iLO without it simply leaves that line out
+          const opt = (path: string) => get(path).catch(() => null);
+          const asked = Date.now();
+          const dateTime = (await opt("/redfish/v1/Managers/1/DateTime/")) ?? (m.DateTime ? m : null);
+          const answered = Date.now();
+          const iloNow = Date.parse(String(dateTime?.DateTime ?? ""));
+          const network = (await opt("/redfish/v1/Managers/1/NetworkService/")) ?? (await opt("/redfish/v1/Managers/1/NetworkProtocol/"));
+          const snmp = await opt("/redfish/v1/Managers/1/SnmpService/");
+          const cert = await opt("/redfish/v1/Managers/1/SecurityService/HttpsCert/");
+          const media = await each("/redfish/v1/Managers/1/VirtualMedia/", 4).catch(() => null);
           return {
             firmware: m.FirmwareVersion ?? null,
             license: hp(m).License?.LicenseString ?? null,
@@ -362,6 +492,9 @@ export default defineModule<Config>({
             ipOrigin: nic.IPv4Addresses?.[0]?.AddressOrigin ?? null,
             mac: nic.MacAddress ?? null,
             speedMbps: num(nic.SpeedMbps),
+            // how far the iLO's clock is from the real time (the iLO stamps its logs with it)
+            clock: Number.isFinite(iloNow) ? { offsetMs: Math.round(iloNow - (asked + answered) / 2), ntp: dateTime?.NTPServers ? ((dateTime.NTPServers as unknown[]).map(String).filter((v) => v.trim())) : null, timeZone: dateTime?.TimeZone?.Name ?? null } : null,
+            settings: iloSettings({ dateTime, cert, network, snmp, media }),
           };
         },
       },
@@ -381,6 +514,8 @@ export default defineModule<Config>({
               health: c.Status?.Health ?? null,
               serial: c.SerialNumber ?? null,
               cacheMiB: num(c.CacheMemorySizeMiB),
+              /** "HBA": the drives go straight to the operating system, there are no RAID volumes */
+              mode: c.CurrentOperatingMode ?? hp(c).CurrentOperatingMode ?? null,
             });
             const logicalLink = link(c, "LogicalDrives");
             if (logicalLink) {
@@ -401,6 +536,7 @@ export default defineModule<Config>({
                 health: d.Status?.Health ?? null,
                 tempC: ((t) => (t !== null && t > 0 && t < 120 ? t : null))(num(d.CurrentTemperatureCelsius)),
                 rpm: num(d.RotationalSpeedRpm),
+                linkMbps: num(d.InterfaceSpeedMbps),
                 firmware: d.FirmwareVersion?.Current?.VersionString ?? null,
                 powerOnHours: num(d.PowerOnHours),
                 ssdWearPct: num(d.SSDEnduranceUtilizationPercentage),
@@ -463,14 +599,20 @@ export default defineModule<Config>({
             cores: num(p.TotalCores),
             threads: num(p.TotalThreads),
             maxMHz: num(p.MaxSpeedMHz),
+            // MaxSpeedMHz is what the socket allows (4000 on a 2.0 GHz Xeon); the chip's own speed is RatedSpeedMHz
+            ratedMHz: num(hp(p).RatedSpeedMHz) ?? num(p.OperatingSpeedMHz) ?? null,
+            l3KB: num(((hp(p).Cache ?? []) as Obj[]).find((c) => /L3/i.test(String(c.Name ?? "")))?.InstalledSizeKB),
             health: p.Status?.Health ?? null,
           })),
       },
       {
         key: "dimms",
         ttl: 1_800_000,
-        load: async () =>
-          (await each("/redfish/v1/Systems/1/Memory/", 48))
+        load: async () => {
+          const coll = await get("/redfish/v1/Systems/1/Memory/");
+          const list: Obj[] = [];
+          for (const m of ((coll.Members ?? []) as Obj[]).slice(0, 48)) list.push(await get(href(m)));
+          const dimms = list
             .filter((d) => d.Status?.State !== "Absent" && hp(d).DIMMStatus !== "NotPresent" && d.DIMMStatus !== "NotPresent")
             .map((d) => ({
               slot: d.SocketLocator ?? d.DeviceLocator ?? d.Name ?? d.Id,
@@ -481,14 +623,19 @@ export default defineModule<Config>({
               rank: num(d.Rank) ?? num(d.RankCount),
               ecc: d.ErrorCorrection ?? null,
               status: d.DIMMStatus ?? hp(d).DIMMStatus ?? null,
-            })),
+            }));
+          return { dimms, mode: hp(coll).AmpModeActive ?? null };
+        },
       },
-      { key: "iml", ttl: 120_000, load: () => lastEntries("/redfish/v1/Systems/1/LogServices/IML/Entries/") },
-      { key: "iel", ttl: 120_000, load: () => lastEntries("/redfish/v1/Managers/1/LogServices/IEL/Entries/") },
+      { key: "iml", ttl: 120_000, load: () => lastEntries("/redfish/v1/Systems/1/LogServices/IML/Entries/", 20) },
+      { key: "iel", ttl: 120_000, load: () => lastEntries("/redfish/v1/Managers/1/LogServices/IEL/Entries/", 40) },
       {
         key: "firmware",
         ttl: 1_800_000,
         load: async () => {
+          // iLO 4 lists every part (system ROM, the backup ROM, iLO, NIC, Smart Array, power supplies) here
+          const full = firmwareList(await get("/redfish/v1/Systems/1/FirmwareInventory/").catch(() => null));
+          if (full.length) return full;
           const fw = (hp(await get("/redfish/v1/Chassis/1/")).Firmware ?? {}) as Obj;
           const fromChassis = Object.entries(fw)
             .map(([k, v]) => ({
@@ -541,7 +688,8 @@ export default defineModule<Config>({
           const pc = (power.PowerControl ?? [])[0] ?? {};
           const sys = hp(system);
           const processors = (store.processors ?? null) as Obj[] | null;
-          const dimms = (store.dimms ?? null) as Obj[] | null;
+          const mem = (store.dimms ?? null) as { dimms: Obj[]; mode: string | null } | null;
+          const dimms = mem?.dimms ?? null;
           return {
             model: system.Model ?? null,
             serial: system.SerialNumber ?? null,
@@ -573,6 +721,7 @@ export default defineModule<Config>({
               totalGiB: num(system.MemorySummary?.TotalSystemMemoryGiB),
               health: rollup(system.MemorySummary?.Status),
               dimms,
+              mode: mem?.mode ?? null,
             },
             power: {
               nowW: pc.PowerConsumedWatts ?? null,
@@ -580,6 +729,10 @@ export default defineModule<Config>({
               minW: pc.PowerMetrics?.MinConsumedWatts ?? null,
               maxW: pc.PowerMetrics?.MaxConsumedWatts ?? null,
               capacityW: pc.PowerCapacityWatts ?? null,
+              intervalMin: num(pc.PowerMetrics?.IntervalInMin),
+              /** what the server does when mains power comes back after a cut: PowerOn, RestoreLastState or Off */
+              autoOn: sys.PowerAutoOn ?? null,
+              redundancy: ((power.Redundancy ?? []) as Obj[])[0]?.Mode ?? null,
             },
             supplies: ((power.PowerSupplies ?? []) as Obj[]).map((s) => ({
               name: hp(s).BayNumber ? `Bay ${hp(s).BayNumber}` : (s.Name ?? "PSU"),
@@ -588,6 +741,8 @@ export default defineModule<Config>({
               firmware: s.FirmwareVersion ?? null,
               inputV: num(s.LineInputVoltage),
               outputW: num(s.LastPowerOutputWatts),
+              avgW: num(hp(s).AveragePowerOutputWatts),
+              mismatched: hp(s).Mismatched === true,
               maxW: num(hp(s).MaxPowerOutputWatts),
               capacityW: num(s.PowerCapacityWatts),
               health: s.Status?.Health ?? null,
@@ -614,7 +769,12 @@ export default defineModule<Config>({
             storage: store.storage ?? null,
             network: store.network ?? null,
             firmware: store.firmware ?? null,
-            logs: { iml: store.iml ?? null, iel: store.iel ?? null },
+            logs: {
+              iml: ((store.iml as { entries: LogEntry[] } | undefined)?.entries) ?? null,
+              iel: ((store.iel as { entries: LogEntry[] } | undefined)?.entries) ?? null,
+              imlTotal: (store.iml as { total: number } | undefined)?.total ?? null,
+              ielTotal: (store.iel as { total: number } | undefined)?.total ?? null,
+            },
             warnings: Object.entries(problems).map(([k, v]) => `${k}: ${v}`),
           };
         } catch (err) {
@@ -683,6 +843,14 @@ export default defineModule<Config>({
         }
         for (const t of d.ilo?.selfTests ?? []) {
           if (t.status !== "OK" && t.status !== "Informational") out.push({ key: `ilo-selftest:${t.name}`, severity: "warning", title: `iLO self-test failed: ${t.name}`, detail: t.notes ?? t.status });
+        }
+        const off = d.ilo?.clock?.offsetMs;
+        if (typeof off === "number" && Math.abs(off) > 5 * 60_000) {
+          const h = Math.abs(off) / 3600_000;
+          const amount = h >= 1 ? `${Math.round(h * 10) / 10} h` : `${Math.round(Math.abs(off) / 60_000)} min`;
+          const whole = Math.round(off / 3600_000);
+          const zoneSlip = whole !== 0 && Math.abs(off - whole * 3600_000) < 180_000;
+          out.push({ key: "ilo-clock", severity: "info", title: `iLO clock is ${amount} ${off > 0 ? "ahead" : "behind"}`, detail: `${zoneSlip ? `It looks set to local time while its time zone is ${d.ilo.clock.timeZone ?? "UTC"}. ` : ""}${d.ilo.clock.ntp && d.ilo.clock.ntp.length ? "Its time servers do not keep it right" : "No time server is set on the iLO"}. Lumina corrects the times of the iLO's logs it shows; on the iLO, set a time server and your time zone under Network, SNTP` });
         }
         const recent = Date.now() - 3 * 86400_000;
         for (const e of d.logs?.iml ?? []) {
@@ -779,6 +947,9 @@ export default defineModule<Config>({
       async dispose() {
         disposed = true;
         await webLogout();
+        const run = chain.then(() => closeSession());
+        chain = run.catch(() => undefined);
+        await run;
       },
     };
   },

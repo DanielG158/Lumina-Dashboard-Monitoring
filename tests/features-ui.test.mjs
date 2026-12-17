@@ -289,6 +289,14 @@ check("backup column: 'web' is 3 days old, with the number of backups kept", /3 
 check("backup column: 'db' is 20 days old and flagged", /20 d ago/.test(rDb));
 check("backup column: 'app' is in a job but has none", /none found/.test(rApp));
 check("backup column: 'misc' is not in a job; 'old' is excluded", /not in a job/.test(rMisc) && /excluded/.test(rOld));
+const webName = page.locator('tr[data-row="101"] .guest-name');
+await webName.click();
+await page.waitForTimeout(300);
+const more = await page.locator("tr.guest-more").first().innerText().catch(() => "");
+check("clicking a guest's name opens its details: addresses, filesystems, snapshots, activity", (await webName.getAttribute("aria-expanded")) === "true" && /Addresses/i.test(more) && /Snapshots/i.test(more) && /Activity/i.test(more), more.replace(/\s+/g, " ").slice(0, 200));
+await webName.press("Enter");
+await page.waitForTimeout(300);
+check("and pressing Enter on it closes them again", (await page.locator("tr.guest-more").count()) === 0);
 const stor = await page.locator("tr", { hasText: "backup-dir" }).first().innerText();
 check("storage table has a forecast column", /full in ~\d+ day/.test(stor), stor.replace(/\s+/g, " "));
 await ctx.close();

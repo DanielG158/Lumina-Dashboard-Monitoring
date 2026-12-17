@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { api } from "../api";
 import { useConfirmed } from "./useConfirmed";
 import { isStale } from "../status";
@@ -15,6 +15,12 @@ interface NodeDetails {
   version: string | null; kernel: string | null; cpuModel: string | null; cpus: number | null; sockets: number | null;
   loadavg: number[] | null; swap: { used: number; total: number } | null; rootfs: { used: number; total: number } | null;
   bootMode: string | null;
+  /** ZFS read cache, counted in "used" memory but handed back when programs need it */
+  arc?: number | null; memAvailable?: number | null; ioWait?: number | null; ksmShared?: number | null;
+  pressure?: { cpu: number; io: number; mem: number } | null;
+  updates?: { count: number; list: { pkg: string; from: string | null; to: string; origin: string | null }[] } | null;
+  kernelState?: { running: string; installed: string; rebootNeeded: boolean } | null;
+  certExpires?: number | null; certName?: string | null; subscription?: string | null;
 }
 interface PveNode {
   node: string; status: string; cpu: number; mem: number; maxmem: number; disk: number; maxdisk: number; uptime: number;
@@ -24,9 +30,16 @@ interface PveGuestBackup { lastBackup: number | null; backupCount: number; backu
 interface PveGuest extends Partial<PveGuestBackup> {
   vmid: number; name: string; type: "qemu" | "lxc"; status: string; node: string; cpu: number; mem: number; maxmem: number;
   maxdisk: number; uptime: number; template: boolean; consoleUrl?: string | null; tags: string[]; pool: string | null; ha: string | null;
+  disk?: number | null; diskTotal?: number | null; memhost?: number | null;
+  rates?: { diskRead: number; diskWrite: number; netIn: number; netOut: number } | null;
+  ips?: string[] | null; fs?: { mount: string; type: string | null; used: number; total: number }[] | null;
+  snapshots?: { name: string; time: number | null; description: string | null }[] | null;
 }
 interface Storage { id: string; name: string; node: string; kind: string; content: string[]; shared: boolean; status: string; used: number; total: number }
-interface Disk { node: string; dev: string; model: string | null; serial: string | null; sizeBytes: number; kind: string | null; health: string | null; wearout: number | null; usedBy: string | null }
+interface Disk {
+  node: string; dev: string; model: string | null; serial: string | null; sizeBytes: number; kind: string | null; health: string | null; wearout: number | null; usedBy: string | null;
+  smart?: { powerOnHours: number | null; tempC: number | null; defects: number | null; writtenTB: number | null } | null;
+}
 interface Iface { node: string; iface: string; kind: string; active: boolean; address: string | null; gateway: string | null; ports: string | null; comment: string | null }
 interface Task { node: string; user: string; type: string; id: string | null; status: string; start: number; end: number | null }
 interface LogEntry { time: number; node: string; user: string; tag: string; msg: string }
@@ -57,11 +70,19 @@ function span(s: number) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${Math.max(0, Math.round(s))}s`;
 }
+const rate = (b: number) => (b < 1024 ? `${Math.round(b)} B/s` : b < 1024 ** 2 ? `${(b / 1024).toFixed(b < 10 * 1024 ? 1 : 0)} kB/s` : `${(b / 1024 ** 2).toFixed(1)} MB/s`);
+const day = (s: number) => new Date(s * 1000).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+const age = (s: number) => { const d = Math.floor((Date.now() / 1000 - s) / 86400); return d < 1 ? "today" : d === 1 ? "1 day old" : `${d} days old`; };
+const hours = (h: number) => (h >= 8760 ? `${(h / 8760).toFixed(1)} y` : h >= 48 ? `${Math.round(h / 24)} d` : `${h} h`);
+/** snapshots kept for weeks keep growing and slow the disk down; they are marked from this age */
+const OLD_SNAPSHOT_DAYS = 30;
 const taskDot = (s: string) => (s === "OK" ? "up" : s === "running" ? "pending" : s.startsWith("WARNINGS") ? "pending" : "down");
 const healthDot = (h: string | null) => (h === "OK" || h === "PASSED" ? "up" : h && h !== "UNKNOWN" ? "down" : "unknown");
 
 interface GuestTableProps {
   id: string;
+  /** more than one host: show which one each guest runs on */
+  manyNodes: boolean;
   title: string;
   guests: PveGuest[];
   pending: string | null;
@@ -87,9 +108,13 @@ function backupCell(g: PveGuest, maxAgeDays: number) {
   return g.backupCovered ? <span style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
 }
 
-function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog }: GuestTableProps) {
+function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog }: GuestTableProps) {
   const running = guests.filter((g) => g.status === "running").length;
+  const unprotected = guests.filter((g) => !g.template && !g.backupExcluded && !g.backupCovered && !g.lastBackup).length;
   const [q, setQ] = useState("");
+  const [open, setOpen] = useState<Set<number>>(new Set());
+  const toggle = (vmid: number) => setOpen((o) => { const n = new Set(o); if (n.has(vmid)) n.delete(vmid); else n.add(vmid); return n; });
+  const cols = 9 + (manyNodes ? 1 : 0) + (canOperate ? 1 : 0);
   const stale = (g: PveGuest) => !g.template && !g.backupExcluded && maxAgeDays > 0 && (g.lastBackup ? (Date.now() / 1000 - g.lastBackup) / 86400 > maxAgeDays : !!g.backupCovered);
   // problems first: stopped by itself, then old or missing backups, then the rest by host and number
   const score = (g: PveGuest) => (crashed.has(String(g.vmid)) && g.status !== "running" ? 0 : stale(g) ? 1 : 2);
@@ -98,35 +123,54 @@ function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked
     .filter((g) => !wanted || `${g.vmid} ${g.name} ${g.node} ${g.status} ${g.pool ?? ""} ${g.tags.join(" ")}`.toLowerCase().includes(wanted))
     .sort((a, b) => score(a) - score(b) || a.node.localeCompare(b.node) || a.vmid - b.vmid);
   return (
-    <Section id={id} title={title} count={guests.length} meta={`${running} running`}>
+    <Section id={id} title={title} count={guests.length} meta={`${running} running${unprotected ? ` · ${unprotected} not in a backup job` : ""}`}>
       {guests.length > 8 && <ExpandSearch className="table-search" placeholder={`Find in ${title.toLowerCase()}…`} label={`Find in ${title}`} value={q} onChange={setQ} />}
       {sorted.length === 0 && <div className="empty">Nothing matches.</div>}
-      <table className="stacked">
+      <table className="stacked guests">
         <thead>
           <tr>
-            <th></th><th>ID</th><th>Name</th><th>Node</th><th className="num">CPU</th><th className="num">RAM</th>
-            <th className="num">Disk</th><th className="num">Last backup</th><th className="num">Uptime</th>{canOperate && <th className="num">Actions</th>}
+            <th></th><th>ID</th><th>Name</th>{manyNodes && <th>Node</th>}<th className="num">CPU</th><th className="num">RAM</th>
+            <th className="num">Disk</th><th className="num" title="Disk read (r) and write (w), then network in and out, per second over the last minute">Disk · net</th><th className="num">Last backup</th><th className="num">Uptime</th>{canOperate && <th className="num">Actions</th>}
           </tr>
         </thead>
         <tbody>
           {sorted.map((g) => {
             const up = g.status === "running";
             const busy = (op: string) => pending === `${g.vmid}:${op}`;
+            const more = open.has(g.vmid);
+            const snaps = g.snapshots ?? [];
+            const oldest = snaps.reduce<number | null>((a, x) => (x.time && (a === null || x.time < a) ? x.time : a), null);
+            const oldSnap = oldest !== null && (Date.now() / 1000 - oldest) / 86400 > OLD_SNAPSHOT_DAYS;
             return (
-              <tr key={`${g.node}-${g.vmid}`} data-row={g.vmid}>
+              <Fragment key={`${g.node}-${g.vmid}`}>
+              <tr data-row={g.vmid} className={more ? "is-open" : undefined}>
                 <td><span className={`dot ${up ? "running" : crashed.has(String(g.vmid)) ? "stopped" : "idle"}`} title={up ? "running" : crashed.has(String(g.vmid)) ? `${g.status}, by itself` : g.status} /></td>
                 <td data-label="ID">{g.vmid}</td>
-                <td>
-                  {g.name}
+                <td className="guest-cell">
+                  <button type="button" className="guest-name" aria-expanded={more} title={more ? "Hide details" : "Addresses, filesystems and snapshots"} onClick={() => toggle(g.vmid)}>{g.name}</button>
+                  {snaps.length > 0 && <span className={`tag${oldSnap ? " warn" : ""}`} style={{ marginLeft: 6 }} title={oldSnap ? `The oldest is ${age(oldest!)}: old snapshots keep growing and slow the disk down` : snaps.map((x) => x.name).join(", ")}>{snaps.length} snapshot{snaps.length === 1 ? "" : "s"}</span>}
                   {g.template && <span className="tag" style={{ marginLeft: 6 }}>template</span>}
                   {g.ha && <span className="tag" style={{ marginLeft: 6 }}>HA</span>}
                   {g.pool && <span className="tag" style={{ marginLeft: 6 }}>pool: {g.pool}</span>}
                   {g.tags.map((t) => <span className="tag" key={t} style={{ marginLeft: 6 }}>{t}</span>)}
+                  {up && g.ips && g.ips.length > 0 && <div className="sub guest-ip">{g.ips[0]}{g.ips.length > 1 ? <span title={g.ips.slice(1).join("\n")}> +{g.ips.length - 1}</span> : null}</div>}
                 </td>
-                <td data-label="Node">{g.node}</td>
+                {manyNodes && <td data-label="Node">{g.node}</td>}
                 <td className="num" data-label="CPU">{up ? pct(g.cpu) : "—"}</td>
-                <td className="num" data-label="RAM">{up ? `${gb(g.mem)} / ${gb(g.maxmem)} GB` : `${gb(g.maxmem)} GB`}</td>
-                <td className="num" data-label="Disk">{gb(g.maxdisk)} GB</td>
+                <td className="num" data-label="RAM">
+                  {up ? `${gb(g.mem)} / ${gb(g.maxmem)} GB` : `${gb(g.maxmem)} GB`}
+                  {up && g.memhost ? <div className="sub" title="What this VM really takes from the host's memory, including what the guest does not count as used">host {gb(g.memhost)} GB</div> : null}
+                </td>
+                <td className="num" data-label="Disk">
+                  {(() => {
+                    const total = g.diskTotal ?? g.maxdisk;
+                    if (typeof g.disk !== "number" || !(total > 0)) return <span title={up && g.type === "qemu" ? "How much is used is only known with the QEMU guest agent running in the VM" : undefined}>{gb(g.maxdisk)} GB</span>;
+                    return <span title={g.diskTotal ? `Filesystems the guest agent reports on; the VM's disks are ${gb(g.maxdisk)} GB` : undefined}>{gb(g.disk)} / {gb(total)} GB<div className="bar thin"><i className={barClass(g.disk / total)} style={{ width: clamp((g.disk / total) * 100) }} /></div></span>;
+                  })()}
+                </td>
+                <td className="num" data-label="Disk · net">
+                  {up && g.rates ? <><div><span className="sub">r</span> {rate(g.rates.diskRead)} <span className="sub">w</span> {rate(g.rates.diskWrite)}</div><div className="sub">in {rate(g.rates.netIn)} · out {rate(g.rates.netOut)}</div></> : <span className="sub">—</span>}
+                </td>
                 <td className="num" data-label="Last backup">{backupCell(g, maxAgeDays)}</td>
                 <td className="num" data-label="Uptime">{up ? span(g.uptime) : "—"}</td>
                 {canOperate && <td>
@@ -141,11 +185,117 @@ function GuestTable({ id, title, guests, pending, maxAgeDays, canOperate, locked
                   </div>
                 </td>}
               </tr>
+              {more && (
+                <tr className="guest-more">
+                  <td colSpan={cols}>
+                    <div className="guest-more-grid">
+                      <div>
+                        <div className="cap">Addresses</div>
+                        {g.ips && g.ips.length ? g.ips.map((ip) => <div key={ip}>{ip}</div>) : <div className="sub">{!up ? "Not running" : g.type === "qemu" ? "Not known: the QEMU guest agent did not answer" : "None reported"}</div>}
+                      </div>
+                      <div>
+                        <div className="cap">{g.type === "qemu" ? "Filesystems (from the guest agent)" : "Root disk"}</div>
+                        {g.fs && g.fs.length ? g.fs.map((f) => (
+                          <div key={f.mount} className="fs-row">
+                            <span>{f.mount}{f.type ? <span className="sub"> {f.type}</span> : null}</span>
+                            <span className="sub">{gb(f.used)} / {gb(f.total)} GB · {pct(f.used / f.total)}</span>
+                            <div className="bar thin"><i className={barClass(f.used / f.total)} style={{ width: clamp((f.used / f.total) * 100) }} /></div>
+                          </div>
+                        )) : typeof g.disk === "number" && g.maxdisk > 0 ? (
+                          <div className="fs-row"><span>/</span><span className="sub">{gb(g.disk)} / {gb(g.maxdisk)} GB · {pct(g.disk / g.maxdisk)}</span><div className="bar thin"><i className={barClass(g.disk / g.maxdisk)} style={{ width: clamp((g.disk / g.maxdisk) * 100) }} /></div></div>
+                        ) : <div className="sub">{up ? "Not known without the guest agent" : "Not running"}</div>}
+                      </div>
+                      <div>
+                        <div className="cap">Snapshots</div>
+                        {snaps.length ? [...snaps].sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).map((x) => {
+                          const old = x.time !== null && (Date.now() / 1000 - x.time) / 86400 > OLD_SNAPSHOT_DAYS;
+                          return <div key={x.name}>{x.name} <span className={`sub${old ? " warn" : ""}`}>{x.time ? `${day(x.time)} · ${age(x.time)}` : ""}</span>{x.description ? <div className="sub">{x.description}</div> : null}</div>;
+                        }) : <div className="sub">{g.snapshots ? "None" : "Not read yet"}</div>}
+                      </div>
+                      <div>
+                        <div className="cap">Activity, last minute</div>
+                        {up && g.rates ? (
+                          <div className="kv">
+                            <span className="sub">Disk read</span><span>{rate(g.rates.diskRead)}</span>
+                            <span className="sub">Disk write</span><span>{rate(g.rates.diskWrite)}</span>
+                            <span className="sub">Network in</span><span>{rate(g.rates.netIn)}</span>
+                            <span className="sub">Network out</span><span>{rate(g.rates.netOut)}</span>
+                            {g.memhost ? <><span className="sub">Host memory</span><span>{gb(g.memhost)} GB</span></> : null}
+                          </div>
+                        ) : <div className="sub">{up ? "Measured after the first minute" : "Not running"}</div>}
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             );
           })}
         </tbody>
       </table>
     </Section>
+  );
+}
+
+/** One Proxmox host: processor, memory (with the ZFS cache told apart), disks and the state of its software. */
+function NodePanel({ n, instanceId }: { n: PveNode; instanceId: string }) {
+  const d = n.details;
+  const arc = Math.min(Math.max(0, d?.arc ?? 0), n.mem);
+  const used = n.mem - arc;
+  const ks = d?.kernelState;
+  const certDays = d?.certExpires ? (d.certExpires * 1000 - Date.now()) / 86400_000 : null;
+  const p = d?.pressure;
+  return (
+    <div className="node-panel">
+      <div className="node-head">
+        <span className={`dot ${n.status}`} />
+        <b>{n.node}</b>
+        <span className="sub">{n.status === "online" ? `up ${span(n.uptime)}` : n.status}{d?.version ? ` · Proxmox VE ${d.version}` : ""}{d?.bootMode ? ` · ${d.bootMode} boot` : ""}</span>
+        {ks?.rebootNeeded && <span className="tag warn" title="A newer kernel is installed; it is used after the next restart">restart for new kernel</span>}
+      </div>
+      <div className="node-grid">
+        <div className="stat">
+          <div className="label">Processor</div>
+          <div className="value">{pct(n.cpu)}</div>
+          <Spark instanceId={instanceId} metric={`cpu:${n.node}`} unit="%" />
+          {d?.loadavg && <div className="sub">Load {d.loadavg.map((l) => l.toFixed(2)).join(" · ")}</div>}
+          {d?.cpuModel && <div className="sub">{d.cpuModel.replace(/\(R\)|\(TM\)|CPU /g, "").replace(/\s+/g, " ").trim()}{d.cpus ? ` · ${d.cpus} threads` : ""}</div>}
+          {p && p.cpu >= 1 && <div className={`sub${p.cpu >= 20 ? " warn" : ""}`}>Something waited for the processor {p.cpu.toFixed(1)}% of the time</div>}
+        </div>
+        <div className="stat">
+          <div className="label">Memory</div>
+          <div className="value">{gb(used)} <span className="sub">of {gb(n.maxmem)} GB in use</span></div>
+          <div className="bar split" title={arc ? `Programs ${gb(used)} GB, ZFS cache ${gb(arc)} GB, free ${gb(n.maxmem - n.mem)} GB` : undefined}>
+            <i className={barClass(used / n.maxmem)} style={{ width: pct(used / n.maxmem) }} />
+            {arc > 0 && <i className="cache" style={{ width: pct(arc / n.maxmem) }} />}
+          </div>
+          {arc > 0 && <div className="sub legend"><span><span className="key" /> programs</span><span><span className="key cache" /> ZFS cache {gb(arc)} GB, handed back when needed</span></div>}
+          {d?.swap && d.swap.total > 0 && (
+            <>
+              <div className={`sub${d.swap.used / d.swap.total >= 0.5 ? " warn" : ""}`} style={{ marginTop: 6 }}>Swap {gb(d.swap.used)} / {gb(d.swap.total)} GB{d.swap.used / d.swap.total >= 0.5 ? ": memory has been short" : ""}</div>
+              <div className="bar thin"><i className={barClass(d.swap.used / d.swap.total)} style={{ width: clamp((d.swap.used / d.swap.total) * 100) }} /></div>
+            </>
+          )}
+          {d?.ksmShared ? <div className="sub" style={{ marginTop: 6 }} title="Kernel same-page merging: identical memory pages of different VMs are kept once">{gb(d.ksmShared)} GB saved by sharing identical pages</div> : null}
+        </div>
+        <div className="stat">
+          <div className="label">Disks</div>
+          <div className="value">{typeof d?.ioWait === "number" ? `${(d.ioWait * 100).toFixed(1)}%` : "—"} <span className="sub">IO delay</span></div>
+          <div className="sub" style={{ marginTop: 6 }}>Root disk {gb(n.disk)} / {gb(n.maxdisk)} GB</div>
+          <div className="bar thin"><i className={barClass(n.disk / n.maxdisk)} style={{ width: pct(n.disk / n.maxdisk) }} /></div>
+          {p && <div className={`sub${p.io >= 10 ? " warn" : ""}`} style={{ marginTop: 6 }}>Something waited for the disks {p.io.toFixed(1)}% of the time</div>}
+          {p && p.mem >= 1 && <div className="sub warn">and for memory {p.mem.toFixed(1)}% of the time</div>}
+        </div>
+        <div className="stat">
+          <div className="label">Software</div>
+          <div className="value" style={{ fontSize: 16 }}>{ks?.running ? `Kernel ${ks.running}` : d?.kernel ? d.kernel.split(" ").slice(0, 2).join(" ") : d?.version ? `Proxmox VE ${d.version}` : "—"}</div>
+          {ks?.rebootNeeded && ks.installed && <div className="sub warn">{ks.installed} is installed and starts with the next restart</div>}
+          {d?.updates && <div className={`sub${d.updates.list.some((u) => /kernel/.test(u.pkg)) ? " warn" : ""}`}>{d.updates.count ? `${d.updates.count} update${d.updates.count === 1 ? "" : "s"} available${d.updates.list.some((u) => /kernel/.test(u.pkg)) ? ", a kernel among them" : ""}` : "No updates waiting"}</div>}
+          {certDays !== null && <div className={`sub${certDays < 30 ? " warn" : ""}`} title={d?.certName ?? undefined}>Web certificate valid until {day(d!.certExpires!)}</div>}
+          {d?.subscription && d.subscription !== "active" && <div className="sub">{d.subscription === "notfound" ? "No subscription: community updates" : `Subscription ${d.subscription}`}</div>}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -331,6 +481,8 @@ export function ProxmoxCard(props: CardProps) {
   }
 
   const nodes = data.nodes.filter((n) => typeof n.maxmem === "number");
+  const hasSmart = data.disks.some((d) => d.smart);
+  const updates = nodes.flatMap((n) => (n.details?.updates?.list ?? []).map((u) => ({ ...u, node: n.node })));
   const vms = data.guests.filter((g) => g.type === "qemu");
   const cts = data.guests.filter((g) => g.type === "lxc");
 
@@ -358,35 +510,7 @@ export function ProxmoxCard(props: CardProps) {
         </div>
       )}
 
-      <div className="grid">
-        {nodes.map((n) => {
-          const d = n.details;
-          return (
-            <div className="stat" key={n.node}>
-              <div className="label"><span className={`dot ${n.status}`} />{n.node} · up {span(n.uptime)}{d?.version ? ` · PVE ${d.version}` : ""}</div>
-              <div className="value">{pct(n.cpu)} <span className="sub">CPU</span></div>
-              <Spark instanceId={instance.instanceId} metric={`cpu:${n.node}`} unit="%" />
-              <div className="sub">RAM {gb(n.mem)} / {gb(n.maxmem)} GB</div>
-              <div className="bar"><i className={barClass(n.mem / n.maxmem)} style={{ width: pct(n.mem / n.maxmem) }} /></div>
-              {d?.swap && d.swap.total > 0 && (
-                <>
-                  <div className="sub" style={{ marginTop: 6 }}>Swap {gb(d.swap.used)} / {gb(d.swap.total)} GB</div>
-                  <div className="bar"><i className={barClass(d.swap.used / d.swap.total)} style={{ width: clamp((d.swap.used / d.swap.total) * 100) }} /></div>
-                </>
-              )}
-              <div className="sub" style={{ marginTop: 6 }}>Root disk {gb(n.disk)} / {gb(n.maxdisk)} GB</div>
-              <div className="bar"><i className={barClass(n.disk / n.maxdisk)} style={{ width: pct(n.disk / n.maxdisk) }} /></div>
-              {d && (
-                <div className="sub" style={{ marginTop: 8, lineHeight: 1.6 }}>
-                  {d.cpuModel && <div>{d.cpuModel} · {d.cpus} threads{d.sockets ? ` · ${d.sockets} socket${d.sockets === 1 ? "" : "s"}` : ""}</div>}
-                  {d.loadavg && <div>Load {d.loadavg.map((l) => l.toFixed(2)).join(" · ")}</div>}
-                  {d.kernel && <div>{d.kernel.split(" ").slice(0, 2).join(" ")}{d.bootMode ? ` · ${d.bootMode} boot` : ""}</div>}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {nodes.map((n) => <NodePanel key={n.node} n={n} instanceId={instance.instanceId} />)}
 
       {can.admin && data.backupPolicy && (vms.length > 0 || cts.length > 0) && (
         <div className="sub" style={{ marginBottom: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -395,8 +519,8 @@ export function ProxmoxCard(props: CardProps) {
             : <>Backup warnings are off for this Proxmox.<button className="btn sm" disabled={pending === "backup-warnings"} onClick={() => void backupWarnings(true)}>Turn on</button></>}
         </div>
       )}
-      {vms.length > 0 && <GuestTable id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
-      {cts.length > 0 && <GuestTable id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
+      {vms.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
+      {cts.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
 
       {data.storage.length > 0 && (
         <Section id={sid("storage")} title="Storage" count={data.storage.length}>
@@ -428,9 +552,9 @@ export function ProxmoxCard(props: CardProps) {
       <ZfsSection id={sid("zfs")} pools={data.zfs ?? []} />
 
       {data.disks.length > 0 && (
-        <Section id={sid("disks")} title="Disks (SMART)" count={data.disks.length} meta={`${data.disks.filter((d) => healthDot(d.health) === "down").length} failing`}>
+        <Section id={sid("disks")} title="Disks (SMART)" count={data.disks.length} meta={[`${data.disks.filter((d) => healthDot(d.health) === "down").length} failing`, data.disks.some((d) => (d.smart?.defects ?? 0) > 0) ? `${data.disks.filter((d) => (d.smart?.defects ?? 0) > 0).length} with bad sectors` : ""].filter(Boolean).join(" · ")}>
           <table>
-            <thead><tr><th></th><th>Device</th><th>Node</th><th>Model</th>{data.disks.some((d) => d.serial) && <th>Serial</th>}<th>Type</th><th className="num">Size</th><th className="num" title="SSD life left, as SMART reports it (100% is new)">SSD life left</th><th>Used by</th></tr></thead>
+            <thead><tr><th></th><th>Device</th><th>Node</th><th>Model</th>{data.disks.some((d) => d.serial) && <th>Serial</th>}<th>Type</th><th className="num">Size</th><th className="num" title="SSD life left, as SMART reports it (100% is new)">SSD life left</th>{hasSmart && <><th className="num">Powered on</th><th className="num">Temp</th><th className="num" title="Sectors the disk has replaced with spares (grown defects, reallocated or pending sectors). A rising number means it is wearing out.">Bad sectors</th><th className="num" title="Total written over the disk's life">Written</th></>}<th>Used by</th></tr></thead>
             <tbody>
               {data.disks.map((d) => (
                 <tr key={`${d.node}-${d.dev}`}>
@@ -442,11 +566,37 @@ export function ProxmoxCard(props: CardProps) {
                   <td><span className="tag">{d.kind ?? "?"}</span></td>
                   <td className="num">{size(d.sizeBytes)}</td>
                   <td className={`num${d.wearout !== null && d.wearout <= 20 ? " warn" : ""}`}>{d.wearout !== null ? `${d.wearout}%` : "—"}</td>
+                  {hasSmart && <>
+                    <td className="num">{d.smart?.powerOnHours != null ? <span title={`${d.smart.powerOnHours.toLocaleString()} hours`}>{hours(d.smart.powerOnHours)}</span> : "—"}</td>
+                    <td className={`num${(d.smart?.tempC ?? 0) >= 55 ? " warn" : ""}`}>{d.smart?.tempC != null ? `${d.smart.tempC}°C` : "—"}</td>
+                    <td className={`num${(d.smart?.defects ?? 0) > 0 ? " warn" : ""}`}>{d.smart?.defects != null ? d.smart.defects : "—"}</td>
+                    <td className="num">{d.smart?.writtenTB != null ? `${d.smart.writtenTB} TB` : "—"}</td>
+                  </>}
                   <td className="sub">{d.usedBy ?? "—"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </Section>
+      )}
+
+      {updates.length > 0 && (
+        <Section id={sid("updates")} title="Updates" count={updates.length} meta={updates.some((u) => /kernel/.test(u.pkg)) ? "includes a kernel: restart after installing" : undefined} defaultCollapsed>
+          <table>
+            <thead><tr><th>Package</th>{nodes.length > 1 && <th>Node</th>}<th>Installed</th><th>New</th><th>From</th></tr></thead>
+            <tbody>
+              {updates.map((u) => (
+                <tr key={`${u.node}-${u.pkg}`}>
+                  <td>{u.pkg}{/kernel/.test(u.pkg) && <span className="tag warn" style={{ marginLeft: 6 }}>kernel</span>}</td>
+                  {nodes.length > 1 && <td>{u.node}</td>}
+                  <td className="sub">{u.from ?? "new"}</td>
+                  <td>{u.to}</td>
+                  <td className="sub">{u.origin ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="hint">Install them in Proxmox under the node's Updates. Lumina only reads this list.</div>
         </Section>
       )}
 

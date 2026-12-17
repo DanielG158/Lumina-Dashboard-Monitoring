@@ -11,8 +11,9 @@ function redactData(moduleId: string, d: Obj): Obj {
     case "proxmox":
       return {
         ...d,
-        guests: (d.guests ?? []).map((g: Obj) => ({ ...g, consoleUrl: null })),
-        nodes: (d.nodes ?? []).map((n: Obj) => ({ ...n, ssl_fingerprint: undefined, details: n.details && { ...n.details, kernel: null } })),
+        // addresses and notes inside guests stay with signed-in users; so do the kernel and package versions (they say what is unpatched)
+        guests: (d.guests ?? []).map((g: Obj) => ({ ...g, consoleUrl: null, ips: null, snapshots: g.snapshots ? (g.snapshots as Obj[]).map((x) => ({ ...x, name: "snapshot", description: null })) : g.snapshots })),
+        nodes: (d.nodes ?? []).map((n: Obj) => ({ ...n, ssl_fingerprint: undefined, details: n.details && { ...n.details, kernel: null, kernelState: n.details.kernelState ? { running: "", installed: "", rebootNeeded: n.details.kernelState.rebootNeeded } : null, updates: n.details.updates ? { count: n.details.updates.count, list: [] } : null } })),
         disks: (d.disks ?? []).map((k: Obj) => ({ ...k, serial: null })),
         zfs: d.zfs ? (d.zfs as Obj[]).map((z) => ({ ...z, problems: [], devices: (z.devices ?? []).map((v: Obj) => (v.kind === "disk" ? { ...v, name: "disk" } : v)) })) : d.zfs,
         network: [],
@@ -27,14 +28,15 @@ function redactData(moduleId: string, d: Obj): Obj {
         serial: null,
         hostOs: null,
         supplies: (d.supplies ?? []).map((s: Obj) => ({ ...s, serial: null })),
-        ilo: d.ilo && { ...d.ilo, ip: null, mac: null, hostName: null, ipOrigin: null },
+        // the iLO's security settings (IPMI, SNMP community, certificate) say how to get into it: signed-in users only
+        ilo: d.ilo && { ...d.ilo, ip: null, mac: null, hostName: null, ipOrigin: null, settings: null },
         storage: d.storage && {
           ...d.storage,
           controllers: d.storage.controllers.map((c: Obj) => ({ ...c, serial: null })),
           drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null })),
         },
         network: d.network && d.network.map((a: Obj) => ({ ...a, ports: a.ports.map((p: Obj) => ({ ...p, mac: null, ips: [], team: null })) })),
-        logs: { iml: null, iel: null },
+        logs: { iml: null, iel: null, imlTotal: null, ielTotal: null },
         warnings: [],
       };
     case "lumina":
