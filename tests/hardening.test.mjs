@@ -32,5 +32,17 @@ const setupCode = readFileSync(join(dir, "setup-code"), "utf8").trim();
 const setup = (name) => fetch(`${base}/api/auth/setup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: name, password: "correct horse battery", setupCode }) }).then((r) => r.status);
 const codes = await Promise.all([setup("first"), setup("second"), setup("third")]);
 check("only one of several simultaneous setups succeeds", codes.filter((c) => c === 200 || c === 201).length === 1, codes.join(","));
+// the app's files go out compressed and, being named by their content, are cached for a year
+{
+  const html = await (await fetch(`${base}/`)).text();
+  const js = html.match(/\/assets\/index-[\w-]+\.js/)?.[0];
+  const br = await fetch(`${base}${js}`, { headers: { "accept-encoding": "br" } });
+  const plain = await fetch(`${base}${js}`, { headers: { "accept-encoding": "identity" } });
+  const plainLen = (await plain.arrayBuffer()).byteLength;
+  check("the app script is sent brotli-compressed to browsers that accept it, at well under half its size", !!js && br.headers.get("content-encoding") === "br" && Number(br.headers.get("content-length") || 1e9) < plainLen / 2, `${br.headers.get("content-encoding")} ${br.headers.get("content-length")} of ${plainLen}`);
+  check("and plain to those that do not, with the same content", plain.headers.get("content-encoding") === null && plainLen > 100000);
+  check("the hashed app files are cached for a year", /max-age=31536000.*immutable/.test(br.headers.get("cache-control") ?? ""), br.headers.get("cache-control"));
+}
+
 child.kill();
 process.exit(ok ? 0 : 1);
