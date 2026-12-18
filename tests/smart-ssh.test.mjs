@@ -191,7 +191,7 @@ cat ${reply}
   d = await inst.poll();
   check("a failed reading says why and keeps the last good numbers", /does not accept Lumina's key/.test(threw) && /does not accept/.test(d.storage.smartRead.error) && d.storage.drives.find((x) => x.location === "2I:3:6")?.smart?.defects === 36, JSON.stringify(d.storage.smartRead));
   const st = redactState({ instanceId: "i", moduleId: "ilo4", status: "connected", enabled: true, data: d, error: null }).data.storage;
-  check("anonymous viewers see the numbers but not the server's address in the error, nor serial numbers", st.smartRead.error === "Could not read the drives" && st.drives.every((x) => x.serial === null) && st.drives.find((x) => x.location === "2I:3:6").smart.defects === 36, JSON.stringify(st.smartRead));
+  check("anonymous viewers see the numbers and why the reading failed, but not the server's address nor serial numbers", /does not accept Lumina's key yet/.test(st.smartRead.error) && !/127\.0\.0\.1|\d+\.\d+\.\d+\.\d+/.test(st.smartRead.error) && st.drives.every((x) => x.serial === null) && st.drives.find((x) => x.location === "2I:3:6").smart.defects === 36, JSON.stringify(st.smartRead));
   const plain = await ilo.default.create({ host: `http://127.0.0.1:${srv.address().port}`, username: "u", password: "p", verifyTls: false }, quiet);
   let p = await plain.poll();
   for (let i = 0; i < 30 && !p.storage; i++) { await new Promise((r) => setTimeout(r, 250)); p = await plain.poll(); }

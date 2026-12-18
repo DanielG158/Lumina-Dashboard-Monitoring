@@ -35,7 +35,7 @@ function redactData(moduleId: string, d: Obj): Obj {
           controllers: d.storage.controllers.map((c: Obj) => ({ ...c, serial: null })),
           drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null })),
           // the reason a reading failed names the server's address
-          smartRead: d.storage.smartRead ? { ...d.storage.smartRead, error: d.storage.smartRead.error ? "Could not read the drives" : null } : d.storage.smartRead,
+          smartRead: d.storage.smartRead ? { ...d.storage.smartRead, error: d.storage.smartRead.error ? publicSmartError(String(d.storage.smartRead.error)) : null } : d.storage.smartRead,
         },
         network: d.network && d.network.map((a: Obj) => ({ ...a, ports: a.ports.map((p: Obj) => ({ ...p, mac: null, ips: [], team: null })) })),
         logs: { iml: null, iel: null, imlTotal: null, ielTotal: null },
@@ -75,4 +75,13 @@ export function redactState(s: InstanceState): InstanceState {
     data: s.data && typeof s.data === "object" ? redactData(s.moduleId, s.data as Obj) : s.data,
     error: s.error ? "unreachable" : null,
   };
+}
+
+/** The reason drive health could not be read, for visitors who are not signed in: the kind of problem, without addresses. */
+export function publicSmartError(e: string): string {
+  if (/does not accept Lumina's key|no SSH key/i.test(e)) return "the server does not accept Lumina's key yet, so the one-time setup still has to be done on it";
+  if (/not installed/i.test(e)) return "the drive health script or smartctl is missing on the server";
+  if (/different SSH identity/i.test(e)) return "the server presents a different SSH identity than before";
+  if (/refused|reach|resolve|find/i.test(e)) return "the server could not be reached over SSH";
+  return "the server's answer could not be read";
 }

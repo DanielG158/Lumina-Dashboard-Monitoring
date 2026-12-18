@@ -139,7 +139,7 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
   const meta = [read.at ? `read ${agoText(read.at)}` : "not read yet", flagged ? `${flagged} with bad sectors or errors` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
   return (
     <Section id={id} title="Drive health" count={rows.length || undefined} meta={meta}>
-      {read.error && <div className={rows.length ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{rows.length ? `The last reading failed, so these are from ${read.at ? agoText(read.at) : "earlier"}: ` : "Could not read the drives: "}{read.error}</div>}
+      {read.error && <div className={rows.length ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{rows.length ? `The last reading failed, so these are from ${read.at ? agoText(read.at) : "earlier"}: ` : "Could not read the drives: "}{read.error.replace(/\.?$/, ".")}</div>}
       {!read.error && read.at && !rows.length && <div className="hint">The server answered, but none of its drives matched the iLO's drives by serial number.</div>}
       {rows.length > 0 && (
         <table>
