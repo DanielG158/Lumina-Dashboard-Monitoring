@@ -1053,7 +1053,11 @@ io.on("connection", (socket) => {
 // ---- web UI ----------------------------------------------------------------------------------------------------
 
 if (existsSync(UI_DIR)) {
-  await app.register(fastifyStatic, { root: UI_DIR, wildcard: false, index: false });
+  // compressed copies made at build time; the hashed files in /assets never change, so browsers keep them for a year
+  await app.register(fastifyStatic, {
+    root: UI_DIR, wildcard: false, index: false, preCompressed: true,
+    setHeaders: (res, path) => { if (/[\\/]assets[\\/]/.test(path)) res.header("cache-control", "public, max-age=31536000, immutable"); },
+  });
   const indexHtml = readFileSync(resolve(UI_DIR, "index.html"), "utf8");
   app.get("/", async (_req, reply) => reply.type("text/html").send(indexHtml));
   app.setNotFoundHandler(async (req, reply) => {

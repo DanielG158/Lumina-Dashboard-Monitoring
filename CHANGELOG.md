@@ -2,6 +2,9 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.28.3 — 2026-12-18
+- Pages load faster over slow links such as a VPN. The app is now sent compressed, 161 KB instead of 651 KB, and the browser keeps it for a year instead of checking it again on every load. A new version has new file names, so an update is still picked up straight away.
+
 ## 1.28.2 — 2026-12-18
 - When drive health cannot be read, visitors who are not signed in now see why, for example that the server does not accept Lumina's key yet, without the server's address. It used to say "Could not read the drives: Could not read the drives".
 
