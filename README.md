@@ -61,14 +61,14 @@ Use a dedicated, least-privilege account or token for Lumina on every device, ne
    - **Untick** it, and the token has exactly the user's permissions.
    Copy the **Token ID** (`lumina@pve!lumina`) and the **Secret**. The secret is shown only once.
 3. **Datacenter → Permissions → Add → User Permission** (or *API Token Permission* if privilege separation is on). Path `/`, tick **Propagate**, and choose:
-   - **View only:** role `PVEAuditor`.
+   - **View only:** role `PVEAuditor`. Proxmox does not show backup files to this role, so Lumina reads the age of each guest's backup from the job history instead.
    - **View and start/stop/reboot/snapshot:** `PVEAuditor` plus `PVEVMAdmin`.
    - **Also "Back up now":** the role also needs `Datastore.AllocateSpace` and `VM.Backup` (the built-in `PVEVMAdmin` and `PVEDatastoreUser` roles together cover it).
    - Guest addresses and filesystems come from the QEMU guest agent, which needs `VM.GuestAgent.Audit` (Proxmox 9) or `VM.Monitor` (older versions); `PVEVMAdmin` covers both. Without it, a guest's addresses and filesystems are simply not shown.
 4. In Lumina: **Add → Proxmox VE**. Host URL `https://<proxmox-ip>:8006`, the Token ID and the Secret.
 5. Proxmox uses a self-signed certificate by default. Leave **Verify TLS certificate** off and press **Detect** next to *Certificate fingerprint* to pin it. Lumina then talks only to that exact certificate.
 
-Optional: *Warn when a guest's last backup is older than* (default 8 days; set 0 to turn off) and *Guests that don't need backups* (IDs to skip). Admins can also turn the backup warnings off or on for a whole Proxmox with the button above the guest list, for example for a test server; the open "no recent backup" alerts are then closed quietly.
+Optional: *Warn when a guest's last backup is older than* (default 8 days; set 0 to turn off) and *Guests that don't need backups* (IDs to skip). Guests in use that no backup job includes are listed in one alert; open a guest and press **Doesn't need backups** to leave it out. Admins can also turn the backup warnings off or on for a whole Proxmox with the button above the guest list, for example for a test server; the open "no recent backup" alerts are then closed quietly.
 If the card shows blanks or "no permissions", the token is missing the permission at `/` with Propagate (and the token itself needs it when privilege separation is on).
 
 ### HPE iLO (iLO 4 and iLO 5)
@@ -88,7 +88,7 @@ With a Smart Array in RAID mode, neither the operating system nor the iLO shows 
 
 1. In the iLO's settings in Lumina (Devices → **Edit**), fill in **Server address, for drive health** with the address of the server's operating system (for example the Proxmox host), not the iLO. Add `:port` if SSH is not on 22.
 2. Press **Show the server setup** and paste what it shows once on that server as root (for Proxmox: the node's **Shell** in its web page). It installs a small read-only script, `/usr/local/bin/lumina-smart`, and adds Lumina's own SSH key to `/root/.ssh/authorized_keys` with `restrict` and a forced command: the key can run that script and nothing else (no shell, no file access, no tunnels), and only from Lumina's address.
-3. Save. The card gets a **Drive health** section: per bay, hours powered on, temperature, bad sectors (replaced with spares), reads and writes the drive could not recover, and data read and written. It is read every 30 minutes (every 5 while it fails) and with **Read now**. Many bad sectors or unrecoverable errors (ten or more) raise a warning, a few raise an info alert, and a drive whose own health check fails is critical.
+3. Save. The card gets a **Drive health** section: per bay, hours powered on, temperature, bad sectors (replaced with spares), reads and writes the drive could not recover, and data read and written. It is read every 30 minutes (every 5 while it fails) and with **Read now**. Lumina remembers the counts and raises an alert when one goes up. Many bad sectors or unrecoverable errors (ten or more) raise a warning, a few raise an info alert, and a drive whose own health check fails is critical.
 
 The script uses `smartctl` (smartmontools 7.0 or newer; Proxmox has it) and asks the controller about each drive with `-d cciss,N`, which works for HPE Smart Array controllers (tested on a P440ar and a P408i-a). Drives the operating system sees directly (HBA mode, NVMe) are read too; card readers and sleeping disks are skipped. Dell PERC and LSI MegaRAID controllers are tried with `-d megaraid,N` but have **not been tested on real hardware yet**. Lumina's key is made on first use and kept in its data folder (`ssh/id_ed25519`); the server's SSH identity is remembered on first contact, and if you reinstall the server, use **Forget the server's SSH identity** (an action on the device). To stop it, delete the line ending in `lumina@…` from the server's `/root/.ssh/authorized_keys`. Lumina needs `ssh` on its own machine (`openssh-client`, which the installer adds).
 

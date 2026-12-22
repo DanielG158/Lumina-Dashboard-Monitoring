@@ -15,7 +15,7 @@ export interface RemoteDevice { name: string; moduleId: string; status: string; 
 /** A device of the other Lumina with everything its own card needs; only present when the token allows full detail. */
 export interface RemoteInstance { instanceId: string; moduleId: string; status: string; enabled: boolean; error: string | null; at: number | null; intervalMs: number; data: unknown }
 
-export interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number }
+export interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number; rev?: string }
 
 /** One line about a device on the other Lumina, in the same words that Lumina's own cards use. */
 export function describe(i: Obj): string {
@@ -62,7 +62,7 @@ export function digest(instances: Obj[], alerts: Obj): { devices: RemoteDevice[]
   const devices = own.map((i) => ({ name: String(i.instanceId), moduleId: String(i.moduleId), status: String(i.status), line: describe(i), level: levelOf(i) }));
   const list = ((alerts?.active ?? []) as Obj[])
     .filter((a) => !a.suppressed && !skip.has(String(a.instanceId)))
-    .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0 }));
+    .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0, ...(typeof a.rev === "string" ? { rev: a.rev } : {}) }));
   return { devices, alerts: list };
 }
 
@@ -125,7 +125,7 @@ export default defineModule<Config>({
       alerts(d: { label: string; devices: RemoteDevice[]; alerts: RemoteAlert[] }) {
         const out: AlertCondition[] = [];
         for (const a of d.alerts) {
-          out.push({ key: `remote:${a.instanceId}:${a.key}`, severity: a.severity === "info" ? "warning" : a.severity, title: `${d.label}: ${a.title}`, detail: [a.instanceId, a.detail].filter(Boolean).join(" · ") });
+          out.push({ key: `remote:${a.instanceId}:${a.key}`, severity: a.severity, title: `${d.label}: ${a.title}`, detail: [a.instanceId, a.detail].filter(Boolean).join(" · "), rev: a.rev });
         }
         return out;
       },

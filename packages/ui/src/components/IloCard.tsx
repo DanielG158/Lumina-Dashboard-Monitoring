@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Rise, watchedSince, type CountTrend } from "./Trend";
 import { api } from "../api";
 import { confirmTyped } from "../confirm";
 import { useConfirmed } from "./useConfirmed";
@@ -19,6 +20,7 @@ interface Drive {
   state?: string; role?: string; volume?: string | null; insertedAt?: number | null;
   /** the drive's own counters, read from the server over SSH (the RAID controller does not pass them to the iLO) */
   smart?: SmartInfo | null;
+  smartTrend?: CountTrend | null;
 }
 interface SmartInfo {
   via: string; protocol: string | null; passed: boolean | null; powerOnHours: number | null; tempC: number | null;
@@ -136,7 +138,9 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
   }
   const worst = rows.reduce((a, x) => Math.max(a, smartLevel(x.smart!)), 0);
   const flagged = rows.filter((x) => smartLevel(x.smart!) > 0).length;
-  const meta = [read.at ? `read ${agoText(read.at)}` : "not read yet", flagged ? `${flagged} with bad sectors or errors` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
+  const growing = rows.filter((x) => x.smartTrend?.rise).length;
+  const since = watchedSince(rows.map((x) => x.smartTrend));
+  const meta = [read.at ? `read ${agoText(read.at)}` : "not read yet", growing ? `${growing} getting worse` : "", flagged ? `${flagged} with bad sectors or errors` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
   return (
     <Section id={id} title="Drive health" count={rows.length || undefined} meta={meta}>
       {read.error && <div className={rows.length ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{rows.length ? `The last reading failed, so these are from ${read.at ? agoText(read.at) : "earlier"}: ` : "Could not read the drives: "}{read.error.replace(/\.?$/, ".")}</div>}
@@ -154,8 +158,8 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
                   <td>{x.location ?? "—"}{m.passed === false ? <small className="warn"> failing</small> : null}</td>
                   <td className="num">{lifeText(m.powerOnHours)}</td>
                   <td className="num">{m.tempC !== null ? `${m.tempC}°C` : "—"}</td>
-                  <td className={`num${(m.defects ?? 0) >= 10 ? " warn" : ""}`}>{count(m.defects)}{m.pending ? <div className="sub">{m.pending} waiting</div> : null}</td>
-                  <td className={`num${(m.uncorrected ?? 0) >= 10 ? " warn" : ""}`}>{count(m.uncorrected)}</td>
+                  <td className={`num${(m.defects ?? 0) >= 10 ? " warn" : ""}`}>{count(m.defects)}{m.pending ? <div className="sub">{m.pending} waiting</div> : null}<Rise trend={x.smartTrend} name="defects" /><Rise trend={x.smartTrend} name="pending" /></td>
+                  <td className={`num${(m.uncorrected ?? 0) >= 10 ? " warn" : ""}`}>{count(m.uncorrected)}<Rise trend={x.smartTrend} name="uncorrected" /></td>
                   <td className="num">{tbText(m.readTB)}</td>
                   <td className="num">{tbText(m.writtenTB)}{m.wearPct !== null ? <div className="sub">wear {m.wearPct}%</div> : null}</td>
                 </tr>
@@ -165,7 +169,7 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
         </table>
       )}
       <div className="hint" style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : "Read from the server over SSH, because the RAID controller does not pass these counters to the iLO."}</span>
+        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : "Read from the server over SSH, because the RAID controller does not pass these counters to the iLO."}{since ? ` Lumina has compared the counts since ${since} and alerts when one goes up.` : ""}</span>
         {canRead && <button className="btn sm" disabled={busy} onClick={onRead}>{busy ? "Reading…" : "Read now"}</button>}
       </div>
     </Section>

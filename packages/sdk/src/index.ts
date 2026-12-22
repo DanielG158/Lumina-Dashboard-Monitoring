@@ -10,6 +10,13 @@ export interface ModuleContext {
     error: (msg: string, meta?: unknown) => void;
   };
   emit: (event: string, payload: unknown) => void;
+  /** Small notes this instance keeps across restarts (they follow a rename and go when the instance is removed). */
+  memory?: ModuleMemory;
+}
+
+export interface ModuleMemory {
+  get: <T>(key: string) => T | null;
+  set: (key: string, value: unknown) => void;
 }
 
 export interface ModuleAction<TInput = any> {
@@ -35,6 +42,8 @@ export interface AlertCondition {
   severity: AlertSeverity;
   title: string;
   detail?: string;
+  /** When this changes while the alert is open, the problem got worse: it is announced again as a new alert. */
+  rev?: string;
 }
 
 /** What a reading measures; the Summary page groups readings by it. */
@@ -89,6 +98,7 @@ export interface ModuleDefinition<TConfig = unknown> {
 export * from "./http.js";
 export * from "./smart.js";
 export * from "./ssh.js";
+export * from "./trend.js";
 
 export function defineModule<TConfig>(def: ModuleDefinition<TConfig>): ModuleDefinition<TConfig> {
   return def;

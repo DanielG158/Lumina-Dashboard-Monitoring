@@ -18,6 +18,8 @@ export interface ActiveAlert {
   acknowledged: Ack | null;
   /** when people were told about it (seconds); null while it is held back (maintenance, or a device it depends on is down) */
   notifiedAt: number | null;
+  /** the module's own mark of how bad it is (see AlertCondition.rev); a change announces the alert again */
+  rev?: string;
   /** held back because this device depends on another one that is down: the name of that one */
   heldBy: string | null;
   /** the device it depends on is checked first before anyone is told (a short wait): the name of that one */
@@ -245,7 +247,15 @@ export class AlertEngine {
       const id = `${instanceId}\u0000${c.key}`;
       present.add(id);
       const existing = this.firing.get(id);
-      if (existing) {
+      // It got worse: the open entry is closed without a "fixed" message and raised again, so people hear about it once more, the
+      // history shows each step, and an earlier "I know" does not cover it. (After a restart the first mark seen is only noted.)
+      const worse = existing?.notified === true && existing.rev !== undefined && c.rev !== undefined && c.rev !== existing.rev;
+      if (existing && worse) {
+        this.store.events.resolve(existing.id);
+        this.firing.delete(id);
+        this.pending.set(id, { seen: threshold(c.key), condition: c });
+      } else if (existing) {
+        if (c.rev !== undefined) existing.rev = c.rev;
         existing.absent = 0;
         existing.severity = c.severity;
         existing.title = c.title;
@@ -266,7 +276,7 @@ export class AlertEngine {
         const quiet = maint !== null || anc !== null || checkFirst;
         const eventId = this.store.events.insert({ instanceId, key: c.key, severity: c.severity, title: c.title, detail: c.detail ?? null, notified: !quiet });
         const a: Tracked = {
-          id: eventId, instanceId, key: c.key, severity: c.severity, title: c.title, detail: c.detail ?? null, since: nowS, absent: 0, notified: !quiet,
+          id: eventId, instanceId, key: c.key, severity: c.severity, title: c.title, detail: c.detail ?? null, since: nowS, absent: 0, notified: !quiet, rev: c.rev,
           notifiedAt: quiet ? null : nowS, heldBy: maint ? null : anc, holdUntil: !maint && checkFirst ? nowS + this.deps.graceSec(instanceId) : null, inMaint: maint !== null,
         };
         this.firing.set(id, a);

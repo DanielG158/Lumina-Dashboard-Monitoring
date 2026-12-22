@@ -1,6 +1,6 @@
 import type { Server } from "socket.io";
 import type { FastifyBaseLogger as Logger } from "fastify";
-import type { AlertCondition, ModuleDefinition, ModuleInstance, ModuleStatus, Reading } from "@lumina/sdk";
+import type { AlertCondition, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
 
 export interface InstanceOptions {
   intervalMs?: number | null;
@@ -75,6 +75,8 @@ export class ModuleRegistry {
   redact: (s: InstanceState) => InstanceState = (s) => s;
   /** Set by the core: instances an admin has locked against stop/restart/delete actions. */
   isProtected: (instanceId: string) => boolean = () => false;
+  /** Set by the core: where an instance keeps what it must remember across restarts. */
+  memoryOf: (instanceId: string) => ModuleMemory | undefined = () => undefined;
   onPoll: (info: PollInfo) => void = () => undefined;
   onRemoved: (instanceId: string) => void = () => undefined;
 
@@ -141,6 +143,7 @@ export class ModuleRegistry {
         error: (m, meta) => childLog.error(meta, m),
       },
       emit: (event, payload) => this.io.emit(`module:${instanceId}:${event}`, payload),
+      memory: this.memoryOf(instanceId),
     });
 
     await this.stop(instanceId);
@@ -324,6 +327,7 @@ export class ModuleRegistry {
         error: (m, meta) => this.log.error(meta, m),
       },
       emit: (event, payload) => this.io.emit(`module:${instanceId}:${event}`, payload),
+      memory: this.memoryOf(instanceId),
     });
     void this.tick(entry);
     return result;

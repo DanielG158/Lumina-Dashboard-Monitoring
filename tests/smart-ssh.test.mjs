@@ -13,7 +13,7 @@ const dir = mkdtempSync(join(tmpdir(), "lumina-smart-"));
 process.env.LUMINA_DATA = join(dir, "data");
 const sdk = await import(ROOT + "/packages/sdk/dist/index.js");
 const ilo = await import(ROOT + "/packages/modules/ilo4/dist/index.js");
-const { redactState } = await import(ROOT + "/packages/core/dist/redact.js");
+const { redactState, forViewer } = await import(ROOT + "/packages/core/dist/redact.js");
 let ok = true;
 const check = (n, c, x = "") => { if (!c) ok = false; console.log(`${c ? "PASS" : "FAIL"}  ${n}${x ? "  -> " + x : ""}`); };
 const conds = (r) => (Array.isArray(r) ? r : r.conditions);
@@ -27,7 +27,7 @@ const sas = (serial, { defects = 0, unread = 0, hours = 60000, vendorKeys = "scs
   scsi_error_counter_log: { read: { total_uncorrected_errors: unread, gigabytes_processed: "3521614.050" }, write: { total_uncorrected_errors: 0, gigabytes_processed: "191546.279" } },
 });
 {
-  const d = sdk.parseSmartctl(sas("8630A02RF02C", { defects: 36, unread: 19, hours: 63609 }), "cciss,5", "/dev/sda");
+  const d = sdk.parseSmartctl(sas("TESTA0000001", { defects: 36, unread: 19, hours: 63609 }), "cciss,5", "/dev/sda");
   check("SAS drive: bad sectors, unrecovered reads, hours, data read and written", d.protocol === "SAS" && d.defects === 36 && d.uncorrected === 19 && d.powerOnHours === 63609 && d.readTB === 3521.6 && d.writtenTB === 191.5 && d.tempC === 35 && d.passed === true && d.model === "TOSHIBA AL14SEB120N", JSON.stringify(d));
   check("smartctl 7.2's names for vendor and product work too", sdk.parseSmartctl(sas("X", { vendorKeys: "old" })).model === "TOSHIBA AL14SEB120N");
   const ata = sdk.parseSmartctl({ device: { protocol: "ATA", type: "sat" }, model_name: "ST4000VN008", serial_number: "ZDH1", smart_status: { passed: true }, power_on_time: { hours: 20000 }, temperature: { current: 33 }, logical_block_size: 512,
@@ -159,16 +159,16 @@ cat ${reply}
     [S + "ArrayControllers/0/LogicalDrives/"]: M(S + "ArrayControllers/0/LogicalDrives/1/"),
     [S + "ArrayControllers/0/LogicalDrives/1/"]: { Raid: "5", CapacityMiB: 5722112, Status: { Health: "OK" }, LogicalDriveNumber: 1 },
     [S + "ArrayControllers/0/DiskDrives/"]: M(S + "ArrayControllers/0/DiskDrives/0/", S + "ArrayControllers/0/DiskDrives/1/", S + "ArrayControllers/0/DiskDrives/2/"),
-    [S + "ArrayControllers/0/DiskDrives/0/"]: disk("2I:3:6", "8630A02RF02C"),
-    [S + "ArrayControllers/0/DiskDrives/1/"]: disk("2I:3:5", "8680A0U8F02C"),
-    [S + "ArrayControllers/0/DiskDrives/2/"]: disk("1I:3:3", "Y650A11MF02C"),
+    [S + "ArrayControllers/0/DiskDrives/0/"]: disk("2I:3:6", "TESTA0000001"),
+    [S + "ArrayControllers/0/DiskDrives/1/"]: disk("2I:3:5", "TESTB0000002"),
+    [S + "ArrayControllers/0/DiskDrives/2/"]: disk("1I:3:3", "TESTC0000003"),
   };
   const srv = http.createServer((q, s) => { q.resume(); q.on("end", () => { s.writeHead(200, { "content-type": "application/json" }); s.end(JSON.stringify(routes[q.url] ?? { Members: [] })); }); }).listen(0, "127.0.0.1");
   await new Promise((r) => srv.once("listening", r));
   writeFileSync(join(dir, "ssh-reply"), JSON.stringify({ lumina: 1, host: "prox1", drives: [
-    { via: "cciss,5", device: "/dev/sda", smart: sas("8630a02rf02c", { defects: 36, unread: 19, hours: 63609 }) }, // lower case: still the same drive
-    { via: "cciss,4", device: "/dev/sda", smart: sas("8680A0U8F02C", { defects: 1, unread: 1 }) },
-    { via: "cciss,1", device: "/dev/sda", smart: sas("Y650A11MF02C") },
+    { via: "cciss,5", device: "/dev/sda", smart: sas("testa0000001", { defects: 36, unread: 19, hours: 63609 }) }, // lower case: still the same drive
+    { via: "cciss,4", device: "/dev/sda", smart: sas("TESTB0000002", { defects: 1, unread: 1 }) },
+    { via: "cciss,1", device: "/dev/sda", smart: sas("TESTC0000003") },
     { via: "cciss,9", device: "/dev/sda", smart: sas("NOT-IN-ILO") },
   ] }));
   const quiet = { log: { info() {}, warn() {}, error() {} } };
@@ -181,10 +181,37 @@ cat ${reply}
   check("each iLO bay gets its drive's SMART numbers, matched by serial number", by["2I:3:6"]?.defects === 36 && by["2I:3:6"]?.uncorrected === 19 && by["2I:3:5"]?.defects === 1 && by["1I:3:3"]?.defects === 0, JSON.stringify(by));
   check("the reading is described: when, and how many drives matched", d.storage.smartRead?.matched === 3 && d.storage.smartRead.error === null && Math.abs(d.storage.smartRead.at - Date.now()) < 60_000, JSON.stringify(d.storage.smartRead));
   const al = conds(inst.alerts(d)).filter((a) => a.key.startsWith("drive-smart:"));
-  const a6 = al.find((a) => a.key === "drive-smart:8630A02RF02C"), a5 = al.find((a) => a.key === "drive-smart:8680A0U8F02C");
+  const a6 = al.find((a) => a.key === "drive-smart:TESTA0000001"), a5 = al.find((a) => a.key === "drive-smart:TESTB0000002");
   check("a drive with many bad sectors and unrecovered reads is a warning, saying the controller still calls it OK", a6?.severity === "warning" && /wearing out/.test(a6.title) && /36 bad sectors.*19 reads or writes it could not recover/.test(a6.detail) && /still reports it OK/.test(a6.detail), JSON.stringify(a6));
   check("one bad sector is only a note", a5?.severity === "info" && /1 bad sector replaced/.test(a5.title), JSON.stringify(a5));
   check("a clean drive raises nothing", al.length === 2, JSON.stringify(al.map((a) => a.key)));
+  // the counts go up between two readings, with a restart of Lumina in between
+  check("the first reading is only the starting point for growth", !conds(inst.alerts(d)).some((x) => x.key.startsWith("drive-growth:")) && d.storage.drives[0].smartTrend?.rise === null, JSON.stringify(d.storage.drives[0].smartTrend));
+  {
+    const before = readFileSync(join(dir, "ssh-reply"), "utf8");
+    const kept = new Map(), memory = { get: (k) => (kept.has(k) ? JSON.parse(kept.get(k)) : null), set: (k, v) => { kept.set(k, JSON.stringify(v)); } };
+    const cfg = { host: `http://127.0.0.1:${srv.address().port}`, username: "u", password: "p", verifyTls: false, smartHost: "prox1.lan" };
+    const first = await ilo.default.create(cfg, { ...quiet, memory });
+    await first.actions.find((a) => a.id === "read-smart").run({}, quiet); await first.dispose();
+    writeFileSync(join(dir, "ssh-reply"), JSON.stringify({ lumina: 1, host: "prox1", drives: [{ via: "cciss,5", device: "/dev/sda", smart: sas("TESTA0000001", { defects: 36, unread: 27 }) }, { via: "cciss,4", device: "/dev/sda", smart: sas("TESTB0000002", { defects: 1, unread: 1 }) }] }));
+    const second = await ilo.default.create(cfg, { ...quiet, memory });
+    let e = await second.poll();
+    for (let i = 0; i < 30 && !e.storage; i++) { await new Promise((r) => setTimeout(r, 100)); e = await second.poll(); }
+    const early = second.alerts(e);
+    check("just after a restart, before the first reading, drive alerts are left as they are instead of being closed", e.storage.drives.every((x) => !x.smart) ? early.unknown.includes("drive-smart:") : true, early.unknown.join(","));
+    await second.actions.find((a) => a.id === "read-smart").run({}, quiet);
+    e = await second.poll();
+    const g = conds(second.alerts(e)).filter((x) => x.key.startsWith("drive-growth:"));
+    check("a drive whose count grew is reported as getting worse, from what to what, and only that drive", g.length === 1 && g[0].severity === "warning" && /bay 2I:3:6 is getting worse/.test(g[0].title) && /19 → 27 reads or writes it could not recover/.test(g[0].detail) && !!g[0].rev, JSON.stringify(g));
+    const seen = redactState({ instanceId: "i", moduleId: "ilo4", status: "connected", enabled: true, data: e, error: null }).data.storage;
+    check("visitors see the growth but no serial number", seen.drives.some((x) => x.smartTrend?.rise?.uncorrected?.to === 27) && !JSON.stringify(seen).includes("TESTA0000001"));
+    const shown = conds(second.alerts(e)).flatMap((x) => [forViewer({ ...x }), forViewer({ ...x, key: `remote:Prox-1:${x.key}` })]);
+    check("nor in any alert, also one passed on by another Lumina, while two drives stay two alerts", !/TESTA0000001|TESTB0000002/.test(JSON.stringify(shown)) && new Set(shown.map((x) => x.key)).size === shown.length && shown.some((x) => /19 → 27/.test(x.detail ?? "")), JSON.stringify(shown.map((x) => x.key)));
+    const other = redactState({ instanceId: "Office", moduleId: "lumina", status: "connected", enabled: true, error: null, data: { label: "Office", devices: [], alerts: conds(second.alerts(e)).map((x) => ({ instanceId: "Prox-1", since: 1, ...x })), remote: [] } }).data;
+    check("nor on the card of another Lumina", other.alerts.length >= 3 && !/TESTA0000001|TESTB0000002/.test(JSON.stringify(other)));
+    await second.dispose();
+    writeFileSync(join(dir, "ssh-reply"), before);
+  }
   // the server stops accepting the key: the last good reading stays, with the reason it could not be refreshed
   writeFileSync(join(dir, "ssh-mode"), "denied");
   let threw = ""; try { await inst.actions.find((a) => a.id === "read-smart").run({}, quiet); } catch (e) { threw = e.message; }

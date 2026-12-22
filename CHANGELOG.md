@@ -2,6 +2,24 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.29.0 — 2026-12-22
+**Backup warnings you can trust**
+- Fixed: with a view-only Proxmox token, every guest in a backup job was reported as having no backup. Proxmox leaves out backup files the token may not read, without an error. Lumina now notices this and reads Proxmox's job history instead, which a view-only token may see. When neither can be read, the guest shows "not known" and raises no alert.
+- New: one alert per Proxmox lists the guests in use that are in no backup job. Stopped guests are left out, and it is announced again only when a new guest joins the list.
+- New: admins can open a guest and press "Doesn't need backups" to leave it out of these warnings, or bring it back.
+- Fixed: a backup job limited to one node no longer counts for guests on other nodes.
+
+**Drives that are getting worse**
+- New: Lumina remembers each drive's error counts and raises an alert when one goes up, for example "19 → 24 reads or writes it could not recover". This covers drives read over SSH and disks Proxmox reads itself. The count is compared with the last 7 days, survives restarts, and is announced at most once a day per drive.
+- The drive tables show the growth, such as "+5 this week", under the count.
+- Fixed: drive health alerts could be closed and raised again when Lumina restarted.
+
+**Watching another Lumina**
+- Fixed: notes (info) from the other Lumina were shown as warnings. They now keep their own level.
+
+**Privacy**
+- Fixed: visitors who are not signed in could see drive serial numbers in the drive health data, in the names of its alerts, and on the card of another Lumina. This was the case since 1.28.0.
+
 ## 1.28.3 — 2026-12-18
 - Pages load faster over slow links such as a VPN. The app is now sent compressed, 161 KB instead of 651 KB, and the browser keeps it for a year instead of checking it again on every load. A new version has new file names, so an update is still picked up straight away.
 

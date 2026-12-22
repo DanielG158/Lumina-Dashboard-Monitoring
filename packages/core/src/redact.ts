@@ -1,3 +1,4 @@
+import { sha256 } from "./crypto.js";
 import type { InstanceState } from "./registry.js";
 
 type Obj = Record<string, any>;
@@ -33,7 +34,7 @@ function redactData(moduleId: string, d: Obj): Obj {
         storage: d.storage && {
           ...d.storage,
           controllers: d.storage.controllers.map((c: Obj) => ({ ...c, serial: null })),
-          drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null })),
+          drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null, smart: x.smart ? { ...x.smart, serial: null } : x.smart })),
           // the reason a reading failed names the server's address
           smartRead: d.storage.smartRead ? { ...d.storage.smartRead, error: d.storage.smartRead.error ? publicSmartError(String(d.storage.smartRead.error)) : null } : d.storage.smartRead,
         },
@@ -42,7 +43,7 @@ function redactData(moduleId: string, d: Obj): Obj {
         warnings: [],
       };
     case "lumina":
-      return { ...d, remote: undefined, detailed: false };
+      return { ...d, remote: undefined, detailed: false, alerts: (d.alerts ?? []).map((a: Obj) => forViewer(a as { key: string; detail: string | null })) };
     case "netcheck":
       return { ...d, targets: (d.targets ?? []).map((t: Obj) => ({ ...t, target: "" })) };
     case "omada":
@@ -84,4 +85,17 @@ export function publicSmartError(e: string): string {
   if (/different SSH identity/i.test(e)) return "the server presents a different SSH identity than before";
   if (/refused|reach|resolve|find/i.test(e)) return "the server could not be reached over SSH";
   return "the server's answer could not be read";
+}
+
+const SECRET_DETAIL = /^(unreachable$|read-failed:|remote:|zfs:|zfs-data:)/;
+/** alerts about one drive carry its serial number in their key (also when another Lumina passes them on) */
+const SERIAL_KEY = /^(remote:.*?:)?(drive|drive-temp|drive-new|drive-smart|drive-growth|disk-health|disk-wear|disk-growth):/;
+/** An alert as anonymous visitors see it: no serial numbers, and no detail that names internal addresses. */
+export function forViewer<T extends { key: string; detail: string | null }>(a: T): T {
+  const m = SERIAL_KEY.exec(a.key);
+  return {
+    ...a,
+    key: m ? `${m[0]}${sha256(a.key).slice(0, 12)}` : a.key,
+    detail: SECRET_DETAIL.test(a.key) ? null : a.detail && m ? a.detail.replace(/(, |\. )?serial [^,.]+/g, "") : a.detail,
+  };
 }

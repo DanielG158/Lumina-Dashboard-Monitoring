@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Agent, request } from "node:https";
-import { defineModule, tlsOptions, type AlertCondition } from "@lumina/sdk";
+import { countHistory, defineModule, describeRise, riseRev, tlsOptions, type AlertCondition, type CountTrend } from "@lumina/sdk";
+import { backupHistory, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -357,7 +358,7 @@ export default defineModule<Config>({
     { key: "tokenSecret", label: "API token secret", type: "password", required: true },
     { key: "verifyTls", label: "Verify TLS certificate", type: "boolean", default: false, help: "Leave off for self-signed certificates — and pin the certificate below instead" },
     { key: "backupMaxAgeDays", label: "Warn when a guest's last backup is older than (days)", type: "number", default: 8, help: "0 turns the backup-age warning off. A weekly job needs at least 8." },
-    { key: "backupExclude", label: "Guests that don't need backups (IDs)", type: "text", placeholder: "109, 111", help: "Comma-separated VM/CT IDs to leave out of the backup-age warning" },
+    { key: "backupExclude", label: "Guests that don't need backups (IDs)", type: "text", placeholder: "109, 111", help: "Comma-separated VM/CT IDs to leave out of the backup warnings (too old, none found, in no job)" },
     { key: "fingerprint", label: "Certificate fingerprint (optional)", type: "text", help: "SHA-256 fingerprint. When set, Lumina only talks to a device presenting exactly this certificate, even if it is self-signed. Use Detect to read it from the device." },
   ],
   configSchema: ConfigSchema,
@@ -380,6 +381,11 @@ export default defineModule<Config>({
     }
 
     const lastZfs = new Map<string, ZfsPool[]>();
+
+    /** each disk's bad sectors over time, by serial number: a count that grows is the real warning sign */
+    const diskHistory = countHistory(ctx.memory);
+    const history = backupHistory(pve.get);
+    const noJobMem: NoJobMemory = ctx.memory?.get<NoJobMemory>("no-backup-job") ?? { n: 0, seen: {} };
 
     // Details that need one request per guest (addresses, filesystems, snapshots) are fetched in the background, a few at a
     // time, so the regular poll stays quick; each poll shows what is known so far.
@@ -432,14 +438,19 @@ export default defineModule<Config>({
     // each read takes a second or two
     const smartSeen = new Map<string, { at: number; value: SmartSummary | null }>();
     let smartRun: Promise<void> | null = null;
-    function refreshSmart(node: string, devs: string[]) {
+    const diskId = (node: string, d: PveDisk) => (d.serial && d.serial !== "unknown" ? d.serial : `${node}:${d.devpath}`);
+    function refreshSmart(node: string, disks: PveDisk[]) {
       if (smartRun) return;
-      const due = devs.slice(0, 32).filter((dev) => Date.now() - (smartSeen.get(`${node}:${dev}`)?.at ?? 0) > 1_800_000);
+      const due = disks.slice(0, 32).filter((d) => Date.now() - (smartSeen.get(`${node}:${d.devpath}`)?.at ?? 0) > 1_800_000);
       if (!due.length) return;
       smartRun = (async () => {
-        for (const dev of due) {
-          const k = `${node}:${dev}`;
-          try { smartSeen.set(k, { at: Date.now(), value: parseSmart(await pve.get<Record<string, unknown>>(`/nodes/${node}/disks/smart?disk=${encodeURIComponent(dev)}`)) }); }
+        for (const d of due) {
+          const k = `${node}:${d.devpath}`;
+          try {
+            const value = parseSmart(await pve.get<Record<string, unknown>>(`/nodes/${node}/disks/smart?disk=${encodeURIComponent(d.devpath)}`));
+            smartSeen.set(k, { at: Date.now(), value });
+            if (value) diskHistory.record(diskId(node, d), { defects: value.defects });
+          }
           catch { smartSeen.set(k, { at: Date.now(), value: smartSeen.get(k)?.value ?? null }); }
         }
       })().finally(() => { smartRun = null; });
@@ -480,7 +491,7 @@ export default defineModule<Config>({
           safe("tasks", pve.get<PveTask[]>("/cluster/tasks"), []),
           safe("cluster status", pve.get<Record<string, unknown>[]>("/cluster/status"), []),
           safe("cluster log", pve.get<PveLogEntry[]>("/cluster/log?max=40"), []),
-          safe("backup jobs", pve.get<Record<string, unknown>[]>("/cluster/backup"), []),
+          safe<Record<string, unknown>[] | null>("backup jobs", pve.get<Record<string, unknown>[]>("/cluster/backup"), null),
           safe("HA", pve.get<Record<string, unknown>[]>("/cluster/ha/status/current"), []),
         ]);
 
@@ -518,7 +529,7 @@ export default defineModule<Config>({
                   return pools;
                 }).catch(() => lastZfs.get(n.node) ?? null),
               ]);
-              refreshSmart(n.node, disks.map((d) => d.devpath));
+              refreshSmart(n.node, disks);
               return { node: n.node, status, network, disks, zfs, rrd, updates, versions, certs, subscription };
             }),
         );
@@ -568,17 +579,51 @@ export default defineModule<Config>({
             warnings.push(`backups on ${storage}: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
-        const jobs = backupJobs.filter((j) => j.enabled === undefined || Boolean(j.enabled));
+        // The list above silently leaves out files this token may not read. Where that is the case, the job history answers instead.
+        const perms = await cached("perms", 600_000, () => pve.get<Record<string, Record<string, number>>>("/access/permissions").then((p) => (p && Object.keys(p).length ? p : null)).catch(() => null));
+        const seesFiles = (vmid: number) => (perms ? backupStores.every((b) => seesBackupFiles(perms, b.storage, vmid)) : byVmid.size > 0);
+        const historyDays = Math.max(60, Math.ceil(config.backupMaxAgeDays) + 1);
+        const ran = new Map<number, number>();
+        let historyOk = false;
+        if (guests.some((g) => !g.template && !seesFiles(g.vmid as number))) {
+          historyOk = nodes.length > 0;
+          for (const n of nodes) {
+            // a node that is offline, or whose history is not readable, may hold the newest backup of any guest
+            if (n.status !== "online" || (perms && !seesJobHistory(perms, n.node))) { historyOk = false; continue; }
+            const seen = await cached(`bkh:${n.node}`, 600_000, () => history.read(n.node, Date.now() / 1000 - historyDays * 86400)).catch(() => null);
+            if (!seen) { historyOk = false; continue; }
+            for (const [vmid, t] of seen) ran.set(vmid, Math.max(t, ran.get(vmid) ?? 0));
+          }
+          // without knowing the permissions, an empty history may only mean "you may not see it"
+          if (!perms && !ran.size) historyOk = false;
+        }
+        const newest = (vmid: number) => {
+          const file = byVmid.get(vmid)?.last ?? 0, run = seesFiles(vmid) ? 0 : (ran.get(vmid) ?? 0);
+          const sure = seesFiles(vmid) || historyOk;
+          return { at: Math.max(file, run) || null, from: !sure ? null : seesFiles(vmid) || file > run ? ("files" as const) : ("history" as const) };
+        };
+        const jobs = (backupJobs ?? []).filter((j) => j.enabled === undefined || Boolean(j.enabled));
         const covered = (g: PveResource) =>
           jobs.some((j) => {
+            if (j.node && j.node !== g.node) return false;
             const ids = String(j.vmid ?? "").split(",").map((x) => x.trim());
             const skip = String(j.exclude ?? "").split(",").map((x) => x.trim());
             if (j.all) return !skip.includes(String(g.vmid));
             return ids.includes(String(g.vmid)) || (!!j.pool && j.pool === g.pool);
           });
 
+        // guests in use that no job includes and that have no backup from elsewhere either
+        let noJob: NoJob | null = null;
+        const left = !backupJobs ? [] : guests.filter((g) => g.template !== 1 && typeof g.vmid === "number" && !excluded.has(g.vmid) && !covered(g) && !newest(g.vmid).at);
+        if (backupJobs && guests.length && left.every((g) => newest(g.vmid as number).from)) {
+          const { inUse, changed } = updateNoJob(noJobMem, left.map((g) => ({ vmid: g.vmid as number, running: g.status === "running" })), Date.now());
+          if (changed) ctx.memory?.set("no-backup-job", noJobMem);
+          noJob = { guests: left.filter((g) => inUse.has(g.vmid as number)).sort((a, b) => (a.vmid as number) - (b.vmid as number)).map((g) => ({ vmid: g.vmid as number, name: String(g.name ?? g.vmid), type: g.type })), anyJob: jobs.length > 0, rev: String(noJobMem.n) };
+        }
+
         return {
-          backupPolicy: { maxAgeDays: config.backupMaxAgeDays, listOk: backupListOk },
+          backupPolicy: { maxAgeDays: config.backupMaxAgeDays, listOk: backupListOk, historyDays },
+          noBackupJob: noJob,
           nodes: nodes.map((n) => {
             const pn = perNode.find((p) => p.node === n.node);
             const s = pn?.status;
@@ -641,7 +686,9 @@ export default defineModule<Config>({
             tags: g.tags ? g.tags.split(/[;,]/).filter(Boolean) : [],
             pool: g.pool ?? null,
             ha: g.hastate ?? null,
-            lastBackup: byVmid.get(g.vmid as number)?.last ?? null,
+            lastBackup: newest(g.vmid as number).at,
+            /** how it is known: from the backup files, from Proxmox's job history, or (null) not at all */
+            backupKnown: newest(g.vmid as number).from,
             backupCount: byVmid.get(g.vmid as number)?.count ?? 0,
             backupBytes: byVmid.get(g.vmid as number)?.size ?? 0,
             backupCovered: covered(g),
@@ -674,6 +721,7 @@ export default defineModule<Config>({
               usedBy: d.used ?? null,
               rpm: d.rpm ?? null,
               smart: smartSeen.get(`${p.node}:${d.devpath}`)?.value ?? null,
+              smartTrend: diskHistory.trend(diskId(p.node, d)),
             })),
           ),
           network: perNode.flatMap((p) =>
@@ -706,7 +754,7 @@ export default defineModule<Config>({
             .sort((a, b) => b.time - a.time)
             .slice(0, 40)
             .map((l) => ({ time: l.time, node: l.node, user: l.user, tag: l.tag, msg: l.msg })),
-          backups: backupJobs.map((j) => ({
+          backups: (backupJobs ?? []).map((j) => ({
             id: String(j.id ?? ""),
             enabled: j.enabled === undefined ? true : Boolean(j.enabled),
             schedule: String(j.schedule ?? j["repeat-missed"] ?? ""),
@@ -762,6 +810,8 @@ export default defineModule<Config>({
         for (const k of d.disks ?? []) {
           if (k.health && !/^(OK|PASSED|UNKNOWN)$/i.test(k.health)) out.push({ key: `disk-health:${k.node}:${k.dev}`, severity: "critical", title: `Disk ${k.dev} on ${k.node} SMART status: ${k.health}`, detail: k.model ?? undefined });
           if (typeof k.smart?.defects === "number" && k.smart.defects > 0) out.push({ key: `disk-defects:${k.node}:${k.dev}`, severity: k.smart.defects >= 10 ? "warning" : "info", title: `Disk ${k.dev} on ${k.node} has ${k.smart.defects} bad sector${k.smart.defects === 1 ? "" : "s"}`, detail: `${k.model ?? ""} · the disk has moved them aside; a growing number means it is wearing out`.replace(/^ · /, "") });
+          const trend = k.smartTrend as CountTrend | null | undefined;
+          if (trend?.rise) out.push({ key: `disk-growth:${k.node}:${k.dev}`, severity: "warning", rev: riseRev(trend), title: `Disk ${k.dev} on ${k.node} is getting worse`, detail: `In the last 7 days: ${describeRise(trend.rise)}. ${k.model ?? "The disk"}: a disk whose errors keep growing usually fails, so plan its replacement` });
           if (typeof k.wearout === "number" && k.wearout <= 10) out.push({ key: `disk-wear:${k.node}:${k.dev}`, severity: "warning", title: `SSD ${k.dev} on ${k.node} is nearly worn out`, detail: `${k.wearout}% life left` });
         }
         for (const g of d.guests ?? []) {
@@ -773,17 +823,30 @@ export default defineModule<Config>({
           }
         }
         const maxAge = d.backupPolicy?.maxAgeDays ?? 0;
+        const notKnown: string[] = [];
         if (maxAge > 0 && d.backupPolicy?.listOk) {
           const nowSec = Date.now() / 1000;
           for (const g of d.guests ?? []) {
             if (g.template || g.backupExcluded) continue;
+            // neither the files nor the job history could be read for this one: say nothing rather than guess
+            if (!g.backupKnown) { notKnown.push(`backup-stale:${g.vmid}`, `backup-missing:${g.vmid}`); continue; }
             if (g.lastBackup) {
               const days = (nowSec - g.lastBackup) / 86400;
               if (days > maxAge) out.push({ key: `backup-stale:${g.vmid}`, severity: "warning", title: `${g.name} has no recent backup`, detail: `Last backup ${Math.floor(days)} day(s) ago (limit ${maxAge})` });
             } else if (g.backupCovered) {
-              out.push({ key: `backup-missing:${g.vmid}`, severity: "warning", title: `${g.name} is in a backup job but has no backup`, detail: "No backup file was found on any backup storage" });
+              out.push({ key: `backup-missing:${g.vmid}`, severity: "warning", title: `${g.name} is in a backup job but has no backup`, detail: g.backupKnown === "files" ? "No backup file was found on any backup storage" : `Proxmox's job history has no successful backup of it in the last ${d.backupPolicy.historyDays} days` });
             }
           }
+        }
+        const nj = d.noBackupJob as NoJob | null | undefined;
+        if (maxAge > 0 && d.backupPolicy?.listOk && nj?.guests.length) {
+          const kind = (g: NoJob["guests"][number]) => (g.type === "qemu" ? "VM" : "CT");
+          const one = nj.guests.length === 1 ? nj.guests[0] : null;
+          out.push({
+            key: "backup-nojob", severity: "warning", rev: nj.rev,
+            title: one ? `${one.name} (${kind(one)} ${one.vmid}) is in no backup job` : `${nj.guests.length} guests are in no backup job`,
+            detail: `${one ? "" : `${nj.guests.slice(0, 12).map((g) => `${g.name} (${g.vmid})`).join(", ")}${nj.guests.length > 12 ? ` and ${nj.guests.length - 12} more` : ""}. `}${nj.anyJob ? "No scheduled job includes" : "This Proxmox has no backup job that includes"} ${one ? "it" : "them"}, and no backup was found. Add ${one ? "it" : "them"} to a job in Proxmox, or list the ${one ? "ID" : "IDs"} under "Guests that don't need backups" in this device's settings`,
+          });
         }
         out.push(...zfsAlerts((d.zfs ?? []) as ZfsPool[]));
         const dayAgo = Date.now() / 1000 - 86400;
@@ -791,8 +854,9 @@ export default defineModule<Config>({
           if (t.type !== "vzdump" || !t.end || t.end < dayAgo || t.status === "OK" || t.status === "running") continue;
           out.push({ key: `backup:${t.node}:${t.start}`, severity: t.status.startsWith("WARNINGS") ? "warning" : "critical", title: "Backup did not finish cleanly", detail: `${t.id ?? "job"} on ${t.node}: ${t.status}` });
         }
-        const unknown: string[] = [];
-        if (d.backupPolicy?.listOk === false && (d.backupPolicy?.maxAgeDays ?? 0) > 0) unknown.push("backup-stale:", "backup-missing:");
+        const unknown: string[] = [...notKnown];
+        if (d.backupPolicy?.listOk === false && (d.backupPolicy?.maxAgeDays ?? 0) > 0) unknown.push("backup-stale:", "backup-missing:", "backup-nojob");
+        if (!nj && maxAge > 0) unknown.push("backup-nojob");
         if (d.zfsPartial) unknown.push("zfs:", "zfs-data:");
         return unknown.length ? { conditions: out, unknown } : out;
       },

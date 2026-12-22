@@ -147,7 +147,7 @@ export function gather(instances: InstanceUpdate[], now = Date.now()): Fleet {
         const b = f.backups ?? { tracked: 0, fresh: 0, stale: 0, uncovered: 0, maxAgeDays: pol.maxAgeDays, oldestDays: null as number | null };
         const nowS = Date.now() / 1000;
         for (const g of (d.guests ?? []) as Obj[]) {
-          if (g.template || g.backupExcluded) continue;
+          if (g.template || g.backupExcluded || (g.backupKnown === null && !g.lastBackup)) continue;
           if (g.lastBackup) {
             const days = (nowS - g.lastBackup) / 86400;
             b.tracked += 1;

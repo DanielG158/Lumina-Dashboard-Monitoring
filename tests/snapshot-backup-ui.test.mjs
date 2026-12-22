@@ -113,6 +113,9 @@ await ctx.close();
 ({ ctx, page } = await open(op));
 const rowOf = (name) => page.locator("tr", { hasText: name }).first();
 check("operator sees both buttons on a VM row", (await rowOf("web").getByRole("button", { name: "Snapshot" }).count()) === 1 && (await rowOf("web").getByRole("button", { name: "Backup" }).count()) === 1);
+await rowOf("web").getByRole("button", { name: "web" }).click();
+check("only admins can leave a guest out of the backup warnings", (await page.getByRole("button", { name: "Doesn't need backups" }).count()) === 0);
+await rowOf("web").getByRole("button", { name: "web" }).click();
 check("template rows have no Snapshot/Backup buttons", (await rowOf("tmpl").getByRole("button", { name: "Snapshot" }).count()) === 0);
 
 const before = writes.length;
@@ -141,6 +144,20 @@ await page.getByRole("button", { name: "Take snapshot" }).click();
 await page.waitForTimeout(1200);
 const errText = await page.locator(".dialog .error").innerText().catch(() => "");
 check("a Proxmox error stays visible in the dialog instead of vanishing", /already exists/.test(errText), errText.slice(0, 120));
+await ctx.close();
+
+// an admin leaves a guest out of the backup warnings, and brings it back
+({ ctx, page } = await open(admin));
+const cfg = async () => (await api("GET", "/api/instances/FakePVE/config", { j: admin })).data.config;
+const sent = writes.length;
+await rowOf("web").getByRole("button", { name: "web" }).click();
+await page.getByRole("button", { name: "Doesn't need backups" }).click();
+check("'Doesn't need backups' adds the guest to the exclusion list and keeps the rest of the settings", await until(async () => { const c = await cfg(); return c.backupExclude === "101" && c.host === fakeUrl && c.tokenId === "root@pam!t"; }), JSON.stringify(await cfg()));
+check("the guest is then shown as excluded", await until(async () => /excluded/.test(await rowOf("web").innerText())), await rowOf("web").innerText());
+check("the device still works with its stored token", await until(async () => (await api("GET", "/api/instances", { j: admin })).data.find((x) => x.instanceId === "FakePVE")?.status === "connected"));
+await page.getByRole("button", { name: "Warn about it again" }).click();
+check("and 'Warn about it again' takes it off the list", await until(async () => !(await cfg()).backupExclude), JSON.stringify(await cfg()));
+check("neither button sent anything to Proxmox", writes.length === sent);
 await ctx.close();
 
 await browser.close(); child.kill("SIGTERM"); fake.close();

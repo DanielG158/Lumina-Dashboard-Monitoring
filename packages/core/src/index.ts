@@ -28,7 +28,7 @@ import { DailyStats, addDays, buildSummary, dayOf } from "./daily.js";
 import { CHANNEL_TYPES, createNotifier, deliver } from "./notify.js";
 import { createReminders } from "./email.js";
 import { loadTls, startHttpRedirect } from "./tls.js";
-import { redactState } from "./redact.js";
+import { redactState, forViewer } from "./redact.js";
 import { sha256 } from "./crypto.js";
 import { Maintenance } from "./maintenance.js";
 import { Scheduler, nextRun } from "./scheduler.js";
@@ -124,6 +124,7 @@ const audit = (req: FastifyRequest, action: string, target: string | null = null
   store.audit.add(user ?? req.user?.username ?? null, action, target, detail, clientIp(req));
 
 const registry = new ModuleRegistry(io, app.log);
+registry.memoryOf = (id) => ({ get: (key) => store.memory.get(id, key), set: (key, value) => { store.memory.set(id, key, value); } });
 for (const mod of [proxmox, apcupsd, ilo4, cloudflare, uptimeKuma, luminaRemote, netcheck, snmpModule, omada, tplinkRouter, iloSnmp]) registry.register(mod);
 registry.redact = redactState;
 
@@ -342,7 +343,7 @@ app.put("/api/instances/:id", { preHandler: admin }, async (req, reply) => {
   }
   const intervalMs = body.pollIntervalSec === undefined ? row.pollIntervalMs : body.pollIntervalSec ? registry.clampInterval(row.moduleId, body.pollIntervalSec * 1000) : null;
   // Switching the backup-age check off removes its alerts for good; they are closed without a "fixed" message for each.
-  if (row.moduleId === "proxmox" && Number(merged.backupMaxAgeDays ?? 8) === 0 && Number(row.config.backupMaxAgeDays ?? 8) !== 0) engine.closeQuietly(id, ["backup-stale:", "backup-missing:"]);
+  if (row.moduleId === "proxmox" && Number(merged.backupMaxAgeDays ?? 8) === 0 && Number(row.config.backupMaxAgeDays ?? 8) !== 0) engine.closeQuietly(id, ["backup-stale:", "backup-missing:", "backup-nojob"]);
   await registry.start(row.moduleId, id, merged, { intervalMs, enabled: row.enabled });
   store.instances.save(id, row.moduleId, merged, { pollIntervalMs: intervalMs });
   if (body.dependsOn !== undefined && (dependsOn()[id] ?? null) !== body.dependsOn) {
@@ -503,15 +504,6 @@ app.delete("/api/tokens/:id", { preHandler: admin }, async (req, reply) => {
 
 // Anonymous viewers (and normal access tokens) see that something is wrong and where, but not raw error text (it names internal
 // addresses) and not keys built from serial numbers. Full-detail tokens and signed-in users see everything.
-const SECRET_DETAIL = /^(unreachable$|read-failed:|remote:|zfs:|zfs-data:)/;
-const SERIAL_KEY = /^(drive|drive-temp|drive-new|disk-health|disk-wear):/;
-function forViewer<T extends { key: string; detail: string | null }>(a: T): T {
-  return {
-    ...a,
-    key: SERIAL_KEY.test(a.key) ? `${a.key.slice(0, a.key.indexOf(":"))}:${sha256(a.key).slice(0, 12)}` : a.key,
-    detail: SECRET_DETAIL.test(a.key) ? null : a.detail && SERIAL_KEY.test(a.key) ? a.detail.replace(/(, |\. )?serial [^,.]+/g, "") : a.detail,
-  };
-}
 const seesAll = (req: FastifyRequest) => Boolean(req.user) || fullDetail.has(req);
 
 app.get("/api/alerts", async (req) => {

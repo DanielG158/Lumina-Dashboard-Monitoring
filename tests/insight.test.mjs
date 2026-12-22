@@ -151,7 +151,7 @@ const conds = (r) => (Array.isArray(r) ? r : r.conditions);
   const inst = await pvem.default.create({ host: `https://127.0.0.1:${srv.address().port}`, tokenId: "u@pam!t", tokenSecret: "s", verifyTls: false, backupMaxAgeDays: 0 }, quiet);
   const realNow = Date.now;
   let data = await inst.poll();
-  for (let i = 0; i < 20 && !(data.guests.find((g) => g.vmid === 101)?.fs && data.disks[0]?.smart); i++) { await new Promise((r) => setTimeout(r, 200)); data = await inst.poll(); }
+  for (let i = 0; i < 20 && !(data.guests.find((g) => g.vmid === 101)?.fs && data.guests.find((g) => g.vmid === 102)?.ips && data.disks[0]?.smart); i++) { await new Promise((r) => setTimeout(r, 200)); data = await inst.poll(); }
   const n = data.nodes[0].details;
   check("[PVE] the ZFS cache is read apart from used memory", n.arc === 8 * G && n.memAvailable === 10 * G && n.ksmShared === 2 * G && n.ioWait === 0.004, JSON.stringify({ arc: n.arc, av: n.memAvailable }));
   check("[PVE] pressure, updates, kernel, certificate and subscription are read", n.pressure?.cpu === 5.5 && n.updates?.count === 2 && n.kernelState?.rebootNeeded === true && n.certExpires > 0 && n.subscription === "notfound", JSON.stringify({ p: n.pressure, u: n.updates?.count, k: n.kernelState }));

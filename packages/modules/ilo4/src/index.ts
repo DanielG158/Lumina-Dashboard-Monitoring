@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { basicAuth, defineModule, forgetSshHost, httpJson, httpRequestRaw, normSerial, parseSshTarget, readSmartOverSsh, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
+import { basicAuth, countHistory, defineModule, describeRise, riseRev, type CountTrend, forgetSshHost, httpJson, httpRequestRaw, normSerial, parseSshTarget, readSmartOverSsh, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -233,6 +233,8 @@ export default defineModule<Config>({
     const smartTarget = config.smartHost ? parseSshTarget(config.smartHost) : null;
     const smart = { at: 0, tried: 0, error: null as string | null, bySerial: new Map<string, SmartDrive>(), running: null as Promise<void> | null };
     let smartTimer: ReturnType<typeof setTimeout> | null = null;
+    /** each drive's error counts over time, by serial number: a count that grows is the real warning sign */
+    const history = countHistory(ctx.memory);
     function readSmart(): Promise<void> {
       if (!smartTarget || disposed) return Promise.resolve();
       smart.running ??= (async () => {
@@ -240,6 +242,7 @@ export default defineModule<Config>({
           const r = await readSmartOverSsh(smartTarget);
           smart.bySerial = new Map(r.drives.filter((d) => d.serial).map((d) => [normSerial(d.serial), d]));
           smart.at = Date.now();
+          for (const [serial, x] of smart.bySerial) history.record(serial, { defects: x.defects, uncorrected: x.uncorrected, pending: x.pending });
           smart.error = r.drives.length ? null : "The server reported no drives";
         } catch (e) {
           smart.error = msg(e);
@@ -261,7 +264,7 @@ export default defineModule<Config>({
     const withSmart = (st: Obj | undefined): Obj | null => {
       if (!st) return null;
       if (!smartTarget) return st;
-      const drives = ((st.drives ?? []) as Obj[]).map((d) => ({ ...d, smart: smartFor(d.serial) }));
+      const drives = ((st.drives ?? []) as Obj[]).map((d) => ({ ...d, smart: smartFor(d.serial), smartTrend: d.serial ? history.trend(normSerial(String(d.serial))) : null }));
       return { ...st, drives, smartRead: { at: smart.at || null, tried: smart.tried || null, error: smart.error, matched: drives.filter((d) => d.smart).length } };
     };
     const smartFor = (serial: unknown): SmartDrive | null => {
@@ -901,6 +904,13 @@ export default defineModule<Config>({
               out.push({ key: `drive-smart:${id}`, severity: "info", title: `Drive in bay ${x.location ?? "?"}: ${facts}`, detail: [describe(x), age, inVolume, "A few are normal for an old drive; a growing count is the warning sign"].filter(Boolean).join(". ") });
             }
           }
+          const trend = x.smartTrend as CountTrend | null | undefined;
+          if (trend?.rise) {
+            out.push({
+              key: `drive-growth:${id}`, severity: "warning", rev: riseRev(trend), title: `Drive in bay ${x.location ?? "?"} is getting worse`,
+              detail: [`In the last 7 days: ${describeRise(trend.rise)}`, describe(x), inVolume, "A drive whose errors keep growing usually fails: plan its replacement"].filter(Boolean).join(". "),
+            });
+          }
         }
         for (const m of d.memory?.dimms ?? []) {
           if (m.status && !/^(GoodInUse|GoodPartiallyInUse|Absent|NotPresent|PresentSpare)$/.test(m.status)) out.push({ key: `dimm:${m.slot}`, severity: "critical", title: `Memory module ${m.slot} problem`, detail: m.status });
@@ -929,7 +939,9 @@ export default defineModule<Config>({
           out.push({ key: `read-failed:${section}`, severity: "info", title: `Could not read ${section} from the iLO`, detail: (i > 0 ? w.slice(i + 1) : w).trim().slice(0, 300) });
         }
         const unknown: string[] = [];
-        if (!d.storage) unknown.push("drive:", "drive-temp:", "drive-new:", "controller:", "logical:");
+        if (!d.storage) unknown.push("drive:", "drive-smart:", "drive-growth:", "drive-temp:", "drive-new:", "controller:", "logical:");
+        // set up for drive health, but nothing read yet (just after a start) or not for a day: that is not "the errors are gone"
+        if (d.storage?.smartRead && !(d.storage.drives as Obj[]).some((x) => x.smart)) unknown.push("drive-smart:");
         if (!d.memory?.dimms) unknown.push("dimm:");
         if (!d.logs?.iml) unknown.push("iml:");
         if (!d.ilo) unknown.push("ilo-selftest:");

@@ -1,4 +1,5 @@
 import { Fragment, useState } from "react";
+import { Rise, type CountTrend } from "./Trend";
 import { api } from "../api";
 import { useConfirmed } from "./useConfirmed";
 import { isStale } from "../status";
@@ -26,7 +27,7 @@ interface PveNode {
   node: string; status: string; cpu: number; mem: number; maxmem: number; disk: number; maxdisk: number; uptime: number;
   details?: NodeDetails;
 }
-interface PveGuestBackup { lastBackup: number | null; backupCount: number; backupCovered: boolean; backupExcluded: boolean }
+interface PveGuestBackup { lastBackup: number | null; backupCount: number; backupCovered: boolean; backupExcluded: boolean; backupKnown?: "files" | "history" | null }
 interface PveGuest extends Partial<PveGuestBackup> {
   vmid: number; name: string; type: "qemu" | "lxc"; status: string; node: string; cpu: number; mem: number; maxmem: number;
   maxdisk: number; uptime: number; template: boolean; consoleUrl?: string | null; tags: string[]; pool: string | null; ha: string | null;
@@ -39,6 +40,7 @@ interface Storage { id: string; name: string; node: string; kind: string; conten
 interface Disk {
   node: string; dev: string; model: string | null; serial: string | null; sizeBytes: number; kind: string | null; health: string | null; wearout: number | null; usedBy: string | null;
   smart?: { powerOnHours: number | null; tempC: number | null; defects: number | null; writtenTB: number | null } | null;
+  smartTrend?: CountTrend | null;
 }
 interface Iface { node: string; iface: string; kind: string; active: boolean; address: string | null; gateway: string | null; ports: string | null; comment: string | null }
 interface Task { node: string; user: string; type: string; id: string | null; status: string; start: number; end: number | null }
@@ -95,6 +97,8 @@ interface GuestTableProps {
   waiting: (vmid: number) => string | null;
   onAction: (op: "start" | "stop" | "reboot", g: PveGuest) => void;
   onDialog: (kind: "snapshot" | "backup", g: PveGuest) => void;
+  /** admins: leave a guest out of the backup warnings, or watch it again */
+  onNeedsBackup?: (g: PveGuest, needed: boolean) => void;
 }
 
 function backupCell(g: PveGuest, maxAgeDays: number) {
@@ -103,19 +107,20 @@ function backupCell(g: PveGuest, maxAgeDays: number) {
   if (g.lastBackup) {
     const days = (Date.now() / 1000 - g.lastBackup) / 86400;
     const stale = maxAgeDays > 0 && days > maxAgeDays;
-    return <span style={{ color: stale ? "var(--warn)" : undefined }} title={new Date(g.lastBackup * 1000).toLocaleString([], { hourCycle: "h23" })}>{days < 1 ? "today" : `${Math.floor(days)} d ago`}{g.backupCount && g.backupCount > 1 ? <span className="sub"> · {g.backupCount}</span> : null}</span>;
+    return <span style={{ color: stale ? "var(--warn)" : undefined }} title={`${new Date(g.lastBackup * 1000).toLocaleString([], { hourCycle: "h23" })}${g.backupKnown === "history" ? "\nFrom Proxmox's job history: this token may not list the backup files themselves" : ""}`}>{days < 1 ? "today" : `${Math.floor(days)} d ago`}{g.backupCount && g.backupCount > 1 ? <span className="sub"> · {g.backupCount}</span> : null}</span>;
   }
+  if (g.backupCovered && g.backupKnown === null) return <span className="sub" title="This token may read neither the backup files nor Proxmox's job history">not known</span>;
   return g.backupCovered ? <span style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
 }
 
-function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog }: GuestTableProps) {
+function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog, onNeedsBackup }: GuestTableProps) {
   const running = guests.filter((g) => g.status === "running").length;
   const unprotected = guests.filter((g) => !g.template && !g.backupExcluded && !g.backupCovered && !g.lastBackup).length;
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<Set<number>>(new Set());
   const toggle = (vmid: number) => setOpen((o) => { const n = new Set(o); if (n.has(vmid)) n.delete(vmid); else n.add(vmid); return n; });
   const cols = 9 + (manyNodes ? 1 : 0) + (canOperate ? 1 : 0);
-  const stale = (g: PveGuest) => !g.template && !g.backupExcluded && maxAgeDays > 0 && (g.lastBackup ? (Date.now() / 1000 - g.lastBackup) / 86400 > maxAgeDays : !!g.backupCovered);
+  const stale = (g: PveGuest) => !g.template && !g.backupExcluded && maxAgeDays > 0 && g.backupKnown !== null && (g.lastBackup ? (Date.now() / 1000 - g.lastBackup) / 86400 > maxAgeDays : !!g.backupCovered);
   // problems first: stopped by itself, then old or missing backups, then the rest by host and number
   const score = (g: PveGuest) => (crashed.has(String(g.vmid)) && g.status !== "running" ? 0 : stale(g) ? 1 : 2);
   const wanted = q.trim().toLowerCase();
@@ -224,6 +229,13 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
                           </div>
                         ) : <div className="sub">{up ? "Measured after the first minute" : "Not running"}</div>}
                       </div>
+                      {onNeedsBackup && !g.template && (
+                        <div>
+                          <div className="cap">Backup warnings</div>
+                          <div className="sub" style={{ marginBottom: 6 }}>{g.backupExcluded ? "Marked as not needing backups" : g.backupCovered ? "In a backup job" : "In no backup job"}</div>
+                          <button className="btn sm" disabled={!!pending} onClick={() => onNeedsBackup(g, !!g.backupExcluded)}>{busy("needs-backup") ? "…" : g.backupExcluded ? "Warn about it again" : "Doesn't need backups"}</button>
+                        </div>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -443,10 +455,26 @@ export function ProxmoxCard(props: CardProps) {
   const [dialog, setDialog] = useState<{ kind: "snapshot" | "backup"; guest: PveGuest } | null>(null);
   const sid = (name: string) => `proxmox:${instance.instanceId}:${name}`;
 
+  /** Leave one guest out of the backup warnings, or watch it again: the list of IDs in this device's settings. */
+  async function needsBackup(g: PveGuest, needed: boolean) {
+    setPending(`${g.vmid}:needs-backup`);
+    try {
+      const c = await api.getConfig(instance.instanceId);
+      const ids = String(c.config.backupExclude ?? "").split(/[,\s]+/).filter((x) => x && x !== String(g.vmid));
+      if (!needed) ids.push(String(g.vmid));
+      await api.updateInstance(instance.instanceId, { ...c.config, backupExclude: ids.join(", ") });
+      notify(needed ? `Backup warnings include ${g.name} again` : `${g.name} is left out of the backup warnings`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setPending(null);
+    }
+  }
+
   /** One click for a whole Proxmox: stop (or resume) warning about guests without a recent backup, for example on a test server. */
   async function backupWarnings(on: boolean) {
     const days = data.backupPolicy?.maxAgeDays ?? 0;
-    if (!on && !(await ask({ title: `Stop warning about missing backups on ${instance.instanceId}?`, body: <span>Its "no recent backup" alerts are closed. Failed backup jobs are still reported.</span>, confirm: "Turn off" }))) return;
+    if (!on && !(await ask({ title: `Stop warning about missing backups on ${instance.instanceId}?`, body: <span>Its alerts about old and missing backups are closed. Failed backup jobs are still reported.</span>, confirm: "Turn off" }))) return;
     setPending("backup-warnings");
     try {
       const c = await api.getConfig(instance.instanceId);
@@ -519,8 +547,8 @@ export function ProxmoxCard(props: CardProps) {
             : <>Backup warnings are off for this Proxmox.<button className="btn sm" disabled={pending === "backup-warnings"} onClick={() => void backupWarnings(true)}>Turn on</button></>}
         </div>
       )}
-      {vms.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
-      {cts.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} />}
+      {vms.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} onNeedsBackup={can.admin ? (g, needed) => void needsBackup(g, needed) : undefined} />}
+      {cts.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} onNeedsBackup={can.admin ? (g, needed) => void needsBackup(g, needed) : undefined} />}
 
       {data.storage.length > 0 && (
         <Section id={sid("storage")} title="Storage" count={data.storage.length}>
@@ -569,7 +597,7 @@ export function ProxmoxCard(props: CardProps) {
                   {hasSmart && <>
                     <td className="num">{d.smart?.powerOnHours != null ? <span title={`${d.smart.powerOnHours.toLocaleString()} hours`}>{hours(d.smart.powerOnHours)}</span> : "—"}</td>
                     <td className={`num${(d.smart?.tempC ?? 0) >= 55 ? " warn" : ""}`}>{d.smart?.tempC != null ? `${d.smart.tempC}°C` : "—"}</td>
-                    <td className={`num${(d.smart?.defects ?? 0) > 0 ? " warn" : ""}`}>{d.smart?.defects != null ? d.smart.defects : "—"}</td>
+                    <td className={`num${(d.smart?.defects ?? 0) > 0 ? " warn" : ""}`}>{d.smart?.defects != null ? d.smart.defects : "—"}<Rise trend={d.smartTrend} name="defects" /></td>
                     <td className="num">{d.smart?.writtenTB != null ? `${d.smart.writtenTB} TB` : "—"}</td>
                   </>}
                   <td className="sub">{d.usedBy ?? "—"}</td>

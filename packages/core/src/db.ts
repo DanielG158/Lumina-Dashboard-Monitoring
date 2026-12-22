@@ -102,6 +102,7 @@ export function openDb(path: string) {
       created_at  INTEGER NOT NULL DEFAULT (unixepoch())
     );
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS module_memory (instance_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (instance_id, key));
     CREATE TABLE IF NOT EXISTS users (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -339,12 +340,13 @@ export function openDb(path: string) {
         db.prepare("DELETE FROM module_instances WHERE instance_id = ?").run(id);
         db.prepare("DELETE FROM metrics WHERE instance_id = ?").run(id);
         db.prepare("DELETE FROM daily_stats WHERE instance_id = ?").run(id);
+        db.prepare("DELETE FROM module_memory WHERE instance_id = ?").run(id);
       },
       /** Everything that refers to an instance by name follows it: history, alerts, schedules, maintenance windows, energy and speed results. */
       rename: (from: string, to: string) =>
         db.transaction(() => {
           db.prepare("UPDATE module_instances SET instance_id = ? WHERE instance_id = ?").run(to, from);
-          for (const table of ["metrics", "daily_stats", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
+          for (const table of ["metrics", "daily_stats", "module_memory", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
           for (const metric of ["watts", "power"]) db.prepare("UPDATE energy_buckets SET source_key = ? WHERE source_key = ?").run(`${metric}:${to}`, `${metric}:${from}`);
           for (const m of db.prepare("SELECT id, scope FROM maintenance").all() as { id: number; scope: string }[]) {
             const scope = JSON.parse(m.scope) as string[];
@@ -462,6 +464,16 @@ export function openDb(path: string) {
           id: number; ts: number; user: string | null; action: string; target: string | null; detail: string | null; ip: string | null;
         }[],
       purge: (before: number) => db.prepare("DELETE FROM audit_log WHERE ts < ?").run(before),
+    },
+
+    /** what modules remember about their devices across restarts (see ModuleMemory in the SDK) */
+    memory: {
+      get: <T>(instanceId: string, key: string): T | null => {
+        const r = db.prepare("SELECT value FROM module_memory WHERE instance_id = ? AND key = ?").get(instanceId, key) as { value: string } | undefined;
+        try { return r ? (JSON.parse(r.value) as T) : null; } catch { return null; }
+      },
+      set: (instanceId: string, key: string, value: unknown) =>
+        db.prepare("INSERT INTO module_memory (instance_id, key, value) VALUES (?, ?, ?) ON CONFLICT (instance_id, key) DO UPDATE SET value = excluded.value").run(instanceId, key, JSON.stringify(value)),
     },
 
     events: {
