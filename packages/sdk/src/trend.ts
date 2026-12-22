@@ -67,6 +67,7 @@ export function countHistory(memory: ModuleMemory | undefined, name = "drive-cou
 const NAMES: Record<string, [string, string]> = {
   defects: ["bad sector", "bad sectors"],
   uncorrected: ["read or write it could not recover", "reads or writes it could not recover"],
+  iloUncorrected: ["read or write it could not recover", "reads or writes it could not recover"],
   pending: ["sector waiting to be replaced", "sectors waiting to be replaced"],
 };
 /** "19 → 24 reads or writes it could not recover, 0 → 2 bad sectors" */

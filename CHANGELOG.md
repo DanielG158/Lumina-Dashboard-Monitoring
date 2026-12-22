@@ -2,6 +2,16 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.30.0 — 2026-12-22
+**Drive errors straight from an iLO 5**
+- New: an iLO 5 counts the reads and writes each drive could not recover, and keeps calling the drive "OK" while it does. Lumina now shows that count, warns from 10, and alerts when it goes up. No SSH setup is needed for this. Bad sectors, age and data volume still need it, and so do all counts on an iLO 4.
+- The Drive health section no longer says that the controller keeps these errors from the iLO; it says what each iLO reports.
+
+**What is wrong with a drive**
+- Fixed: when the iLO's own web pages could not be read, a drive that was only predicted to fail was reported as "has failed". Lumina now uses the reason the iLO gives (predicted to fail, failed, rebuilding, not responding, not a genuine drive and others). A "Warning" without a reason is reported as "needs a look".
+- A drive that is failed or predicted to fail is marked red in Drive health, whatever its error counts are.
+- Fixed: a healthy RAID volume on an iLO 5 showed the reason "Ok" as if it were a warning.
+
 ## 1.29.0 — 2026-12-22
 **Backup warnings you can trust**
 - Fixed: with a view-only Proxmox token, every guest in a backup job was reported as having no backup. Proxmox leaves out backup files the token may not read, without an error. Lumina now notices this and reads Proxmox's job history instead, which a view-only token may see. When neither can be read, the guest shows "not known" and raises no alert.

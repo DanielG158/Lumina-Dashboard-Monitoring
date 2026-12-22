@@ -37,7 +37,7 @@ export function parseLogicalDrive(l: Obj, fallbackName: string): LogicalDrive {
   walk(l, "", 0);
   const o = hp(l);
   const health: string | null = l.Status?.Health ?? o.Status?.Health ?? null;
-  const reasons = [...new Set([...(o.LogicalDriveStatusReasons ?? []), ...(o.StatusReasons ?? []), ...(l.Status?.Reasons ?? [])].map(String))].filter((r) => r && r !== "None");
+  const reasons = [...new Set([...(o.LogicalDriveStatusReasons ?? []), ...(o.StatusReasons ?? []), ...(l.Status?.Reasons ?? [])].map(String))].filter((r) => r && !/^(none|ok)$/i.test(r));
   const rebuilding = texts.some((t) => /rebuild|recover/i.test(t));
   const pct = numbers.find(([k, n]) => /(rebuild|recover|progress)/i.test(k) && n >= 0 && n <= 100);
   const mib = typeof l.CapacityMiB === "number" ? l.CapacityMiB : typeof o.CapacityMiB === "number" ? o.CapacityMiB : null;
@@ -83,6 +83,46 @@ export const bay = (s: string | null | undefined): string => {
   return m ? `${m[1]}:${m[2]}:${m[3]}` : String(s ?? "").trim();
 };
 const DRIVE_STATE: Record<string, string> = { PHYS_OK: "OK", PHYS_REBUILDING: "Rebuilding", PHYS_FAILED: "Failed", PHYS_PREDICTIVE_FAILURE: "Predicted to fail", PHYS_ERASING: "Erasing", PHYS_ERASE_DONE: "Erased", PHYS_ERASE_QUEUED: "Waiting to erase", PHYS_SSD_WEAROUT: "Worn out", PHYS_NOT_AUTHENTICATED: "Not a supported drive" };
+
+/** Why the controller is not happy with a drive (iLO Redfish "DiskDriveStatusReasons"), in the words of DRIVE_STATE; the worst comes first. */
+const REASON_STATE: [RegExp, string][] = [
+  [/^(Failed|Unrecoverable|FailedDueToPredictiveSpareActivation)$/i, "Failed"],
+  [/^PredictiveFail(ure)?$/i, "Predicted to fail"],
+  [/^Rebuilding$/i, "Rebuilding"],
+  [/^CommunicationFailure$/i, "Not responding"],
+  [/^NotSupported$/i, "Not supported by the controller"],
+  [/^NonAuthenticDrive$/i, "Not a supported drive"],
+  [/^SizeNotValid$/i, "Too small for its volume"],
+  [/^CarrierCommunicationFailure$/i, "Drive carrier not responding"],
+  [/^EraseFailed$/i, "Erase failed"], [/^EraseAborted$/i, "Erase stopped"], [/^EraseInProgress$/i, "Erasing"], [/^QueuedForErase$/i, "Waiting to erase"], [/^EraseCompleted$/i, "Erased"],
+];
+export const stateFromReasons = (reasons: string[]): string | null => REASON_STATE.find(([re]) => reasons.some((r) => re.test(r)))?.[1] ?? null;
+const USE_ROLE: Record<string, string> = { Data: "Array", Spare: "Spare", Unconfigured: "Unassigned", Raw: "Given to the OS" };
+
+/**
+ * What is wrong with a drive. "Failed" is only said when the iLO says so: a drive that is expected to fail, or that the iLO marks
+ * "Warning" without a reason, still works.
+ */
+export function driveVerdict(x: Obj): "failed" | "predicted" | "problem" | "other" | null {
+  const calm = !x.health || /^ok$/i.test(x.health);
+  const state = (x.state ?? null) as string | null;
+  if (state === "Failed") return "failed";
+  if (state === "Predicted to fail" || stateFromReasons(x.reasons ?? []) === "Predicted to fail") return "predicted";
+  if (state === "Rebuilding") return null;
+  if (/^critical$/i.test(x.health ?? "")) return "failed";
+  if (state && state !== "OK") return "other";
+  return calm ? null : "problem";
+}
+
+/** Reads and writes the drive could not recover, as the iLO counts them itself (iLO 5; an iLO 4 does not say). */
+const iloErrorsOf = (d: Obj): { read: number; write: number } | null =>
+  num(d.UncorrectedReadErrors) === null && num(d.UncorrectedWriteErrors) === null ? null : { read: num(d.UncorrectedReadErrors) ?? 0, write: num(d.UncorrectedWriteErrors) ?? 0 };
+/** A drive's error counts from wherever they are known: the server (over SSH), the iLO, or both. */
+export function driveCounts(x: Obj): { defects: number; pending: number; uncorrected: number } | null {
+  const sm = x.smart as SmartDrive | null | undefined, own = x.iloErrors as { read: number; write: number } | null | undefined;
+  if (!sm && !own) return null;
+  return { defects: sm?.defects ?? 0, pending: sm?.pending ?? 0, uncorrected: Math.max(sm?.uncorrected ?? 0, own ? own.read + own.write : 0) };
+}
 const pretty = (code: string, prefix: RegExp) => { const t = code.replace(prefix, "").toLowerCase().replace(/_/g, " "); return t ? t[0].toUpperCase() + t.slice(1) : "Unknown"; };
 const driveState = (code: string) => DRIVE_STATE[code] ?? pretty(code, /^PHYS_/);
 const driveRole = (code: string): string => (/UNCONFIG/i.test(code) ? "Unassigned" : /SPARE/i.test(code) ? "Spare" : /CONFIG/i.test(code) ? "In an array" : pretty(code, /^PHY_/));
@@ -114,7 +154,9 @@ export function mergeWebDrives(st: { logical: LogicalDrive[]; drives: Obj[] }, l
       d = { location: where, model: w.model ?? null, serial: w.serial_no ?? null, media: w.drive_mediatype ?? null, protocol: null, capacityGB: Number.isFinite(gb) ? gb : null, health: /OK/.test(String(w.status ?? "")) ? "OK" : "Warning", tempC: null, rpm: null, firmware: w.fw_version ?? null, powerOnHours: null, ssdWearPct: null, reasons: [] };
       drives.push(d);
     }
-    d.state = driveState(String(w.phys_status ?? ""));
+    const shown = driveState(String(w.phys_status ?? ""));
+    // the two views are read a moment apart: when the web page still says OK, a reason given by Redfish is the newer news
+    d.state = shown === "OK" ? stateFromReasons(d.reasons ?? []) ?? shown : shown;
     d.role = driveRole(String(w.drive_type ?? ""));
     d.volume = typeof w.phys_idx === "number" ? volumeOf.get(w.phys_idx) ?? null : null;
   }
@@ -263,9 +305,20 @@ export default defineModule<Config>({
     // The storage readout is cached for minutes; drive health is put on it each poll, so a fresh reading shows at once.
     const withSmart = (st: Obj | undefined): Obj | null => {
       if (!st) return null;
-      if (!smartTarget) return st;
-      const drives = ((st.drives ?? []) as Obj[]).map((d) => ({ ...d, smart: smartFor(d.serial), smartTrend: d.serial ? history.trend(normSerial(String(d.serial))) : null }));
+      const own = ((st.drives ?? []) as Obj[]).some((d) => d.iloErrors);
+      if (!smartTarget) return own ? { ...st, drives: (st.drives as Obj[]).map((d) => ({ ...d, smartTrend: trendFor(d.serial) })) } : st;
+      const drives = ((st.drives ?? []) as Obj[]).map((d) => ({ ...d, smart: smartFor(d.serial), smartTrend: trendFor(d.serial) }));
       return { ...st, drives, smartRead: { at: smart.at || null, tried: smart.tried || null, error: smart.error, matched: drives.filter((d) => d.smart).length } };
+    };
+    // The iLO's own count is kept apart from the server's (a SATA drive may count differently), and shown as one.
+    const trendFor = (serial: unknown): CountTrend | null => {
+      const t = serial ? history.trend(normSerial(String(serial))) : null;
+      if (!t) return null;
+      const both = t.points.some((p) => p.c.uncorrected !== undefined);
+      const points = t.points.map((p) => { const { iloUncorrected, ...c } = p.c; return { t: p.t, c: both || iloUncorrected === undefined ? c : { ...c, uncorrected: iloUncorrected } }; });
+      if (!t.rise?.iloUncorrected) return { ...t, points };
+      const { iloUncorrected, ...rise } = t.rise;
+      return { ...t, points, rise: { ...rise, uncorrected: rise.uncorrected ?? iloUncorrected } };
     };
     const smartFor = (serial: unknown): SmartDrive | null => {
       // a reading older than a day is not shown as if it were current
@@ -588,8 +641,13 @@ export default defineModule<Config>({
                 firmware: d.FirmwareVersion?.Current?.VersionString ?? null,
                 powerOnHours: num(d.PowerOnHours),
                 ssdWearPct: num(d.SSDEnduranceUtilizationPercentage),
-                reasons: ((d.DiskDriveStatusReasons ?? []) as string[]).filter((r) => r !== "None"),
+                reasons: ((d.DiskDriveStatusReasons ?? []) as string[]).filter((r) => !/^(none|ok)$/i.test(r)),
+                iloErrors: iloErrorsOf(d),
+                role: USE_ROLE[String(d.DiskDriveUse)] ?? undefined,
               });
+              const x = drives[drives.length - 1];
+              x.state = stateFromReasons(x.reasons) ?? undefined;
+              if (x.serial && x.iloErrors) history.record(normSerial(String(x.serial)), { iloUncorrected: x.iloErrors.read + x.iloErrors.write });
             }
           }
           // The web pages add the state and role of each drive and what is rebuilding; without them the Redfish view is shown as it is.
@@ -860,7 +918,7 @@ export default defineModule<Config>({
         const allDrives = (d.storage?.drives ?? []) as Obj[];
         const describe = (x: Obj) => [x.model, x.capacityGB !== null && x.capacityGB !== undefined ? `${x.capacityGB} GB` : null, x.serial ? `serial ${x.serial}` : null].filter(Boolean).join(", ");
         for (const [n, l] of volumes.entries()) {
-          const failedIn = allDrives.filter((x) => x.volume === l.name && (x.state === "Failed" || bad(x.health))).map((x) => `bay ${x.location}`);
+          const failedIn = allDrives.filter((x) => x.volume === l.name && driveVerdict(x) === "failed").map((x) => `bay ${x.location}`);
           if (l.rebuilding) {
             out.push({
               key: `logical:${n}`, severity: "warning", title: `RAID volume "${l.name}" (${l.raid ?? "RAID"}) is rebuilding`,
@@ -877,26 +935,31 @@ export default defineModule<Config>({
           const id = x.serial ?? x.location;
           const vol = x.volume ? volumes.find((l) => l.name === x.volume) : undefined;
           const inVolume = vol ? `Part of "${vol.name}" (${vol.raid ?? "RAID"})` : x.role === "Spare" ? "A spare drive" : x.role === "Unassigned" ? "Not part of any array" : null;
-          if (x.state === "Failed" || (bad(x.health) && x.state !== "Rebuilding" && x.state !== "Predicted to fail")) {
+          const verdict = driveVerdict(x);
+          if (verdict === "failed") {
             out.push({ key: `drive:${id}`, severity: "critical", title: `Drive in bay ${x.location ?? "?"} has failed`, detail: [describe(x), inVolume, vol ? "that volume has lost redundancy: replace this drive" : "replace this drive", ...(x.reasons ?? [])].filter(Boolean).join(". ") });
-          } else if (x.state === "Predicted to fail") {
+          } else if (verdict === "predicted") {
             out.push({ key: `drive:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"} is predicted to fail`, detail: [describe(x), inVolume, "It still works, but the drive itself reports it is wearing out: plan a replacement"].filter(Boolean).join(". ") });
-          } else if (x.state && !["OK", "Rebuilding"].includes(x.state)) {
+          } else if (verdict === "problem") {
+            out.push({ key: `drive:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"} needs a look`, detail: [describe(x), inVolume, `The iLO marks it "${x.health}" without saying why: see its Storage page`].filter(Boolean).join(". ") });
+          } else if (verdict === "other") {
             out.push({ key: `drive:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"}: ${String(x.state).toLowerCase()}`, detail: [describe(x), inVolume].filter(Boolean).join(". ") });
           } else if (x.tempC !== null && x.tempC !== undefined && x.tempC >= 55) out.push({ key: `drive-temp:${id}`, severity: "warning", title: `Drive ${x.location ?? ""} is hot`, detail: `${x.tempC}°C` });
           if (x.insertedAt) out.push({ key: `drive-new:${id}`, severity: "info", title: `New drive in bay ${x.location ?? "?"}`, detail: [describe(x), x.state === "Rebuilding" ? "The array is rebuilding onto it" : inVolume].filter(Boolean).join(". ") });
-          // The RAID controller hides a drive's own error counters; read over SSH they can show wear long before the iLO notices.
+          // A drive's own error counters show wear long before the controller calls it anything but OK. Bad sectors and age come from
+          // the server over SSH; an iLO 5 counts the reads and writes that could not be recovered itself.
           const sm = x.smart as SmartDrive | null | undefined;
-          if (sm) {
-            const defects = sm.defects ?? 0, unread = sm.uncorrected ?? 0, pending = sm.pending ?? 0;
+          const counts = driveCounts(x);
+          if (counts) {
+            const { defects, pending, uncorrected: unread } = counts;
             const facts = [
               defects ? `${defects} bad sector${defects === 1 ? "" : "s"} replaced with spares` : null,
               pending ? `${pending} sector${pending === 1 ? "" : "s"} waiting to be replaced` : null,
               unread ? `${unread} read${unread === 1 ? "" : "s"} or write${unread === 1 ? "" : "s"} it could not recover` : null,
             ].filter(Boolean).join(", ");
-            const age = sm.powerOnHours !== null ? `Powered on ${(sm.powerOnHours / 8766).toFixed(1)} years` : null;
+            const age = sm && sm.powerOnHours !== null ? `Powered on ${(sm.powerOnHours / 8766).toFixed(1)} years` : null;
             const controllerSays = x.health === "OK" || x.health === "Ok" ? "The RAID controller still reports it OK" : null;
-            if (sm.passed === false) {
+            if (sm?.passed === false) {
               out.push({ key: `drive-smart:${id}`, severity: "critical", title: `Drive in bay ${x.location ?? "?"} reports that it is failing`, detail: [describe(x), "Its own health check (SMART) failed", facts || null, inVolume, "Replace this drive"].filter(Boolean).join(". ") });
             } else if (defects >= 10 || unread >= 10 || pending >= 10) {
               out.push({ key: `drive-smart:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"} is wearing out`, detail: [describe(x), facts, age, controllerSays, inVolume, vol ? "Plan a replacement before another drive in this volume fails" : "Plan a replacement"].filter(Boolean).join(". ") });

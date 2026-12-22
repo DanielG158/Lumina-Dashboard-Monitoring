@@ -18,7 +18,9 @@ interface Drive {
   health: string | null; tempC: number | null; rpm: number | null; firmware: string | null; powerOnHours: number | null; ssdWearPct: number | null; reasons: string[];
   /** from the iLO's own pages: OK, Rebuilding, Failed, Predicted to fail ... */
   state?: string; role?: string; volume?: string | null; insertedAt?: number | null;
-  /** the drive's own counters, read from the server over SSH (the RAID controller does not pass them to the iLO) */
+  /** reads and writes the drive could not recover, as the iLO counts them itself (iLO 5) */
+  iloErrors?: { read: number; write: number } | null;
+  /** the drive's own counters, read from the server over SSH (an iLO does not report bad sectors) */
   smart?: SmartInfo | null;
   smartTrend?: CountTrend | null;
 }
@@ -117,18 +119,22 @@ const lifeText = (h: number | null) => (h === null ? "—" : h < 24 * 60 ? `${Ma
 const tbText = (x: number | null) => (x === null ? "—" : x >= 1000 ? `${(x / 1000).toFixed(1)} PB` : `${x.toLocaleString()} TB`);
 const agoText = (t: number) => { const m = Math.round((Date.now() - t) / 60_000); return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
 /** worst first: the drive says it is failing, then many bad sectors or unrecoverable reads, then a few */
-const smartLevel = (x: SmartInfo) => {
-  const worst = Math.max(x.defects ?? 0, x.uncorrected ?? 0, x.pending ?? 0);
-  return x.passed === false ? 3 : worst >= 10 ? 2 : worst > 0 ? 1 : 0;
+const unrecovered = (x: Drive): number | null => (!x.iloErrors ? x.smart?.uncorrected ?? null : Math.max(x.smart?.uncorrected ?? 0, x.iloErrors.read + x.iloErrors.write));
+const smartLevel = (x: Drive) => {
+  const worst = Math.max(x.smart?.defects ?? 0, unrecovered(x) ?? 0, x.smart?.pending ?? 0);
+  return x.smart?.passed === false || x.state === "Failed" || x.state === "Predicted to fail" ? 3 : worst >= 10 ? 2 : worst > 0 ? 1 : 0;
 };
 
 /**
- * Each drive's own health counters. Behind a RAID controller the operating system and the iLO only see the volume, so these are
- * read from the server itself over SSH (see the device's "Server address" setting).
+ * Each drive's own health counters. An iLO 5 counts the reads and writes a drive could not recover; everything else (bad sectors,
+ * age, an iLO 4's drives) is read from the server itself over SSH (see the device's "Server address" setting).
  */
 function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, onRead }: { id: string; drives: Drive[]; read: SmartRead | null | undefined; hasVolumes: boolean; canRead: boolean; canSetUp: boolean; busy: boolean; onRead: () => void }) {
-  const rows = drives.filter((x) => x.smart);
-  if (!read) {
+  const rows = drives.filter((x) => x.smart || x.iloErrors);
+  const own = rows.some((x) => x.iloErrors);
+  /** bad sectors, age and data volume are only known from the server itself */
+  const full = rows.some((x) => x.smart);
+  if (!read && !own) {
     if (!hasVolumes || !canSetUp) return null;
     return (
       <Section id={id} title="Drive health" meta="not set up" defaultCollapsed>
@@ -136,32 +142,32 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
       </Section>
     );
   }
-  const worst = rows.reduce((a, x) => Math.max(a, smartLevel(x.smart!)), 0);
-  const flagged = rows.filter((x) => smartLevel(x.smart!) > 0).length;
+  const worst = rows.reduce((a, x) => Math.max(a, smartLevel(x)), 0);
+  const flagged = rows.filter((x) => smartLevel(x) > 0).length;
   const growing = rows.filter((x) => x.smartTrend?.rise).length;
   const since = watchedSince(rows.map((x) => x.smartTrend));
-  const meta = [read.at ? `read ${agoText(read.at)}` : "not read yet", growing ? `${growing} getting worse` : "", flagged ? `${flagged} with bad sectors or errors` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
+  const meta = [read?.at ? `read ${agoText(read.at)}` : own ? "from the iLO" : "not read yet", growing ? `${growing} getting worse` : "", flagged ? `${flagged} to watch` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
   return (
     <Section id={id} title="Drive health" count={rows.length || undefined} meta={meta}>
-      {read.error && <div className={rows.length ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{rows.length ? `The last reading failed, so these are from ${read.at ? agoText(read.at) : "earlier"}: ` : "Could not read the drives: "}{read.error.replace(/\.?$/, ".")}</div>}
-      {!read.error && read.at && !rows.length && <div className="hint">The server answered, but none of its drives matched the iLO's drives by serial number.</div>}
+      {read?.error && <div className={read.at ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{read.at ? `The last reading over SSH failed, so its numbers are from ${agoText(read.at)}: ` : "Could not read the drives over SSH: "}{read.error.replace(/\.?$/, ".")}</div>}
+      {read && !read.error && read.at && !read.matched && <div className="hint">The server answered, but none of its drives matched the iLO's drives by serial number.</div>}
       {rows.length > 0 && (
         <table>
-          <thead><tr><th></th><th>Bay</th><th className="num">Powered on</th><th className="num">Temp</th><th className="num" title="Sectors the drive has replaced with spare ones (grown defect list)">Bad sectors</th><th className="num" title="Reads and writes the drive could not recover, even with its own error correction. In RAID the controller fills them in from the other drives, which only works while those are healthy.">Unrecovered</th><th className="num">Read</th><th className="num">Written</th></tr></thead>
+          <thead><tr><th></th><th>Bay</th>{full && <th className="num">Powered on</th>}<th className="num">Temp</th>{full && <th className="num" title="Sectors the drive has replaced with spare ones (grown defect list)">Bad sectors</th>}<th className="num" title="Reads and writes the drive could not recover, even with its own error correction. In RAID the controller fills them in from the other drives, which only works while those are healthy.">Unrecovered</th>{full && <><th className="num">Read</th><th className="num">Written</th></>}</tr></thead>
           <tbody>
             {rows.map((x, i) => {
-              const m = x.smart!;
-              const lvl = smartLevel(m);
+              const m = x.smart ?? null;
+              const lvl = smartLevel(x);
+              const lost = unrecovered(x);
               return (
                 <tr key={`${x.location}-${i}`}>
-                  <td><span className={`dot ${lvl === 3 ? "down" : lvl === 2 ? "degraded" : lvl === 1 ? "info" : "up"}`} title={lvl === 3 ? "The drive reports that it is failing" : lvl === 2 ? "Wearing out: plan a replacement" : lvl === 1 ? "A few errors: watch whether they grow" : "No errors"} /></td>
-                  <td>{x.location ?? "—"}{m.passed === false ? <small className="warn"> failing</small> : null}</td>
-                  <td className="num">{lifeText(m.powerOnHours)}</td>
-                  <td className="num">{m.tempC !== null ? `${m.tempC}°C` : "—"}</td>
-                  <td className={`num${(m.defects ?? 0) >= 10 ? " warn" : ""}`}>{count(m.defects)}{m.pending ? <div className="sub">{m.pending} waiting</div> : null}<Rise trend={x.smartTrend} name="defects" /><Rise trend={x.smartTrend} name="pending" /></td>
-                  <td className={`num${(m.uncorrected ?? 0) >= 10 ? " warn" : ""}`}>{count(m.uncorrected)}<Rise trend={x.smartTrend} name="uncorrected" /></td>
-                  <td className="num">{tbText(m.readTB)}</td>
-                  <td className="num">{tbText(m.writtenTB)}{m.wearPct !== null ? <div className="sub">wear {m.wearPct}%</div> : null}</td>
+                  <td><span className={`dot ${lvl === 3 ? "down" : lvl === 2 ? "degraded" : lvl === 1 ? "info" : "up"}`} title={lvl === 3 ? x.state === "Failed" ? "This drive has failed" : "This drive is expected to fail" : lvl === 2 ? "Wearing out: plan a replacement" : lvl === 1 ? "A few errors: watch whether they grow" : "No errors"} /></td>
+                  <td>{x.location ?? "—"}{m?.passed === false ? <small className="warn"> failing</small> : null}</td>
+                  {full && <td className="num">{lifeText(m?.powerOnHours ?? null)}</td>}
+                  <td className="num">{(m?.tempC ?? x.tempC) !== null ? `${m?.tempC ?? x.tempC}°C` : "—"}</td>
+                  {full && <td className={`num${(m?.defects ?? 0) >= 10 ? " warn" : ""}`}>{count(m?.defects ?? null)}{m?.pending ? <div className="sub">{m.pending} waiting</div> : null}<Rise trend={x.smartTrend} name="defects" /><Rise trend={x.smartTrend} name="pending" /></td>}
+                  <td className={`num${(lost ?? 0) >= 10 ? " warn" : ""}`} title={x.iloErrors ? `The iLO counts ${x.iloErrors.read} read and ${x.iloErrors.write} write` : undefined}>{count(lost)}<Rise trend={x.smartTrend} name="uncorrected" /></td>
+                  {full && <><td className="num">{tbText(m?.readTB ?? null)}</td> <td className="num">{tbText(m?.writtenTB ?? null)}{m && m.wearPct !== null ? <div className="sub">wear {m.wearPct}%</div> : null}</td></>}
                 </tr>
               );
             })}
@@ -169,8 +175,8 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
         </table>
       )}
       <div className="hint" style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : "Read from the server over SSH, because the RAID controller does not pass these counters to the iLO."}{since ? ` Lumina has compared the counts since ${since} and alerts when one goes up.` : ""}</span>
-        {canRead && <button className="btn sm" disabled={busy} onClick={onRead}>{busy ? "Reading…" : "Read now"}</button>}
+        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : !read ? "This iLO counts the reads and writes a drive could not recover, even while it still calls the drive OK." : own ? "Read from the server over SSH. This iLO itself only reports the unrecovered reads and writes." : "Read from the server over SSH, because this iLO does not report these counters."}{!read && canSetUp ? <> For bad sectors and age too, set <b>Server address, for drive health</b> in this device's settings.</> : null}{since ? ` Lumina has compared the counts since ${since} and alerts when one goes up.` : ""}</span>
+        {canRead && read && <button className="btn sm" disabled={busy} onClick={onRead}>{busy ? "Reading…" : "Read now"}</button>}
       </div>
     </Section>
   );
@@ -187,6 +193,8 @@ export function IloCard(props: CardProps) {
   const { can, instances } = useLumina();
   const track = useConfirmed(props.instance);
   const locked = props.instance.protected === true;
+  /** without the iLO's web pages a drive's state is only known when the iLO gives a reason */
+  const showState = !!d?.storage && (d.storage.webDetail === true || d.storage.drives.some((x) => x.state));
   const [busy, setBusy] = useState<string | null>(null);
   const notify = useLumina().notify;
 
@@ -427,14 +435,14 @@ export function IloCard(props: CardProps) {
                 </table>
               )}
               <table>
-                <thead><tr><th></th><th>Bay</th>{d.storage.webDetail && <th>State</th>}{d.storage.webDetail && <th>Used as</th>}<th>Model</th><th>Serial</th><th>Type</th><th className="num">Size</th><th className="num">Temp</th><th className="num">Speed</th><th>Firmware</th></tr></thead>
+                <thead><tr><th></th><th>Bay</th>{showState && <th>State</th>}{showState && <th>Used as</th>}<th>Model</th><th>Serial</th><th>Type</th><th className="num">Size</th><th className="num">Temp</th><th className="num">Speed</th><th>Firmware</th></tr></thead>
                 <tbody>
                   {d.storage.drives.map((x, i) => (
                     <tr key={`${x.serial}-${i}`}>
                       <td><span className={`dot ${x.state === "Failed" ? "down" : x.state === "Rebuilding" || x.state === "Predicted to fail" ? "degraded" : healthDot(x.health)}`} title={x.reasons.join(", ") || x.state || x.health || ""} /></td>
                       <td>{x.location ?? "—"}{x.insertedAt ? <span className="tag" style={{ marginLeft: 6 }} title={`First seen ${new Date(x.insertedAt).toLocaleString([], { hourCycle: "h23" })}`}>new</span> : null}</td>
-                      {d.storage!.webDetail && <td style={{ color: x.state === "Failed" ? "var(--bad)" : x.state && x.state !== "OK" ? "var(--warn)" : undefined }}>{x.state ?? "—"}</td>}
-                      {d.storage!.webDetail && <td className="sub">{x.volume ? x.volume : x.role ?? "—"}</td>}
+                      {showState && <td style={{ color: x.state === "Failed" ? "var(--bad)" : x.state && x.state !== "OK" ? "var(--warn)" : undefined }}>{x.state ?? "—"}</td>}
+                      {showState && <td className="sub">{x.volume ? x.volume : x.role ?? "—"}</td>}
                       <td>{x.model ?? "—"}</td>
                       <td className="sub">{x.serial ?? "—"}</td>
                       <td><span className="tag">{[x.media, x.protocol].filter(Boolean).join(" ")}</span></td>

@@ -151,6 +151,8 @@ check("permissions: a storage's own entry wins, and a parent only counts when it
   check("it is announced at most once a day per drive", r1 === r2 && r2 !== r3, [r1, r2, r3].join(" "));
   h.record("NEW", { defects: 5 }, t0 + 13 * D);
   check("a replaced drive (another serial number) starts afresh", h.trend("NEW", t0 + 13 * D).rise === null);
+  { const g = sdk.countHistory(memory()); g.record("Z", { defects: 0, uncorrected: 19 }, t0); g.record("Z", { iloUncorrected: 19 }, t0 + D);
+    check("a second place that starts reporting the same count is not growth", g.trend("Z", t0 + D).rise === null, JSON.stringify(g.trend("Z", t0 + D).rise)); }
   check("counters the drive does not report are left out", sdk.countHistory(memory()).trend("nobody") === null);
 }
 // the same for a disk Proxmox reads itself
