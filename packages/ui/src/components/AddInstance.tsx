@@ -40,6 +40,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [checksErrors, setChecksErrors] = useState<string[]>([]);
   const [sshSetup, setSshSetup] = useState<{ host: string; from: string | null; install: string } | null>(null);
+  const [sshNote, setSshNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -69,6 +70,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
     if (!named) setInstanceId(suggest(id));
     setValues(defaults(modules.find((m) => m.id === id)?.fields ?? []));
     setError(null);
+    setSshNote(null);
   }
 
   async function submit(e: FormEvent) {
@@ -158,7 +160,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
                   autoComplete="off"
                   value={String(values[f.key] ?? "")}
                   placeholder={editing && f.type === "password" ? "unchanged — leave blank to keep" : f.placeholder}
-                  onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+                  onChange={(e) => { if (f.key === "smartHost") setSshNote(null); setValues({ ...values, [f.key]: e.target.value }); }}
                 />
                 )}
                 {f.help && <small>{f.help}</small>}
@@ -183,22 +185,25 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
                     }}
                   >Detect from the device</button>
                 )}
-                {f.key === "smartHost" && String(values.smartHost ?? "").trim() !== "" && (
+                {f.key === "smartHost" && (
                   <button
                     type="button"
                     className="btn sm"
                     style={{ justifySelf: "start" }}
                     onClick={async () => {
                       const host = String(values.smartHost ?? "").trim();
-                      setError(null);
+                      setSshNote(null);
                       setCopied(false);
+                      // always shown, so the help text above never points at a button that is not there
+                      if (!host) { setSshNote("Type the server's address in the field above first, for example its Proxmox address (not the iLO's)."); return; }
                       try {
                         const r = await api.sshSetup(host);
                         setSshSetup({ host, from: r.from, install: r.install });
-                      } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+                      } catch (err) { setSshNote(err instanceof Error ? err.message : String(err)); }
                     }}
                   >Show the server setup</button>
                 )}
+                {f.key === "smartHost" && sshNote && <small className="warn" role="alert">{sshNote}</small>}
                 {f.key === "smartHost" && sshSetup && sshSetup.host === String(values.smartHost ?? "").trim() && (
                   <div className="ssh-setup">
                     <small>
@@ -211,7 +216,7 @@ export function AddInstance({ modules, editing, onDone, onClose }: Props) {
                       className="btn sm"
                       style={{ justifySelf: "start" }}
                       onClick={async () => {
-                        try { await navigator.clipboard.writeText(sshSetup.install); setCopied(true); } catch { setError("Copying was blocked by the browser: select the text and copy it instead."); }
+                        try { await navigator.clipboard.writeText(sshSetup.install); setCopied(true); } catch { setSshNote("Copying was blocked by the browser: select the text and copy it instead."); }
                       }}
                     >{copied ? "Copied" : "Copy"}</button>
                     {sshSetup.from && <small>If the server sees Lumina under another address (through NAT or a VPN), change from="{sshSetup.from}" in the last lines to that address.</small>}

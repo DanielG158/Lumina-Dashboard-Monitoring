@@ -2,6 +2,12 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.30.1 — 2026-12-22
+- Fixed: in an iLO's settings, **Show the server setup** stayed hidden until an address was typed, while the help text already pointed at it. It is now always there and says what is missing.
+- Fixed: the iLO card said nothing about the drive health setup on a server without RAID volumes. It now has a "not set up" section for admins, which says where to find it.
+- Problems with the setup are shown next to the button instead of at the bottom of the form, and the example in the address field no longer looks like a filled-in address.
+- Fixed: warnings in the device form, such as the one about certificate checking being off, were shown in the same grey as the help text.
+
 ## 1.30.0 — 2026-12-22
 **Drive errors straight from an iLO 5**
 - New: an iLO 5 counts the reads and writes each drive could not recover, and keeps calling the drive "OK" while it does. Lumina now shows that count, warns from 10, and alerts when it goes up. No SSH setup is needed for this. Bad sectors, age and data volume still need it, and so do all counts on an iLO 4.

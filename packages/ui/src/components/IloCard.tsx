@@ -135,10 +135,10 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
   /** bad sectors, age and data volume are only known from the server itself */
   const full = rows.some((x) => x.smart);
   if (!read && !own) {
-    if (!hasVolumes || !canSetUp) return null;
+    if (!drives.length || !canSetUp) return null;
     return (
       <Section id={id} title="Drive health" meta="not set up" defaultCollapsed>
-        <div className="hint">The RAID controller keeps each drive's own error counters (bad sectors, unreadable data, hours powered on) to itself, and the iLO only says OK or failed. Lumina can read them from the server instead: set <b>Server address, for drive health</b> in this device's settings.</div>
+        <div className="hint">{hasVolumes ? "The RAID controller keeps each drive's own error counters (bad sectors, unreadable data, hours powered on) to itself, and the iLO only says OK or failed." : "The iLO only says whether a drive is OK or failed, not how many errors it has had."} Lumina can read each drive's error counters from the server itself: press <b>Edit</b> at the top of this card, fill in <b>Server address, for drive health</b> and press <b>Show the server setup</b>.</div>
       </Section>
     );
   }
@@ -175,7 +175,7 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
         </table>
       )}
       <div className="hint" style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : !read ? "This iLO counts the reads and writes a drive could not recover, even while it still calls the drive OK." : own ? "Read from the server over SSH. This iLO itself only reports the unrecovered reads and writes." : "Read from the server over SSH, because this iLO does not report these counters."}{!read && canSetUp ? <> For bad sectors and age too, set <b>Server address, for drive health</b> in this device's settings.</> : null}{since ? ` Lumina has compared the counts since ${since} and alerts when one goes up.` : ""}</span>
+        <span>{worst >= 2 ? "Replace the marked drives before another drive in the same volume fails: a rebuild has to read every sector of the others." : !read ? "This iLO counts the reads and writes a drive could not recover, even while it still calls the drive OK." : own ? "Read from the server over SSH. This iLO itself only reports the unrecovered reads and writes." : "Read from the server over SSH, because this iLO does not report these counters."}{!read && canSetUp ? <> For bad sectors and age too, press <b>Edit</b> at the top of this card and fill in <b>Server address, for drive health</b>.</> : null}{since ? ` Lumina has compared the counts since ${since} and alerts when one goes up.` : ""}</span>
         {canRead && read && <button className="btn sm" disabled={busy} onClick={onRead}>{busy ? "Reading…" : "Read now"}</button>}
       </div>
     </Section>

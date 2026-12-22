@@ -171,6 +171,7 @@ form.add input, form.add select, .field, .inline-add input, .inline-add select, 
 form.add input:focus, form.add select:focus, .field:focus, .inline-add input:focus, .inline-add select:focus, textarea:focus { outline: none; border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
 form.add .full { grid-column: 1 / -1; }
 form.add small { color: var(--muted); font-size: 11.5px; }
+form.add small.warn { color: var(--warn); }
 form.add label.check { align-content: center; }
 .inline-add { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 8px; margin-top: 12px; }
 .inline-add input, .inline-add select { padding: 6px 10px; }

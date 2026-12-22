@@ -258,7 +258,7 @@ export default defineModule<Config>({
     { key: "password", label: "Password", type: "password", required: true },
     { key: "verifyTls", label: "Verify TLS certificate", type: "boolean", default: false },
     { key: "fingerprint", label: "Certificate fingerprint (optional)", type: "text", help: "SHA-256 fingerprint. When set, Lumina only talks to a device presenting exactly this certificate, even if it is self-signed. Use Detect to read it from the device." },
-    { key: "smartHost", label: "Server address, for drive health (optional)", type: "text", placeholder: "192.168.1.10", help: "The address of the server itself (its operating system, not the iLO). With it, Lumina reads every drive's health over SSH, including drives behind the RAID controller: hours powered on, bad sectors and read errors that the iLO does not show. Needs a one-time setup on the server: use \"Show the server setup\" below." },
+    { key: "smartHost", label: "Server address, for drive health (optional)", type: "text", placeholder: "for example 192.168.1.10", help: "The address of the server itself (its operating system, not the iLO). With it, Lumina reads every drive's health over SSH, including drives behind the RAID controller: hours powered on, bad sectors and read errors that the iLO does not show. Needs a one-time setup on the server: use \"Show the server setup\" below." },
   ],
   configSchema: ConfigSchema,
   pollIntervalMs: 15_000,
