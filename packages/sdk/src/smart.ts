@@ -182,6 +182,21 @@ export function parseSmartReport(text: string): SmartReport {
 export const normSerial = (s: string | null | undefined) => String(s ?? "").replace(/\s+/g, "").toUpperCase();
 
 /**
+ * How to match the server's drives with the iLO's. Some drives (Sun/Oracle-branded ones) put two numbers in the serial field with a
+ * wide gap, "001730TESTAB        0EHTESTAB", and an iLO shows only the first. So the first is used, on both sides, unless two of the
+ * server's drives share it: then the whole field has to agree, and a drive is left unmatched rather than given another one's counts.
+ */
+export function serialMatcher(serials: (string | null | undefined)[]): (s: string | null | undefined) => string {
+  const first = (s: string | null | undefined) => {
+    const part = String(s ?? "").trim().split(/\s{2,}/)[0] ?? "";
+    return normSerial(part.length >= 8 ? part : s);
+  };
+  const owners = new Map<string, Set<string>>();
+  for (const s of serials) if (s) owners.set(first(s), (owners.get(first(s)) ?? new Set()).add(normSerial(s)));
+  return (s) => ((owners.get(first(s))?.size ?? 0) > 1 ? normSerial(s) : first(s));
+}
+
+/**
  * What to paste on the server once, as root: installs the script and lets Lumina's key run it, and only it.
  * `restrict` turns off shells, terminals and forwarding; `from` (when known) limits the key to Lumina's address.
  */

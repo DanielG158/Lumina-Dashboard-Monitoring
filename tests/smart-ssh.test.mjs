@@ -45,6 +45,17 @@ const sas = (serial, { defects = 0, unread = 0, hours = 60000, vendorKeys = "scs
   check("anything else (a login banner, a shell) is refused", /not a drive report/.test(e2), e2);
 }
 
+// ===== the same drive under two spellings of its serial number =====
+{
+  const two = "001730TESTAB        0EHTESTAB";
+  const key = sdk.serialMatcher([two, "TESTA0000001", "WD 123456789"]);
+  check("a serial field holding two numbers matches the iLO, which shows only the first", key(two) === key("001730TESTAB") && key(two) === "001730TESTAB", key(two));
+  check("case and single spaces still do not matter, and other drives keep their whole number", key("testa0000001") === "TESTA0000001" && key("WD 123456789") === key("WD123456789"));
+  check("a short first part is not enough to go by", sdk.serialMatcher(["AB1  99887766"])("AB1  99887766") === "AB199887766");
+  const clash = sdk.serialMatcher(["001730TESTAB   0EH1", "001730TESTAB   0EH2"]);
+  check("two drives that share the first number are never mixed up", clash("001730TESTAB   0EH1") !== clash("001730TESTAB   0EH2") && ![clash("001730TESTAB   0EH1"), clash("001730TESTAB   0EH2")].includes(clash("001730TESTAB")));
+}
+
 // ===== the script on the server, against a fake /sys and a fake smartctl =====
 {
   const sys = join(dir, "sys");
@@ -161,14 +172,14 @@ cat ${reply}
     [S + "ArrayControllers/0/DiskDrives/"]: M(S + "ArrayControllers/0/DiskDrives/0/", S + "ArrayControllers/0/DiskDrives/1/", S + "ArrayControllers/0/DiskDrives/2/"),
     [S + "ArrayControllers/0/DiskDrives/0/"]: disk("2I:3:6", "TESTA0000001"),
     [S + "ArrayControllers/0/DiskDrives/1/"]: disk("2I:3:5", "TESTB0000002"),
-    [S + "ArrayControllers/0/DiskDrives/2/"]: disk("1I:3:3", "TESTC0000003"),
+    [S + "ArrayControllers/0/DiskDrives/2/"]: disk("1I:3:3", "TESTC0000003"), // the server adds a second number to this one
   };
   const srv = http.createServer((q, s) => { q.resume(); q.on("end", () => { s.writeHead(200, { "content-type": "application/json" }); s.end(JSON.stringify(routes[q.url] ?? { Members: [] })); }); }).listen(0, "127.0.0.1");
   await new Promise((r) => srv.once("listening", r));
   writeFileSync(join(dir, "ssh-reply"), JSON.stringify({ lumina: 1, host: "prox1", drives: [
     { via: "cciss,5", device: "/dev/sda", smart: sas("testa0000001", { defects: 36, unread: 19, hours: 63609 }) }, // lower case: still the same drive
     { via: "cciss,4", device: "/dev/sda", smart: sas("TESTB0000002", { defects: 1, unread: 1 }) },
-    { via: "cciss,1", device: "/dev/sda", smart: sas("TESTC0000003") },
+    { via: "cciss,1", device: "/dev/sda", smart: sas("TESTC0000003        0EHC0003") },
     { via: "cciss,9", device: "/dev/sda", smart: sas("NOT-IN-ILO") },
   ] }));
   const quiet = { log: { info() {}, warn() {}, error() {} } };

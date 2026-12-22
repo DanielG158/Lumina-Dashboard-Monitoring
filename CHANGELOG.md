@@ -2,6 +2,10 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.30.2 — 2026-12-22
+- Fixed: drives that report two numbers as their serial (Sun/Oracle-branded ones) were left out of Drive health, because the iLO shows only the first number. They are matched now.
+- The Drive health section names any drive the server gave no reading for, instead of leaving it out silently.
+
 ## 1.30.1 — 2026-12-22
 - Fixed: in an iLO's settings, **Show the server setup** stayed hidden until an address was typed, while the help text already pointed at it. It is now always there and says what is missing.
 - Fixed: the iLO card said nothing about the drive health setup on a server without RAID volumes. It now has a "not set up" section for admins, which says where to find it.

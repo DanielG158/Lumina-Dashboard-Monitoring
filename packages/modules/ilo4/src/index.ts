@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { basicAuth, countHistory, defineModule, describeRise, riseRev, type CountTrend, forgetSshHost, httpJson, httpRequestRaw, normSerial, parseSshTarget, readSmartOverSsh, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
+import { basicAuth, countHistory, defineModule, describeRise, riseRev, type CountTrend, forgetSshHost, httpJson, httpRequestRaw, parseSshTarget, readSmartOverSsh, serialMatcher, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -274,6 +274,8 @@ export default defineModule<Config>({
     // Read every 30 minutes in the background (every 5 while it fails), and attached to the iLO's drives by serial number.
     const smartTarget = config.smartHost ? parseSshTarget(config.smartHost) : null;
     const smart = { at: 0, tried: 0, error: null as string | null, bySerial: new Map<string, SmartDrive>(), running: null as Promise<void> | null };
+    /** one key per drive, the same for the server's serial number and the iLO's */
+    let keyOf = serialMatcher([]);
     let smartTimer: ReturnType<typeof setTimeout> | null = null;
     /** each drive's error counts over time, by serial number: a count that grows is the real warning sign */
     const history = countHistory(ctx.memory);
@@ -282,7 +284,8 @@ export default defineModule<Config>({
       smart.running ??= (async () => {
         try {
           const r = await readSmartOverSsh(smartTarget);
-          smart.bySerial = new Map(r.drives.filter((d) => d.serial).map((d) => [normSerial(d.serial), d]));
+          keyOf = serialMatcher(r.drives.map((d) => d.serial));
+          smart.bySerial = new Map(r.drives.filter((d) => d.serial).map((d) => [keyOf(d.serial), d]));
           smart.at = Date.now();
           for (const [serial, x] of smart.bySerial) history.record(serial, { defects: x.defects, uncorrected: x.uncorrected, pending: x.pending });
           smart.error = r.drives.length ? null : "The server reported no drives";
@@ -312,7 +315,7 @@ export default defineModule<Config>({
     };
     // The iLO's own count is kept apart from the server's (a SATA drive may count differently), and shown as one.
     const trendFor = (serial: unknown): CountTrend | null => {
-      const t = serial ? history.trend(normSerial(String(serial))) : null;
+      const t = serial ? history.trend(keyOf(String(serial))) : null;
       if (!t) return null;
       const both = t.points.some((p) => p.c.uncorrected !== undefined);
       const points = t.points.map((p) => { const { iloUncorrected, ...c } = p.c; return { t: p.t, c: both || iloUncorrected === undefined ? c : { ...c, uncorrected: iloUncorrected } }; });
@@ -323,7 +326,7 @@ export default defineModule<Config>({
     const smartFor = (serial: unknown): SmartDrive | null => {
       // a reading older than a day is not shown as if it were current
       if (!serial || !smart.at || Date.now() - smart.at > 24 * 3600_000) return null;
-      return smart.bySerial.get(normSerial(String(serial))) ?? null;
+      return smart.bySerial.get(keyOf(String(serial))) ?? null;
     };
 
     // iLO 4's web server drops connections when requests overlap, so every request goes through one queue.
@@ -647,7 +650,7 @@ export default defineModule<Config>({
               });
               const x = drives[drives.length - 1];
               x.state = stateFromReasons(x.reasons) ?? undefined;
-              if (x.serial && x.iloErrors) history.record(normSerial(String(x.serial)), { iloUncorrected: x.iloErrors.read + x.iloErrors.write });
+              if (x.serial && x.iloErrors) history.record(keyOf(String(x.serial)), { iloUncorrected: x.iloErrors.read + x.iloErrors.write });
             }
           }
           // The web pages add the state and role of each drive and what is rebuilding; without them the Redfish view is shown as it is.

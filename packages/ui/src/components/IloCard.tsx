@@ -146,11 +146,14 @@ function DriveHealth({ id, drives, read, hasVolumes, canRead, canSetUp, busy, on
   const flagged = rows.filter((x) => smartLevel(x) > 0).length;
   const growing = rows.filter((x) => x.smartTrend?.rise).length;
   const since = watchedSince(rows.map((x) => x.smartTrend));
+  /** drives the iLO lists but the server gave no reading for: said out loud, so a missing one is not taken for a healthy one */
+  const missing = read?.at && !read.error && read.matched ? drives.filter((x) => !x.smart).map((x) => x.location ?? "?") : [];
   const meta = [read?.at ? `read ${agoText(read.at)}` : own ? "from the iLO" : "not read yet", growing ? `${growing} getting worse` : "", flagged ? `${flagged} to watch` : rows.length ? "no errors" : ""].filter(Boolean).join(" · ");
   return (
     <Section id={id} title="Drive health" count={rows.length || undefined} meta={meta}>
       {read?.error && <div className={read.at ? "hint" : "hint warn"} style={{ marginBottom: 6 }}>{read.at ? `The last reading over SSH failed, so its numbers are from ${agoText(read.at)}: ` : "Could not read the drives over SSH: "}{read.error.replace(/\.?$/, ".")}</div>}
       {read && !read.error && read.at && !read.matched && <div className="hint">The server answered, but none of its drives matched the iLO's drives by serial number.</div>}
+      {missing.length > 0 && <div className="hint" style={{ marginBottom: 6 }}>No reading from the server for bay {missing.join(", ")}: the drive is asleep, or the server reports it under another serial number.</div>}
       {rows.length > 0 && (
         <table>
           <thead><tr><th></th><th>Bay</th>{full && <th className="num">Powered on</th>}<th className="num">Temp</th>{full && <th className="num" title="Sectors the drive has replaced with spare ones (grown defect list)">Bad sectors</th>}<th className="num" title="Reads and writes the drive could not recover, even with its own error correction. In RAID the controller fills them in from the other drives, which only works while those are healthy.">Unrecovered</th>{full && <><th className="num">Read</th><th className="num">Written</th></>}</tr></thead>
