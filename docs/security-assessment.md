@@ -1,18 +1,19 @@
 # Lumina security assessment
 
 Scope: the Lumina server and web UI, its installer and service configuration, and its dependencies. Method: dependency audit, code
-review, and a scripted attack suite against throw-away HTTPS copies of the server (36 checks, including a permission matrix generated
-from the real route list and an XSS payload rendered in a real browser). Not covered: Proxmox/iLO/Cloudflare themselves,
-denial-of-service, the untested Docker image.
+review, a scripted attack suite against throw-away HTTPS copies of the server (a permission matrix generated from the real route list,
+injection payloads, cross-site posts, and an XSS payload rendered in a real browser; `tests/security.test.mjs` repeats it for every
+release), and a review of the installed service. Not covered: Proxmox, iLO and Cloudflare themselves, denial of service, and the Docker
+image.
 
 ## Fixed during the assessment
 
 | Severity | Finding | Fix |
 |---|---|---|
-| High | `@fastify/static` 8.3.0 had 4 advisories (one high: route-guard bypass via path traversal) | Upgraded to 10.1.5; `pnpm audit` is clean |
+| High | `@fastify/static` 8.3.0 had 4 advisories (one high: route-guard bypass via path traversal) | Upgraded; `pnpm audit` is clean |
 | High | On a fresh install the first visitor could claim the admin account | One-time setup code, printed by the installer and required to create the first admin, skip setup, or restore |
 | Medium | Anonymous viewers could see logs, serial numbers, MAC addresses, internal URLs and raw error text | Redacted for anonymous HTTP and websocket clients |
-| Medium | TLS to self-signed devices (Proxmox, iLO, Kuma) was unverified, allowing LAN impersonation | Optional certificate pinning with a "Detect from the device" button |
+| Medium | TLS to self-signed devices (Proxmox, iLO, Kuma) was unverified, allowing LAN impersonation | Optional certificate pinning with a "Detect from the device" button; devices without it are listed under *Worth doing* |
 | Medium | Service ran with broad privileges | Dedicated `lumina` user, root-owned code, strict sandbox: `systemd-analyze security` 5.3 MEDIUM to 1.5 OK |
 | Medium | Module credentials were stored in plaintext | AES-256-GCM at rest (key file 0600); passwords hashed with scrypt |
 | Low | Database and key could be world-readable on non-systemd installs | Server forces umask 077 |
@@ -20,8 +21,27 @@ denial-of-service, the untested Docker image.
 
 ## Verified as working
 
-Encoded-path and traversal bypass attempts (16 variants on admin routes, 11 on the static server), SQL injection, prototype
-pollution, stored XSS (rendered as text, no execution), cross-site POST and form-style content types, request size limits,
-error/stack leakage, cookie flags (`HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS), brute-force lockout, logout, websocket
-origin checks, TLS 1.2/1.3 only (RSA 2048, SHA-256), HTTP-to-HTTPS redirect with hostile `Host` headers, no passwords or tokens in
-logs, correct 401/403 on all 36 API routes for anonymous and operator users.
+Encoded-path and traversal bypass attempts, SQL injection, prototype pollution, stored XSS (rendered as text, no execution), cross-site
+POST and form-style content types, request size limits, error and stack leakage, cookie flags (`HttpOnly`, `SameSite=Lax`, `Secure` over
+HTTPS), brute-force lockout, logout, websocket origin checks, TLS 1.2/1.3 only, HTTP-to-HTTPS redirect with hostile `Host` headers, no
+passwords or tokens in logs, and the right 401 or 403 on every API route for anonymous and operator users.
+
+## What later features added, and how they are kept safe
+
+| Feature | What could go wrong | What prevents it |
+|---|---|---|
+| Notifications to a browser or phone | A signed-in user gives an address of their choice, and Lumina sends requests to it | Only the known push services of Google, Mozilla, Apple and Microsoft, over HTTPS |
+| | The push service reads the alerts | Encrypted for the one browser (RFC 8291); address, keys and Lumina's signing key are encrypted at rest and never sent out again |
+| Nightly copies | A copy leaks secrets | Readable by Lumina's user only; passwords in it stay encrypted with the key that is kept next to the live database |
+| | Going back to a file from elsewhere | Only names Lumina made itself, in its own folder |
+| Sign of life | The address holds a key | Stored encrypted; the page and the audit log show only the host |
+| Looking for new versions | Tells others about the installation | Off by default; two plain downloads without any detail; what comes back is shown as text and never run |
+| `/api/metrics`, `/api/report` | Visitors learn more than before | The same figures as the charts and the alert list they can see; suggestions about weak points are for signed-in users only |
+
+## Worth checking on your own installation
+
+- Turn public viewing off (Settings, General) if Lumina can be reached from the internet, or put a sign-in such as Cloudflare Access in front of it.
+- Give Lumina accounts of its own on every device, with no more rights than the README names. *Worth doing* on the Maintenance page points out a Proxmox token that may do too much.
+- "Open access" (skipping the setup) lets anyone on the network control everything. Creating an admin account ends it.
+- Switch on two-factor sign-in for admins (Settings, My account). It is optional.
+- Keep the machine Lumina runs on as you would any server: key-only SSH, a firewall that lets in only what you use, and automatic security updates.
