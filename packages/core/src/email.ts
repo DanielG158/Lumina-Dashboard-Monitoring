@@ -65,7 +65,7 @@ export function renderEmail(n: Notification, link?: string): Mail {
   const text = [
     heading,
     "",
-    ...items.map((i) => `${done(i) ? "[fixed]" : `[${i.severity.toUpperCase()}]`} ${i.title}${where(i) ? ` - ${where(i)}` : ""}${i.detail ? ` (${i.detail})` : ""}${age(i.since)}`),
+    ...items.map((i) => `${done(i) ? "[fixed]" : `[${i.severity.toUpperCase()}]`} ${i.title}${where(i) ? ` - ${where(i)}` : ""}${i.detail ? ` (${i.detail})` : ""}${age(i.since)}${i.note ? `\n  ${i.note}` : ""}`),
     ...(n.kind === "escalation" ? ["", "Acknowledge it in Lumina to show someone is on it."] : []),
     ...(link ? ["", `Open Lumina: ${link}`] : []),
   ].join("\n");
@@ -76,7 +76,7 @@ export function renderEmail(n: Notification, link?: string): Mail {
       const c = done(i) ? "#2f9e6b" : COLOR[i.severity];
       return `<tr><td style="padding:8px 12px;border-top:1px solid #e5e7eb;vertical-align:top"><span style="display:inline-block;min-width:62px;padding:2px 8px;border-radius:10px;background:${c};color:#fff;font-size:11px;text-align:center">${done(i) ? "FIXED" : i.severity.toUpperCase()}</span></td>`
         + `<td style="padding:8px 12px;border-top:1px solid #e5e7eb"><div style="font-size:14px;color:#111827">${esc(i.title)}</div>`
-        + `<div style="font-size:12px;color:#6b7280">${[where(i), i.detail ?? "", i.since && aged && !done(i) ? `active for ${duration(nowS - i.since)}` : ""].filter(Boolean).map(esc).join(" &middot; ")}</div></td></tr>`;
+        + `<div style="font-size:12px;color:#6b7280">${[where(i), i.detail ?? "", i.since && aged && !done(i) ? `active for ${duration(nowS - i.since)}` : ""].filter(Boolean).map(esc).join(" &middot; ")}</div>${i.note ? `<div style="font-size:12px;color:#6b7280;font-style:italic">${esc(i.note)}</div>` : ""}</td></tr>`;
     })
     .join("");
   const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif">`
@@ -151,7 +151,7 @@ export function reminderDue(now: Date, at: number, lastDay: string | null, tz?: 
 
 /** Problems that have already been announced and are still there a day later (not ones someone has acknowledged). */
 export function persisting(active: ActiveAlert[], minSeverity: Severity, nowMs: number): ActiveAlert[] {
-  return active.filter((a) => !a.suppressed && !a.heldBy && a.notifiedAt !== null && !a.acknowledged && RANK[a.severity] >= RANK[minSeverity] && a.since * 1000 <= nowMs - REMIND_AFTER_MS);
+  return active.filter((a) => !a.suppressed && !a.heldBy && !a.goneAt && !a.origin?.acknowledged && !a.origin?.goneAt && a.notifiedAt !== null && !a.acknowledged && RANK[a.severity] >= RANK[minSeverity] && a.since * 1000 <= nowMs - REMIND_AFTER_MS);
 }
 
 /** Once a day (at the time set on each email channel) mails whatever is still not fixed. */

@@ -170,7 +170,7 @@ check("permissions: a storage's own entry wins, and a parent only counts when it
 // ===== worse means: announced again =====
 {
   let id = 0; const resolved = [], sent = [], kept = {}, rows = [];
-  const store = { events: { firing: () => rows, insert: () => ++id, resolve: (i) => resolved.push(i), setNotified() {} }, settings: { get: (k, d) => kept[k] ?? d, set: (k, v) => { kept[k] = v; } } };
+  const store = { events: { firing: () => rows, insert: () => ++id, resolve: (i) => resolved.push(i), setNotified() {}, raisedSince: () => [], habit: () => ({ times: 1, typicalSec: null }) }, settings: { get: (k, d) => kept[k] ?? d, set: (k, v) => { kept[k] = v; } } };
   const engine = () => new AlertEngine(store, { emit() {} }, async (n) => { sent.push(n); }, () => ({ confirmPolls: 2, muted: [] }));
   let e = engine();
   const see = (rev, title = "Drive is getting worse") => e.evaluate("Prox", { conditions: [{ key: "drive-growth:X", severity: "warning", title, rev }], down: false, error: null });

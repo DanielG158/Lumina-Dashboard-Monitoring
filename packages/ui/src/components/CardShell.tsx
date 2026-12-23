@@ -3,6 +3,7 @@ import { api, type InstanceUpdate } from "../api";
 import { RemoteView, useLumina } from "../context";
 import { ago, every, summarize } from "../summaries";
 import { instanceDot, isRetrying, isStale, plainError } from "../status";
+import { isKnown } from "../attention";
 import { ask } from "./Dialog";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { HistorySection } from "./charts";
@@ -43,7 +44,11 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
   const maint = remote ? null : maintenanceFor(instance.instanceId);
   const [open, toggle] = useOpen(`lumina:card:${instance.instanceId}`);
   const [busy, setBusy] = useState(false);
-  const alerts = remote ? remote.alerts.map((a) => ({ key: `${a.title}|${a.detail}`, severity: a.severity, title: a.title, detail: a.detail })) : alertsFor(instance.instanceId);
+  const WEIGHT: Record<string, number> = { critical: 0, warning: 1, info: 3 };
+  const alerts = (remote
+    ? remote.alerts.map((a) => ({ key: `${a.title}|${a.detail}`, severity: a.severity, title: a.title, detail: a.detail, known: a.acknowledged === true }))
+    : alertsFor(instance.instanceId).map((a) => ({ key: a.key, severity: a.severity, title: a.origin ? `${a.origin.device}: ${a.origin.title}` : a.title, detail: a.detail, known: isKnown(a) }))
+  ).sort((a, b) => (a.known && a.severity !== "info" ? 2 : WEIGHT[a.severity]) - (b.known && b.severity !== "info" ? 2 : WEIGHT[b.severity])); // worst first, what is known after it, notes last
   const ids = instances.map((i) => i.instanceId);
   const idx = ids.indexOf(instance.instanceId);
 
@@ -130,7 +135,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
       {alerts.length > 0 && (
         <div className="pills">
           {alerts.slice(0, 6).map((a) => (
-            <button key={a.key} className={`pill ${a.severity}`} title={a.detail ?? a.title} onClick={() => go("alerts")}>
+            <button key={a.key} className={`pill ${a.known ? "known" : a.severity}`} title={`${a.known ? "Known: someone acknowledged it. " : ""}${a.detail ?? a.title}`} onClick={() => go("alerts")}>
               <i className={`dot ${a.severity}`} /><span>{a.title}</span>
             </button>
           ))}

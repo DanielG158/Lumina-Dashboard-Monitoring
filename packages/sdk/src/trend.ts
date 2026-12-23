@@ -75,3 +75,23 @@ export const describeRise = (rise: NonNullable<CountTrend["rise"]>) =>
   Object.entries(rise).map(([k, r]) => `${r.from} → ${r.to} ${NAMES[k]?.[r.to === 1 ? 0 : 1] ?? k}`).join(", ");
 /** One announcement a day per drive, however often its counters move on that day. */
 export const riseRev = (t: CountTrend) => new Date(t.riseAt ?? 0).toISOString().slice(0, 10);
+
+/** From this many, a drive's errors are no longer "a few, normal for its age" but a sign that it is wearing out. */
+export const MANY_ERRORS = 10;
+export interface DriveErrors { defects?: number | null; pending?: number | null; uncorrected?: number | null }
+/**
+ * A drive's error counts in words, and what they say about it. Each count is judged by itself: the same sector can turn up in more
+ * than one of them, so adding them would make a drive look worse than it is.
+ */
+export function driveWear(c: DriveErrors): { level: "none" | "few" | "many"; facts: string } {
+  const { defects, pending, uncorrected } = { defects: c.defects ?? 0, pending: c.pending ?? 0, uncorrected: c.uncorrected ?? 0 };
+  const facts = [
+    defects ? `${defects} bad sector${defects === 1 ? "" : "s"} replaced with spares` : null,
+    pending ? `${pending} sector${pending === 1 ? "" : "s"} waiting to be replaced` : null,
+    uncorrected ? `${uncorrected} read${uncorrected === 1 ? "" : "s"} or write${uncorrected === 1 ? "" : "s"} it could not recover` : null,
+  ].filter(Boolean).join(", ");
+  const worst = Math.max(defects, pending, uncorrected);
+  return { level: worst >= MANY_ERRORS ? "many" : worst > 0 ? "few" : "none", facts };
+}
+/** "Powered on 7.3 years", or null when the drive does not say */
+export const driveAge = (hours: number | null | undefined) => (typeof hours === "number" ? `Powered on ${hours < 8766 ? `${Math.max(1, Math.round(hours / 730.5))} month${Math.round(hours / 730.5) > 1 ? "s" : ""}` : `${(hours / 8766).toFixed(1)} years`}` : null);

@@ -129,7 +129,7 @@ export function createEscalation(store: Store, active: () => ActiveAlert[], esca
     const open = new Set(list.map((a) => a.id));
     const kept = done.filter((id) => open.has(id));
     const due = !e.enabled ? [] : list.filter((a) =>
-      a.notifiedAt !== null && !a.suppressed && !a.heldBy && !a.acknowledged && RANK[a.severity] >= RANK[e.minSeverity] && !kept.includes(a.id)
+      a.notifiedAt !== null && !a.suppressed && !a.heldBy && !a.acknowledged && !a.goneAt && !a.origin?.acknowledged && !a.origin?.goneAt && RANK[a.severity] >= RANK[e.minSeverity] && !kept.includes(a.id)
       && !quiet.blocks(a.severity) && nowS - clockStart(a.notifiedAt, a.severity) >= e.afterMinutes * 60);
     if (kept.length !== done.length || due.length) store.settings.set(ESCALATED, [...kept, ...due.map((a) => a.id)]);
     if (!due.length) return;

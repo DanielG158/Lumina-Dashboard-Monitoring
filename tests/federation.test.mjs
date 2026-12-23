@@ -69,7 +69,7 @@ check("anonymous visitors still cannot read it", (await office.api("GET", "/api/
 // home uses the token
 await home.api("PUT", "/api/instances/Office", { body: { config: { url: office.base, label: "Office", token } } });
 check("with the token home connects and lists the office's devices", await until(async () => { const i = await homeInst(); return i.status === "connected" && i.data?.devices?.some((d) => d.name === "Office-UPS" && /ON BATTERY/.test(d.line)); }), JSON.stringify((await homeInst()).data?.devices));
-check("the office's alert appears on home with the office's name", await until(async () => (await home.api("GET", "/api/alerts")).data.active.some((a) => a.instanceId === "Office" && /^Office: UPS is running on battery/.test(a.title) && a.severity === "warning")), JSON.stringify((await home.api("GET", "/api/alerts")).data.active.map((a) => a.title)));
+check("the office's alert appears on home with the office's name", await until(async () => (await home.api("GET", "/api/alerts")).data.active.some((a) => a.instanceId === "Office" && /^Office · Office-UPS: UPS is running on battery/.test(a.title) && a.severity === "warning")), JSON.stringify((await home.api("GET", "/api/alerts")).data.active.map((a) => a.title)));
 check("the token's last use is recorded", (await office.api("GET", "/api/tokens")).data[0].lastUsed !== null);
 
 // a token with full detail: the other Lumina can show each device like its own

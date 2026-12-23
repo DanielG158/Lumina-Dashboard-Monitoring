@@ -44,6 +44,24 @@ export interface AlertCondition {
   detail?: string;
   /** When this changes while the alert is open, the problem got worse: it is announced again as a new alert. */
   rev?: string;
+  /**
+   * Two devices can report the same finding: a disk's bad sectors are seen by the server's iLO and by Proxmox. Findings that share
+   * one of these ids are one problem. Only the one with the highest weight is raised, unless the other one is more serious.
+   */
+  same?: { ids: string[]; weight: number };
+  /** Set by a device that passes on the alerts of others (another Lumina): the device there, and the problem in its own words. */
+  origin?: AlertOrigin;
+}
+
+export interface AlertOrigin {
+  /** the other Lumina's name for its alerts, such as "Office" */
+  site: string;
+  device: string;
+  title: string;
+  /** someone there has said "I know, I'm on it" */
+  acknowledged?: boolean;
+  /** it keeps coming and going there, and has been quiet since this time (seconds) */
+  goneAt?: number;
 }
 
 /** What a reading measures; the Summary page groups readings by it. */
@@ -63,8 +81,11 @@ export interface ModuleInstance {
   poll: () => Promise<unknown>;
   status: () => Promise<ModuleStatus>;
   actions: ModuleAction[];
-  /** Conditions that are firing for the data returned by the latest poll(). */
-  alerts?: (data: any) => AlertCondition[] | { conditions: AlertCondition[]; unknown: string[] };
+  /**
+   * Conditions that are firing for the data returned by the latest poll(). `covered` lists keys that are only another way of saying
+   * something already in the list: an open alert with such a key is closed without announcing that it was fixed.
+   */
+  alerts?: (data: any) => AlertCondition[] | { conditions: AlertCondition[]; unknown: string[]; covered?: string[] };
   /** Numeric samples to keep as history (sparklines). Keys are stable names, values are numbers. */
   metrics?: (data: any) => Record<string, number>;
   /** Every measurement worth a daily lowest, average and highest (for the Summary page). Metrics not listed here are described by the core when it knows them. */

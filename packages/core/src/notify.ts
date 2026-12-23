@@ -28,6 +28,8 @@ export interface NotificationItem {
   instanceId?: string;
   /** the alert's key on its device */
   key?: string;
+  /** how often it comes up, in words */
+  note?: string;
   /** in a digest: the problem has been fixed since */
   fixed?: boolean;
 }

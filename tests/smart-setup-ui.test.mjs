@@ -39,7 +39,7 @@ mkdirSync(bin);
 writeFileSync(join(bin, "reply"), JSON.stringify({ lumina: 1, host: "serverx", drives: [{ via: "direct", device: "/dev/sda", smart: smart("TESTA0000001", 0) }, { via: "direct", device: "/dev/sdb", smart: smart("001730TESTAB        0EHTESTAB", 3) }] }));
 writeFileSync(join(bin, "ssh"), `#!/bin/sh\ncat ${join(bin, "reply")}\n`);
 chmodSync(join(bin, "ssh"), 0o755);
-const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PORT: String(PORT), LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_UI_DIR: ROOT + "/packages/ui/dist" }, stdio: ["ignore", "ignore", "inherit"] });
+const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PORT: String(PORT), LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "0", LUMINA_UI_DIR: ROOT + "/packages/ui/dist" }, stdio: ["ignore", "ignore", "inherit"] });
 const base = `http://127.0.0.1:${PORT}`;
 for (let i = 0; i < 60; i++) { try { if ((await fetch(`${base}/health`)).ok) break; } catch { /* starting */ } await sleep(300); }
 const post = (path, body, cookie) => fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });

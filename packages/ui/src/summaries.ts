@@ -55,8 +55,9 @@ function describe(i: InstanceUpdate, d: Obj): string {
     }
     case "lumina": {
       const dev = (d.devices ?? []) as Obj[];
-      const a = (d.alerts ?? []) as Obj[];
-      return `${dev.filter((x) => x.level === "ok").length}/${dev.length} devices online · ${a.length ? `${a.length} alert${a.length === 1 ? "" : "s"}` : "no alerts"}`;
+      // notes are not counted as alerts, and neither is what someone there already knows about
+      const a = ((d.alerts ?? []) as Obj[]).filter((x) => x.severity !== "info" && !x.acknowledged);
+      return `${dev.filter((x) => x.level === "ok").length}/${dev.length} devices online · ${a.length ? `${a.length} problem${a.length === 1 ? "" : "s"}` : "no problems"}`;
     }
     case "netcheck": {
       const sm = d.summary as Obj | undefined;
@@ -93,9 +94,12 @@ export interface FleetGuest {
   status: string;
   node: string;
   cpu: number;
+  maxcpu: number;
   mem: number;
   maxmem: number;
   uptime: number;
+  /** seconds: since when it is off (0: since before Lumina first looked); null while it runs, undefined from an older Lumina */
+  offSince?: number | null;
   /** from a device that cannot be reached: this is how it looked last time */
   stale: boolean;
 }
@@ -119,7 +123,7 @@ export interface Fleet {
   proxmox: { instanceId: string; node: string; cpu: number; mem: number }[];
   worstStorage: { name: string; node: string; pct: number } | null;
   /** Backup freshness across Proxmox guests that are in a backup job or have backups. */
-  backups: { tracked: number; fresh: number; stale: number; uncovered: number; maxAgeDays: number; oldestDays: number | null } | null;
+  backups: { tracked: number; fresh: number; stale: number; /** of the stale ones: off, so nothing on them changes */ staleOff: number; uncovered: number; maxAgeDays: number; oldestDays: number | null } | null;
   storages: { name: string; node: string; pct: number; used: number; total: number }[];
   /** every iLO, whichever module reads it, so two servers are two rows and not one */
   servers: ServerRow[];
@@ -141,17 +145,17 @@ export function gather(instances: InstanceUpdate[], now = Date.now()): Fleet {
     if (!d || !i.enabled) continue;
     if (old) f.stale.push(i);
     if (i.moduleId === "proxmox") {
-      for (const g of (d.guests ?? []) as Obj[]) if (!g.template) f.guests.push({ instanceId: i.instanceId, vmid: g.vmid, name: g.name, type: g.type, status: g.status, node: g.node, cpu: g.cpu, mem: g.mem, maxmem: g.maxmem, uptime: g.uptime, stale: old });
+      for (const g of (d.guests ?? []) as Obj[]) if (!g.template) f.guests.push({ instanceId: i.instanceId, vmid: g.vmid, name: g.name, type: g.type, status: g.status, node: g.node, cpu: g.cpu ?? 0, maxcpu: g.maxcpu ?? 1, mem: g.mem ?? 0, maxmem: g.maxmem ?? 0, uptime: g.uptime, offSince: g.offSince, stale: old });
       const pol = d.backupPolicy as { maxAgeDays: number; listOk: boolean } | undefined;
       if (!old && pol?.listOk && pol.maxAgeDays > 0) {
-        const b = f.backups ?? { tracked: 0, fresh: 0, stale: 0, uncovered: 0, maxAgeDays: pol.maxAgeDays, oldestDays: null as number | null };
+        const b = f.backups ?? { tracked: 0, fresh: 0, stale: 0, staleOff: 0, uncovered: 0, maxAgeDays: pol.maxAgeDays, oldestDays: null as number | null };
         const nowS = Date.now() / 1000;
         for (const g of (d.guests ?? []) as Obj[]) {
           if (g.template || g.backupExcluded || (g.backupKnown === null && !g.lastBackup)) continue;
           if (g.lastBackup) {
             const days = (nowS - g.lastBackup) / 86400;
             b.tracked += 1;
-            if (days <= pol.maxAgeDays) b.fresh += 1; else b.stale += 1;
+            if (days <= pol.maxAgeDays) b.fresh += 1; else { b.stale += 1; if (g.status !== "running") b.staleOff += 1; }
             b.oldestDays = Math.max(b.oldestDays ?? 0, days);
           } else if (g.backupCovered) { b.tracked += 1; b.stale += 1; }
           else b.uncovered += 1;

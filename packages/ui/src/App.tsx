@@ -20,6 +20,7 @@ import { MaintenancePage } from "./pages/MaintenancePage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { Overview } from "./pages/Overview";
 import { SettingsPage } from "./pages/SettingsPage";
+import { sortOut } from "./attention";
 import { applyTheme } from "./theme";
 import "./styles.css";
 
@@ -172,7 +173,7 @@ export function App() {
     if (tab === "tv") (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<typeof lock> } }).wakeLock?.request("screen").then((l) => { lock = l; }).catch(() => undefined);
     return () => { document.body.classList.remove("kiosk"); void lock?.release().catch(() => undefined); };
   }, [tab]);
-  useEffect(() => { const n = alerts.active.filter((a) => !a.suppressed).length; document.title = n ? `(${n}) Lumina` : "Lumina"; }, [alerts.active]);
+  useEffect(() => { const n = sortOut(alerts.active).problem.length; document.title = n ? `(${n}) Lumina` : "Lumina"; }, [alerts.active]);
 
   const go = useCallback((t: string, keepScroll = false) => {
     const apply = () => { location.hash = `#/${t}`; setTab(t.split("/")[0] as Tab); if (!keepScroll) window.scrollTo({ top: 0 }); };
@@ -238,7 +239,8 @@ export function App() {
     return <div className="authscreen"><LoginDialog notice="Sign in to view this dashboard." onClose={() => undefined} onDone={() => void reloadAuth()} /></div>;
   }
 
-  const live = alerts.active.filter((a) => !a.suppressed);
+  // the badge counts what nobody has reacted to yet; notes and known problems are on the page itself
+  const live = sortOut(alerts.active).problem;
   const crit = live.filter((a) => a.severity === "critical").length;
   const tabs: [Tab, string][] = [["overview", "Overview"], ["instances", "Devices"], ["alerts", "Alerts"], ["summary", "Summary"], ["energy", "Energy"], ["network", "Network"], ["maintenance", "Maintenance"]];
   if (auth.user || auth.openAccess) tabs.push(["settings", "Settings"]);
@@ -260,7 +262,7 @@ export function App() {
                   <Icon name={NAV_ICON[id] ?? "default"} size={17} />
                   <span className="nav-label">{label}</span>
                   {tab === id && <span className="nav-ink" aria-hidden="true" />}
-                  {id === "alerts" && live.length > 0 && <span className={`badge ${crit ? "" : "warn"}`}>{live.length}</span>}
+                  {id === "alerts" && live.length > 0 && <span className={`badge ${crit ? "" : "warn"}`} title={`${live.length} problem${live.length === 1 ? "" : "s"} nobody has acknowledged`}>{live.length}</span>}
                   {id === "maintenance" && (maintenance?.active.length ?? 0) > 0 && <span className="badge" style={{ background: "var(--accent)", color: "var(--on-accent)" }}>on</span>}
                 </button>
               ))}

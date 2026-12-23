@@ -81,6 +81,8 @@ export interface SmartDrive {
   via: string;
   device: string;
   serial: string | null;
+  /** the drive's world-wide name as plain hex ("500003999879d15d"): Proxmox knows SAS drives by it instead of by their serial number */
+  wwn: string | null;
   model: string | null;
   protocol: "SAS" | "ATA" | "NVMe" | null;
   /** the drive's own verdict; false means it says it is failing */
@@ -108,6 +110,24 @@ const n = (v: unknown): number | null => {
 };
 const tb = (bytes: number | null) => (bytes === null ? null : Math.round((bytes / 1e12) * 10) / 10);
 
+/** "0x500003999879D15D" (SAS), or the three numbers smartctl splits a SATA drive's name into, as plain lower-case hex. */
+export function wwnOf(j: Obj): string | null {
+  const lu = /^(?:0x)?([0-9a-f]{16})$/i.exec(String(j.logical_unit_id ?? "").trim())?.[1];
+  if (lu) return lu.toLowerCase();
+  const w = j.wwn as Obj | undefined;
+  if (!w || ![w.naa, w.oui, w.id].every((x) => typeof x === "number")) return null;
+  const hex = `${w.naa.toString(16)}${w.oui.toString(16).padStart(6, "0")}${w.id.toString(16).padStart(9, "0")}`;
+  return hex.length === 16 ? hex : null;
+}
+
+/** The names one physical disk goes by, for telling that two devices are talking about the same one. */
+export function diskIds(kind: string, d: { serial?: string | null; wwn?: string | null }): string[] {
+  const wwn = /^(?:0x)?([0-9a-f]{16})$/i.exec(String(d.wwn ?? "").trim())?.[1]?.toLowerCase();
+  const serial = normSerial(String(d.serial ?? "").trim().split(/\s{2,}/)[0]).replace(/^0X/, "").toLowerCase();
+  // short or made-up serial numbers ("unknown", "0", "N/A") would match drives that have nothing to do with each other
+  return [...new Set([wwn, serial.length >= 6 && !/^(unknown|none|n\/a|0+|x+|serial.*)$/.test(serial) ? serial : null].filter((x): x is string => !!x))].map((x) => `${kind}:${x}`);
+}
+
 /** One `smartctl -j -a` reply, for SAS/SCSI, SATA and NVMe drives. */
 export function parseSmartctl(j: Obj, via = "direct", device = ""): SmartDrive {
   const proto = String(j.device?.protocol ?? "").toUpperCase();
@@ -116,7 +136,7 @@ export function parseSmartctl(j: Obj, via = "direct", device = ""): SmartDrive {
   const product = j.scsi_product ?? j.product ?? null;
   const model = (j.model_name ?? j.scsi_model_name ?? ([vendor, product].filter(Boolean).join(" ") || null)) as string | null;
   const out: SmartDrive = {
-    via, device, serial: j.serial_number ? String(j.serial_number).trim() : null, model: model ? String(model).trim() : null, protocol,
+    via, device, serial: j.serial_number ? String(j.serial_number).trim() : null, wwn: wwnOf(j), model: model ? String(model).trim() : null, protocol,
     passed: typeof j.smart_status?.passed === "boolean" ? j.smart_status.passed : null,
     powerOnHours: n(j.power_on_time?.hours),
     tempC: ((t) => (t !== null && t > 0 && t < 120 ? t : null))(n(j.temperature?.current)),

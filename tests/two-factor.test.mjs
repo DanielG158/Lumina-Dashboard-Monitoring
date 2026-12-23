@@ -19,7 +19,7 @@ check("a code of another time is refused", matchStep(base32(Buffer.from("1234567
 
 const port = 3976;
 const dir = mkdtempSync(join(tmpdir(), "lumina-2fa-"));
-const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(port), LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0" }, stdio: "ignore" });
+const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(port), LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "0" }, stdio: "ignore" });
 const base = `http://127.0.0.1:${port}`;
 await until(async () => { try { return (await fetch(`${base}/health`)).ok; } catch { return false; } }, 20000);
 

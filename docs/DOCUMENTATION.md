@@ -92,20 +92,26 @@ commands are never retried.
 
 | Module | Alerts | Chart metrics |
 |---|---|---|
-| Proxmox | node offline, node memory over 95%, quorum lost, storage over 90% / 97% or unavailable, disk SMART failing, SSD worn out, a guest that was running stops unexpectedly, backup failed or warned in the last day | CPU, memory and root disk per node, running/total guests, storage use |
+| Proxmox | node offline, node memory over 95%, quorum lost, storage over 90% / 97% or unavailable, disk SMART failing, a disk that is wearing out (10 or more bad, waiting or unreadable sectors; fewer is a note) or getting worse, SSD worn out, a guest that stops by itself (a note when Proxmox's task list says who stopped it), backup failed or warned in the last day | CPU, memory and root disk per node, running/total guests, storage use |
 | iLO | server health not OK, powered off, CPU/memory health, temperature at 90% / 100% of its limit, fan or PSU fault, RAID controller or drive fault or over 55 degrees, a RAID volume that is degraded, failed or rebuilding, DIMM fault, iLO self-test failed, warning/critical hardware log entries in the last 3 days | power draw, hottest and inlet temperature, average fan speed, hottest drive |
 | apcupsd | communication lost, on battery, battery low, replace battery, load 85% or more, self-test failed | load, battery, runtime, input voltage, estimated watts |
 | Uptime Kuma | monitor down, certificate expiring or expired | monitors up/down, average and per-monitor response time |
 | Cloudflare | tunnel down, degraded or reconnecting again and again; a hostname not resolving, answering with HTTP 5xx or not answering; a certificate expiring (14 and 3 days); dynamic DNS failing; 10 or more refused Access logins in an hour | healthy/total tunnels, connections per tunnel, hostnames up, days until the soonest certificate expires, refused Access logins |
 
-Every instance also gets an **unreachable** alert after 3 failed polls in a row. A stop you trigger from Lumina is not "unexpected".
+Every instance also gets an **unreachable** alert after 3 failed polls in a row that together span at least 60 seconds (`LUMINA_DOWN_AFTER_SECONDS` changes that). Until then the device is shown as "retrying". A stop you trigger from Lumina is not "unexpected".
+
+**Guests that are off.** Lumina remembers since when each guest is off, also across its own restarts. A guest that stops by itself is a warning for up to a week. One that somebody stopped (Proxmox's task list has a stop or shutdown task for it) is a note for a day, with who did it for signed-in users. After that it is simply off, and the alert ends without a "fixed" message. A guest that is switched off for its own backup is not reported. The Overview names only guests that stopped in the last two days; the others are one line ("19 are off, as usual").
 
 ## 4. Alerts and notifications
 
 - An alert is raised when a condition is seen on **2 polls in a row** (adjustable, Settings, General) and resolved when it has gone for 2.
+- **Comes and goes.** The 4th time the same alert is raised within an hour, the message says so, and the alert then stays open until it has been away for 15 minutes. While it is away it is marked "quiet since …" and does not set the headline. The history keeps the time it really ended.
+- **Told once.** Conditions can be marked as the same finding (`same` in the SDK). The iLO's and Proxmox's view of one disk share its world-wide name or serial number; the iLO's is raised because it knows the bay, unless Proxmox's is more serious. A summary whose cause is already listed is left out (`covered`), and an open alert that turns out to be one is closed without a "fixed" message. Another Lumina is told about these too, so it does not call them fixed either.
+- **Habit.** `GET /api/alerts` gives each active alert `habit`: how often it was raised in the last 30 days and how long it usually lasted. Messages mention it from the third time on. `GET /api/alerts/noisy` lists the alerts that come up most often.
+- **Problems, known problems and notes.** The headline, the badge on *Alerts*, the browser tab and the colour of a tile follow only critical and warning alerts that nobody has acknowledged and that are there right now. Acknowledged ones are listed as *Known*, info alerts as *Notes*.
 - Alerts that were active survive a restart without re-notifying. Disabling or removing an instance closes its alerts quietly.
 - Several alerts from one poll go out as one message. **Mute** (operator or admin) stops raising and notifying a given alert; unmute in the Alerts tab.
-- Active alerts show on the instance card, the Overview ("Needs attention"), the Alerts tab (with history) and in the browser tab title, e.g. `(2) Lumina`.
+- Active alerts show on the instance card (worst first), the Overview ("Needs attention"), the Alerts tab (with history) and in the browser tab title, e.g. `(2) Lumina`.
 
 Notification channels (Settings, Notifications, admin only): **Email (SMTP)**, **Discord**, **Slack**, **Telegram**, **ntfy** (push to the ntfy phone app,
 iOS and Android), and a **generic webhook** (JSON). Each channel has a minimum severity (everything, warnings and up, critical only),
@@ -145,8 +151,8 @@ so a restart never repeats the email. The minimum severity of the channel decide
 failed parts). Problems inside a maintenance window are left out of the reminder. The SMTP password is stored encrypted.
 
 **Acknowledge.** On the Alerts page an operator or admin can pick *Acknowledge…* on an active problem (for 4 hours, 24 hours, 7 days, or until it is fixed). It
-means "I know, I'm on it": the daily reminder emails skip that problem until the time is up, the problem stays listed with who acknowledged it, and
-nothing else changes. The alert is still raised on other channels as before, and when it is fixed the "Fixed" message is still sent. *Undo acknowledge* brings
+means "I know, I'm on it": the problem moves to *Known*, it no longer sets the headline, the badge or the colour of its tile, and the daily reminder emails
+skip it until the time is up. A linked Lumina sees that it is acknowledged and stays calm about it as well. The alert is still raised on other channels as before, and when it is fixed the "Fixed" message is still sent. *Undo acknowledge* brings
 the reminders back. An acknowledgement ends by itself when the problem is fixed. Anonymous viewers see that an alert is acknowledged but not by whom.
 
 ## 4b. Maintenance, scheduled actions, backup age and storage forecast
@@ -284,9 +290,9 @@ each instance card has a **History** section with a metric picker and 1 h / 6 h 
 
 | Tab | What it is |
 |---|---|
-| **Overview** | The wall display. A status banner, up to 8 key tiles (devices online, active alerts, guests running, host load, server power, UPS, monitors, tunnels, fullest storage), every VM and container as a chip, every monitor, storage bars, alerts, devices, recent activity. It fits one screen and picks the largest text size that fits |
+| **Overview** | The wall display. A status banner, up to six key tiles, the VMs and containers (counts, what stopped lately, the busiest ones), monitors, storage bars, alerts, devices, recent activity. It fits one screen and picks the largest text size that fits, for each column by itself |
 | **Devices** | One card per module instance, collapsed to a single summary line. Open a card for full detail and history. Buttons (by role): refresh, pause/resume, move, edit, remove. Admins add devices here |
-| **Alerts** | Active alerts, muted alerts, history |
+| **Alerts** | Open problems (worst first), known ones, notes, what comes up most often, muted alerts, history |
 | **Energy** | kWh and cost for today, yesterday, 7 and 30 days and the billing cycle, a bar chart, where the power goes, a typical day, and (admins) all the price settings |
 | **Maintenance** | Start or schedule maintenance windows; scheduled actions |
 | **Settings** | General (public viewing, timeout, alert confirmation, history length), Server and HTTPS, Notifications, Users, Backup and restore, My account |
@@ -309,7 +315,7 @@ Nothing is limited to one Proxmox node or one iLO.
 - **Overview, Proxmox:** with two or more nodes the *Host load* tile shows the average and names the busiest node, and its colour follows the worst node, not the average. A **Hosts** panel lists each node with CPU, RAM and guests running. Stopped guests, and storage rows, name the node they belong to. A stopped guest only shows as a crash if its own host raised the alert, so two hosts that both have a VM 101 are not confused.
 - **Overview, iLO:** with two or more servers the *Server power* tile adds up the draw and names any server that is unhealthy or off. A **Servers** panel lists each one (power, inlet temperature, health). Both iLO modules (Redfish and SNMP) count. With one server nothing changes.
 - **On a small TV** the wall display still fits on one screen; the new panels give way last, after the text shrinks and the alert list is shortened.
-- **Devices:** with four or more devices a bar appears with a search box, one chip per kind of module with its count, a *Needs attention* chip (an instance that is unreachable or has an alert), and *Collapse all* / *Expand all*. Moving a card up or down moves it in the full list even while a filter is on.
+- **Devices:** with four or more devices a bar appears with a search box, one chip per kind of module with its count, a *Needs attention* chip (an instance that is unreachable or has a problem nobody has acknowledged), and *Collapse all* / *Expand all*. Moving a card up or down moves it in the full list even while a filter is on.
 - **Adding:** a new instance starts with a free name ("HPE iLO (4 and 5)", then "... 2") so a second server is one click.
 
 ## 8. Install and operate

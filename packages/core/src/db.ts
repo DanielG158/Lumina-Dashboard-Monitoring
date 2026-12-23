@@ -143,6 +143,7 @@ export function openDb(path: string) {
     );
     CREATE INDEX IF NOT EXISTS events_state ON events(state);
     CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+    CREATE INDEX IF NOT EXISTS events_key ON events(instance_id, key, ts);
     CREATE TABLE IF NOT EXISTS channels (
       id           INTEGER PRIMARY KEY AUTOINCREMENT,
       name         TEXT NOT NULL,
@@ -481,7 +482,22 @@ export function openDb(path: string) {
         Number(db.prepare("INSERT INTO events (ts, instance_id, key, severity, title, detail, state, notified) VALUES (?, ?, ?, ?, ?, ?, 'firing', ?)")
           .run(now(), e.instanceId, e.key, e.severity, e.title, e.detail, e.notified === false ? 0 : 1).lastInsertRowid),
       setNotified: (id: number) => db.prepare("UPDATE events SET notified = 1 WHERE id = ?").run(id),
-      resolve: (id: number) => db.prepare("UPDATE events SET state = 'resolved', resolved_ts = ? WHERE id = ?").run(now(), id),
+      /** `at` (seconds) when the problem ended earlier than now */
+      resolve: (id: number, at?: number) => db.prepare("UPDATE events SET state = 'resolved', resolved_ts = ? WHERE id = ?").run(Math.round(at ?? now()), id),
+      /** when each alert was raised since a time, oldest first (to notice one that keeps coming and going) */
+      raisedSince: (since: number) => db.prepare("SELECT instance_id AS instanceId, key, ts FROM events WHERE ts > ? ORDER BY ts").all(since) as { instanceId: string; key: string; ts: number }[],
+      /** how often one alert was raised since a time (this time included), and how long it usually lasted in seconds (null: it never ended) */
+      habit: (instanceId: string, key: string, since: number): { times: number; typicalSec: number | null } => {
+        const rows = db.prepare("SELECT ts, resolved_ts AS end FROM events WHERE instance_id = ? AND key = ? AND ts > ? ORDER BY ts DESC LIMIT 500").all(instanceId, key, since) as { ts: number; end: number | null }[];
+        const took = rows.filter((r) => r.end !== null).map((r) => Math.max(0, (r.end as number) - r.ts)).sort((a, b) => a - b);
+        return { times: rows.length, typicalSec: took.length ? took[Math.floor((took.length - 1) / 2)] : null };
+      },
+      /** the alerts raised most often since a time, with how long they usually lasted: the ones worth muting, fixing or loosening */
+      noisiest: (since: number, limit: number) => {
+        const rows = db.prepare("SELECT instance_id AS instanceId, key, COUNT(*) AS times, MAX(ts) AS last FROM events WHERE ts > ? GROUP BY instance_id, key HAVING COUNT(*) > 2 ORDER BY times DESC, last DESC LIMIT ?").all(since, limit) as { instanceId: string; key: string; times: number; last: number }[];
+        const newest = db.prepare("SELECT title, severity FROM events WHERE instance_id = ? AND key = ? ORDER BY id DESC LIMIT 1");
+        return rows.map((r) => ({ ...r, ...(newest.get(r.instanceId, r.key) as { title: string; severity: EventRow["severity"] }) }));
+      },
       firing: () => (db.prepare("SELECT * FROM events WHERE state = 'firing' ORDER BY ts DESC").all() as RawEvent[]).map(toEvent),
       recent: (limit: number) => (db.prepare("SELECT * FROM events ORDER BY id DESC LIMIT ?").all(limit) as RawEvent[]).map(toEvent),
       purge: (before: number) => db.prepare("DELETE FROM events WHERE state = 'resolved' AND ts < ?").run(before),

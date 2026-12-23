@@ -15,7 +15,7 @@ export interface RemoteDevice { name: string; moduleId: string; status: string; 
 /** A device of the other Lumina with everything its own card needs; only present when the token allows full detail. */
 export interface RemoteInstance { instanceId: string; moduleId: string; status: string; enabled: boolean; error: string | null; at: number | null; intervalMs: number; data: unknown }
 
-export interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number; rev?: string }
+export interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number; rev?: string; acknowledged?: boolean; goneAt?: number }
 
 /** One line about a device on the other Lumina, in the same words that Lumina's own cards use. */
 export function describe(i: Obj): string {
@@ -56,14 +56,15 @@ const levelOf = (i: Obj): RemoteDevice["level"] => {
 };
 
 /** Turns the other Lumina's answers into what this card shows. Devices that are themselves remote Luminas are left out so two servers watching each other cannot echo alerts back and forth. */
-export function digest(instances: Obj[], alerts: Obj): { devices: RemoteDevice[]; alerts: RemoteAlert[] } {
+export function digest(instances: Obj[], alerts: Obj): { devices: RemoteDevice[]; alerts: RemoteAlert[]; covered: { instanceId: string; key: string }[] } {
   const own = instances.filter((i) => i.moduleId !== "lumina");
   const skip = new Set(instances.filter((i) => i.moduleId === "lumina").map((i) => String(i.instanceId)));
   const devices = own.map((i) => ({ name: String(i.instanceId), moduleId: String(i.moduleId), status: String(i.status), line: describe(i), level: levelOf(i) }));
   const list = ((alerts?.active ?? []) as Obj[])
     .filter((a) => !a.suppressed && !skip.has(String(a.instanceId)))
-    .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0, ...(typeof a.rev === "string" ? { rev: a.rev } : {}) }));
-  return { devices, alerts: list };
+    .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0, ...(typeof a.rev === "string" ? { rev: a.rev } : {}), ...(a.acknowledged ? { acknowledged: true } : {}), ...(typeof a.goneAt === "number" ? { goneAt: a.goneAt } : {}) }));
+  const covered = ((alerts?.covered ?? []) as Obj[]).filter((c) => !skip.has(String(c.instanceId))).map((c) => ({ instanceId: String(c.instanceId), key: String(c.key) }));
+  return { devices, alerts: list, covered };
 }
 
 /** The other Lumina's devices as they are, so this Lumina can draw their cards. Remote Luminas are left out for the same reason as in digest(). */
@@ -79,7 +80,7 @@ export default defineModule<Config>({
   description: "Shows the devices and alerts of a Lumina running somewhere else (an office, a second site), read-only.",
   fields: [
     { key: "url", label: "Address of the other Lumina", type: "text", required: true, placeholder: "https://192.168.2.20" },
-    { key: "label", label: "Name for its alerts", type: "text", placeholder: "Office", help: "Shown in front of its alerts here, for example \"Office: Drive 1I:3:4 is Critical\"." },
+    { key: "label", label: "Name for its alerts", type: "text", placeholder: "Office", help: "Shown in front of its alerts here, for example \"Office · Server 2: Power supply Bay 1 has a problem\"." },
     {
       key: "token",
       label: "Access token",
@@ -122,12 +123,18 @@ export default defineModule<Config>({
       async status() {
         return healthy ? "connected" : "disconnected";
       },
-      alerts(d: { label: string; devices: RemoteDevice[]; alerts: RemoteAlert[] }) {
+      alerts(d: { label: string; devices: RemoteDevice[]; alerts: RemoteAlert[]; covered?: { instanceId: string; key: string }[] }) {
         const out: AlertCondition[] = [];
         for (const a of d.alerts) {
-          out.push({ key: `remote:${a.instanceId}:${a.key}`, severity: a.severity, title: `${d.label}: ${a.title}`, detail: [a.instanceId, a.detail].filter(Boolean).join(" · "), rev: a.rev });
+          // "Office · Prox-4: Drive in bay 3 is wearing out": two servers there can have a bay 3
+          const place = a.title.includes(a.instanceId) ? d.label : `${d.label} · ${a.instanceId}`;
+          out.push({
+            key: `remote:${a.instanceId}:${a.key}`, severity: a.severity, title: `${place}: ${a.title}`, detail: a.detail ?? undefined, rev: a.rev,
+            origin: { site: d.label, device: a.instanceId, title: a.title, ...(a.acknowledged ? { acknowledged: true } : {}), ...(a.goneAt ? { goneAt: a.goneAt } : {}) },
+          });
         }
-        return out;
+        // what the other one no longer lists because another alert there says the same is not fixed, so it is not called that here
+        return { conditions: out, unknown: [], covered: (d.covered ?? []).map((c) => `remote:${c.instanceId}:${c.key}`) };
       },
       metrics(d: { devices: RemoteDevice[]; alerts: RemoteAlert[] }) {
         return {

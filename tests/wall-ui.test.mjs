@@ -33,7 +33,7 @@ const pve = https.createServer({ key: readFileSync(join(dir, "k.pem")), cert: re
 }).listen(0, "127.0.0.1");
 await new Promise((r) => pve.once("listening", r));
 
-const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(PORT), LUMINA_DATA: join(dir, "data"), LUMINA_TLS: "off", LOG_LEVEL: "silent", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_UI_DIR: ROOT + "/packages/ui/dist" }, stdio: ["ignore", "ignore", "inherit"] });
+const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(PORT), LUMINA_DATA: join(dir, "data"), LUMINA_TLS: "off", LOG_LEVEL: "silent", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "20", LUMINA_UI_DIR: ROOT + "/packages/ui/dist" }, stdio: ["ignore", "ignore", "inherit"] });
 await until(async () => { try { return (await fetch(`${base}/health`)).ok; } catch { return false; } });
 const api = async (method, path, body) => { const r = await fetch(base + path, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), origin: base }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, data: await r.json().catch(() => null) }; };
 const skipped = await api("POST", "/api/auth/skip-setup", { setupCode: readFileSync(join(dir, "data", "setup-code"), "utf8").trim() });
@@ -91,9 +91,11 @@ await until(async () => (await state()).status === "connected", 10000);
 broken = true;
 await until(async () => (await state()).status === "degraded", 15000);
 await page.waitForTimeout(700);
+check("one missed check does not change the headline yet", !/retrying/.test(await page.locator(".banner h1").innerText()), await page.locator(".banner h1").innerText());
+await until(async () => /retrying/.test(await page.locator(".banner h1").innerText()) || (await state()).status === "disconnected", 15000);
 const amber = await page.locator(".banner").getAttribute("class");
-check("a single missed check turns the banner amber, not red", /warning/.test(amber) && /retrying/.test(await page.locator(".banner h1").innerText()), `${amber}: ${await page.locator(".banner h1").innerText()}`);
-await until(async () => (await state()).status === "disconnected", 30000);
+check("missing checks for a moment turns the banner amber, not red", /warning/.test(amber) && /retrying/.test(await page.locator(".banner h1").innerText()), `${amber}: ${await page.locator(".banner h1").innerText()}`);
+await until(async () => (await state()).status === "disconnected", 45000);
 await page.waitForTimeout(1500);
 check("then the banner is red and names the device", /critical/.test(await page.locator(".banner").getAttribute("class")) && /Rack-PVE unreachable/.test(await page.locator(".banner h1").innerText()), await page.locator(".banner h1").innerText());
 text = await page.locator("body").innerText();

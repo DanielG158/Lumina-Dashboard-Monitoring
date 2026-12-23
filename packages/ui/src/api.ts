@@ -41,8 +41,10 @@ export interface InstanceUpdate {
   protected?: boolean;
   /** the device this one sits behind (its alerts are held back while that one is down) */
   dependsOn?: string | null;
+  /** when the current run of failed polls began (ms); null while it answers */
+  failingSince?: number | null;
   /** set on the cards a linked Lumina draws for its devices */
-  remote?: { label: string; alerts: { severity: string; title: string; detail: string | null }[] };
+  remote?: { label: string; alerts: { severity: string; title: string; detail: string | null; acknowledged?: boolean }[] };
 }
 
 export interface ActiveAlert {
@@ -64,7 +66,18 @@ export interface ActiveAlert {
   heldBy?: string | null;
   /** waiting a moment to see whether the device it depends on (this name) is down */
   waitingFor?: string | null;
+  /** it keeps coming and going: how often within the last hour (0: it does not) */
+  flaps?: number;
+  /** (one that keeps coming and going) not there at the moment, since this time in seconds */
+  goneAt?: number | null;
+  /** passed on by another Lumina: the device there, and the problem in its own words */
+  origin?: { site: string; device: string; title: string; acknowledged?: boolean; goneAt?: number };
+  /** how often it came up lately, and how long it usually lasted */
+  habit?: { times: number; typicalSec: number | null; days: number };
 }
+
+/** One of the alerts that come up most often. */
+export interface NoisyAlert { instanceId: string; key: string; title: string; severity: Severity; times: number; last: number; typicalSec: number | null }
 
 export interface SpeedResult { id: number; instanceId: string; ts: number; downMbps: number | null; upMbps: number | null; latencyMs: number | null; error: string | null }
 
@@ -357,6 +370,7 @@ export const api = {
     for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== "") p.set(k, String(v));
     return req<{ events: EventRow[]; hasMore: boolean; total: number; instances: string[] }>(`/alerts/history?${p}`);
   },
+  noisyAlerts: (days = 30) => req<{ days: number; total: number; list: NoisyAlert[] }>(`/alerts/noisy?days=${days}`),
   mute: (key: string, instanceId?: string, hours?: number | null) => req("/alerts/mute", json("POST", { key, instanceId, hours })),
   acknowledge: (key: string, instanceId: string, hours: number | null) => req("/alerts/ack", json("POST", { key, instanceId, hours })),
   unacknowledge: (key: string, instanceId: string) => req(`/alerts/ack?key=${enc(key)}&instanceId=${enc(instanceId)}`, { method: "DELETE" }),

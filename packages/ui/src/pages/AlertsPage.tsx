@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type EventRow } from "../api";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, type ActiveAlert, type EventRow, type NoisyAlert } from "../api";
 import { useLumina } from "../context";
 import { ago, every } from "../summaries";
 import { ask } from "../components/Dialog";
+import { Section } from "../components/Section";
+import { habitOf, isKnown, placeOf, quietSince, sortOut, span, titleOf } from "../attention";
 import { humanKey, plainDetail, press } from "../status";
 
 const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -32,14 +34,57 @@ export function AlertsPage() {
   const acknowledge = (list: typeof active, v: string) => act("ack", async () => { for (const a of list) await api.acknowledge(a.key, a.instanceId, v === "fixed" ? null : Number(v)); });
   const ackOptions = <><option value="">Acknowledge…</option><option value="4">for 4 hours</option><option value="24">for 24 hours</option><option value="168">for 7 days</option><option value="fixed">until it is fixed</option></>;
   const muteOptions = <><option value="">Mute…</option><option value="1">for 1 hour</option><option value="24">for 24 hours</option><option value="168">for 7 days</option><option value="forever">until unmuted</option></>;
-  const titleOf = (key: string) => recent.find((e) => e.key === key)?.title ?? humanKey(key);
+  const mutedTitle = (key: string) => recent.find((e) => e.key === key)?.title ?? humanKey(key);
+  const groups = useMemo(() => sortOut(active), [active]);
+  const open = [...groups.problem, ...groups.away];
+
+  /** what else there is to know about one alert, as small tags after its title */
+  const tags = (a: ActiveAlert): ReactNode => {
+    const t = (text: string, title: string) => <span key={text} className="tag" style={{ marginLeft: 6 }} title={title}>{text}</span>;
+    return [
+      a.suppressed && t("in maintenance", "Notifications are muted while a maintenance window is open"),
+      a.heldBy && t(`held back: ${a.heldBy} is down`, "Nobody is notified while the device this one depends on is down. If it is still broken once that one is back, it is reported then."),
+      a.waitingFor && t(`checking ${a.waitingFor} first`, "Lumina waits a moment to see whether the device this one depends on is down too, before telling anyone"),
+      a.flaps ? t("comes and goes", `It came up ${a.flaps} times within an hour. It is announced once and stays listed until it has been quiet for 15 minutes.`) : null,
+      quietSince(a) && t(`quiet since ${when(quietSince(a) as number)}`, "It is not there at the moment"),
+      a.acknowledged && t(`acknowledged${a.acknowledged.by ? ` by ${a.acknowledged.by}` : ""}${a.acknowledged.until ? `, until ${when(a.acknowledged.until)}` : ", until fixed"}`, "It no longer sets the headline and the badge, and the daily reminder emails skip it"),
+      !a.acknowledged && a.origin?.acknowledged && t(`acknowledged at ${a.origin.site}`, "Someone said on the other Lumina that they know about it"),
+    ];
+  };
+  const table = (rows: ActiveAlert[], what: string) => (
+    <div className="table-wrap">
+      <table className="stacked alerts">
+        <colgroup>{L.can.operate && <col className="c-pick" />}<col className="c-mark" /><col /><col className="c-where" /><col className="c-since" />{L.can.operate && <col className="c-act" />}</colgroup>
+        <thead><tr>{L.can.operate && <th><input type="checkbox" aria-label={`Select all ${what}`} checked={rows.every((a) => picked.includes(a.id))} onChange={(e) => { const ids = rows.map((a) => a.id); setPicked((p) => [...p.filter((x) => !ids.includes(x)), ...(e.target.checked ? ids : [])]); }} /></th>}<th></th><th>Problem</th><th>Where</th><th>Since</th>{L.can.operate && <th className="num">Actions</th>}</tr></thead>
+        <tbody>
+          {rows.map((a) => (
+            <tr key={a.id}>
+              {L.can.operate && <td><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
+              <td><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
+              <td style={{ whiteSpace: "normal" }}><b>{titleOf(a)}</b>{tags(a)}{a.detail && <div className="sub" title={a.detail}>{plainDetail(a.detail)}</div>}{habitOf(a) && <div className="sub habit">{habitOf(a)}</div>}</td>
+              <td data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{placeOf(a)}</span></td>
+              <td className="sub" data-label="Since">{ago(a.since * 1000)}</td>
+              {L.can.operate && <td><div className="actions">
+                {a.acknowledged
+                  ? <button className="btn sm" disabled={busy === a.key} title="Count it as open again, and send the daily reminders for it" onClick={() => act(a.key, () => api.unacknowledge(a.key, a.instanceId))}>Undo acknowledge</button>
+                  : a.severity !== "info" && <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy === a.key} aria-label={`Acknowledge ${a.title}`} title="Say you know about it: it moves to Known, no longer turns the Overview red, and the daily reminder emails skip it. You are still told when it is fixed."
+                      onChange={(e) => { const v = e.target.value; if (v) void act(a.key, () => api.acknowledge(a.key, a.instanceId, v === "fixed" ? null : Number(v))); }}>
+                      {ackOptions}
+                    </select>}
+                <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy !== null} aria-label={`Mute ${a.title}`} title={`Stop raising and notifying about this on ${a.instanceId}`} onChange={(e) => { if (e.target.value) void mute([a], e.target.value); }}>{muteOptions}</select></div></td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <div className="stack">
-      <div className="page-title"><h1>Alerts</h1><span className="grow" /><span className="sub">Checked every poll; a problem must persist for a couple of polls before it is raised.</span></div>
+      <div className="page-title"><h1>Alerts</h1><span className="grow" /><span className="sub">A problem is raised once it lasts, not at the first bad reading.</span></div>
 
       <section className="panel">
-        <div className="panel-head"><h2>Active <span className="tag">{active.length}</span></h2></div>
+        <div className="panel-head"><h2>Open <span className="tag">{open.length}</span></h2>{open.length > 0 && L.can.operate && <span className="meta">Acknowledge what you know about: it moves to Known and stops turning the Overview red</span>}</div>
         {L.can.operate && chosen.length > 0 && (
           <div className="row bulk">
             <b>{chosen.length} selected</b>
@@ -50,34 +95,12 @@ export function AlertsPage() {
         )}
         {L.loaded.alerts !== "ok" && active.length === 0 ? (
           <div className="empty">{L.loaded.alerts === "failed" ? "Alerts could not be loaded. Lumina keeps trying." : "Loading alerts…"}</div>
-        ) : active.length === 0 ? (
-          <div className="empty"><span className="dot up" style={{ marginRight: 8 }} />All clear — nothing needs attention.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="stacked">
-              <thead><tr>{L.can.operate && <th><input type="checkbox" aria-label="Select all problems" checked={chosen.length === active.length} onChange={(e) => setPicked(e.target.checked ? active.map((a) => a.id) : [])} /></th>}<th></th><th>Problem</th><th>Where</th><th>Since</th>{L.can.operate && <th className="num">Actions</th>}</tr></thead>
-              <tbody>
-                {active.map((a) => (
-                  <tr key={a.id}>
-                    {L.can.operate && <td><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
-                    <td><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
-                    <td style={{ whiteSpace: "normal" }}><b>{a.title}</b>{a.suppressed && <span className="tag" style={{ marginLeft: 6 }}>in maintenance</span>}{a.heldBy && <span className="tag" style={{ marginLeft: 6 }} title="Nobody is notified while the device this one depends on is down. If it is still broken once that one is back, it is reported then.">{`held back: ${a.heldBy} is down`}</span>}{a.waitingFor && <span className="tag" style={{ marginLeft: 6 }} title="Lumina waits a moment to see whether the device this one depends on is down too, before telling anyone">{`checking ${a.waitingFor} first`}</span>}{a.acknowledged && <span className="tag" style={{ marginLeft: 6 }} title="Daily reminder emails skip this problem">{`acknowledged${a.acknowledged.by ? ` by ${a.acknowledged.by}` : ""}${a.acknowledged.until ? `, until ${when(a.acknowledged.until)}` : ", until fixed"}`}</span>}{a.detail && <div className="sub" title={a.detail}>{plainDetail(a.detail)}</div>}</td>
-                    <td data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{a.instanceId}</span></td>
-                    <td className="sub" data-label="Since">{ago(a.since * 1000)}</td>
-                    {L.can.operate && <td><div className="actions">
-                      {a.acknowledged
-                        ? <button className="btn sm" disabled={busy === a.key} title="Send the daily reminders for this problem again" onClick={() => act(a.key, () => api.unacknowledge(a.key, a.instanceId))}>Undo acknowledge</button>
-                        : <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy === a.key} aria-label={`Acknowledge ${a.title}`} title="Say you know about it: the daily reminder emails skip it. It stays listed here, and you are still told when it is fixed."
-                            onChange={(e) => { const v = e.target.value; if (v) void act(a.key, () => api.acknowledge(a.key, a.instanceId, v === "fixed" ? null : Number(v))); }}>
-                            {ackOptions}
-                          </select>}
-                      <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy !== null} aria-label={`Mute ${a.title}`} title={`Stop raising and notifying about this on ${a.instanceId}`} onChange={(e) => { if (e.target.value) void mute([a], e.target.value); }}>{muteOptions}</select></div></td>}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        ) : open.length === 0 ? (
+          <div className="empty"><span className="dot up" style={{ marginRight: 8 }} />{groups.known.length ? "Nothing new. What is open is known." : "All clear — nothing needs attention."}</div>
+        ) : table(open, "problems")}
+        {groups.known.length > 0 && <Section id="alerts:known" title="Known" count={groups.known.length} meta="acknowledged, not fixed yet">{table(groups.known, "known problems")}</Section>}
+        {groups.held.length > 0 && <Section id="alerts:held" title="Held back" count={groups.held.length} meta="nobody is told while maintenance or an outage explains it">{table(groups.held, "problems held back")}</Section>}
+        {groups.note.length > 0 && <Section id="alerts:notes" title="Notes" count={groups.note.length} meta="worth knowing, nothing to do right now">{table(groups.note, "notes")}</Section>}
       </section>
 
       {muted.length > 0 && (
@@ -91,7 +114,7 @@ export function AlertsPage() {
               const key = t > 0 ? k.slice(t + 1) : k;
               return (
                 <span key={k} className="pill">
-                  <span title={key}>{titleOf(key)} <span className="sub">{inst ? `on ${inst}` : "on every device"}{muteUntil?.[k] ? `, until ${when(muteUntil[k])}` : ""}</span></span>
+                  <span title={key}>{mutedTitle(key)} <span className="sub">{inst ? `on ${inst}` : "on every device"}{muteUntil?.[k] ? `, until ${when(muteUntil[k])}` : ""}</span></span>
                   {L.can.operate && <button className="btn sm" style={{ padding: "0 7px" }} disabled={busy === k} onClick={() => act(k, () => api.unmute(key, inst))}>Unmute</button>}
                 </span>
               );
@@ -100,9 +123,48 @@ export function AlertsPage() {
         </section>
       )}
 
+      <Noisy busy={busy !== null} onMute={(n, v) => act("mute", () => api.mute(n.key, n.instanceId, v === "forever" ? null : Number(v)))} options={muteOptions} />
       <History />
       <div className="hint">Refresh rates are set per device (Devices → Edit). Current: {L.instances.map((i) => `${i.instanceId} ${every(i.intervalMs)}`).join(" · ") || "—"}</div>
     </div>
+  );
+}
+
+/** What rings most often. Usually a limit that is too tight or something nobody ever fixed, and the first place to look for quiet. */
+function Noisy({ busy, onMute, options }: { busy: boolean; onMute: (n: NoisyAlert, v: string) => void; options: ReactNode }) {
+  const L = useLumina();
+  const [r, setR] = useState<{ days: number; total: number; list: NoisyAlert[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.noisyAlerts().then((x) => alive && setR(x)).catch(() => undefined);
+    return () => { alive = false; };
+  }, [L.alerts.muted.length]);
+  const list = (r?.list ?? []).filter((n) => n.times >= 5 && !L.alerts.muted.includes(`${n.instanceId}\t${n.key}`) && !L.alerts.muted.includes(n.key)).slice(0, 8);
+  if (!r || list.length === 0) return null;
+  const share = Math.round((list.reduce((a, n) => a + n.times, 0) / Math.max(1, r.total)) * 100);
+  return (
+    <section className="panel">
+      <Section id="alerts:noisy" title="Comes up most often" count={list.length} meta={`${share}% of all ${r.total.toLocaleString()} alerts in ${r.days} days`} defaultCollapsed>
+        <div className="table-wrap">
+          <table className="stacked">
+            <thead><tr><th></th><th>Problem</th><th>Where</th><th className="num">Times</th><th className="num">Usually lasts</th><th>Last</th>{L.can.operate && <th className="num">Actions</th>}</tr></thead>
+            <tbody>
+              {list.map((n) => (
+                <tr key={`${n.instanceId}:${n.key}`}>
+                  <td><span className={`dot ${n.severity}`} title={n.severity} /></td>
+                  <td style={{ whiteSpace: "normal" }}>{n.title}</td>
+                  <td data-label="Where"><span className="link" {...press(() => L.show(n.instanceId))}>{n.instanceId}</span></td>
+                  <td className="num" data-label="Times">{n.times.toLocaleString()}</td>
+                  <td className="num" data-label="Usually lasts">{n.typicalSec === null ? "—" : span(n.typicalSec)}</td>
+                  <td className="sub" data-label="Last">{ago(n.last * 1000)}</td>
+                  {L.can.operate && <td><div className="actions"><select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy} aria-label={`Mute ${n.title}`} onChange={(e) => { if (e.target.value) onMute(n, e.target.value); }}>{options}</select></div></td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Section>
+    </section>
   );
 }
 

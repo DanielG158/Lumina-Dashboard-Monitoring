@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { Agent, request } from "node:https";
-import { countHistory, defineModule, describeRise, riseRev, tlsOptions, type AlertCondition, type CountTrend } from "@lumina/sdk";
+import { countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, riseRev, tlsOptions, type AlertCondition, type CountTrend } from "@lumina/sdk";
 import { backupHistory, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
+import { CRASH_NEWS_S, STOP_NEWS_S, trackGuests, type GuestBook } from "./guests.js";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -50,6 +51,8 @@ interface PveResource {
   diskread?: number;
   diskwrite?: number;
   hastate?: string;
+  /** what the guest is locked for right now, such as "backup" */
+  lock?: string;
   storage?: string;
   plugintype?: string;
   content?: string;
@@ -76,7 +79,9 @@ interface PveNodeStatus {
 interface PveDisk {
   devpath: string;
   model?: string;
+  /** the serial number; for a SAS disk Proxmox gives its world-wide name here */
   serial?: string;
+  wwn?: string;
   size: number;
   type?: string;
   health?: string;
@@ -251,10 +256,17 @@ export function zfsAlerts(pools: ZfsPool[]): AlertCondition[] {
 }
 
 /** The few numbers worth showing from a disk's SMART report, for SAS (plain text) and SATA (attribute table) disks alike. */
-export interface SmartSummary { powerOnHours: number | null; tempC: number | null; defects: number | null; writtenTB: number | null }
+export interface SmartSummary {
+  powerOnHours: number | null; tempC: number | null;
+  /** sectors replaced with spares */
+  defects: number | null;
+  /** sectors waiting to be replaced, and reads it could not recover (SATA disks only: Proxmox's report on a SAS disk has neither) */
+  pending: number | null; uncorrected: number | null;
+  writtenTB: number | null;
+}
 export function parseSmart(r: Record<string, any> | null | undefined): SmartSummary | null {
   if (!r) return null;
-  const out: SmartSummary = { powerOnHours: null, tempC: null, defects: null, writtenTB: null };
+  const out: SmartSummary = { powerOnHours: null, tempC: null, defects: null, pending: null, uncorrected: null, writtenTB: null };
   if (typeof r.text === "string" && r.text) {
     const t = r.text as string;
     const m = (re: RegExp) => { const x = re.exec(t); return x ? Number(x[1]) : null; };
@@ -268,8 +280,10 @@ export function parseSmart(r: Record<string, any> | null | undefined): SmartSumm
   const raw = (id: number) => { const a = attrs.find((x) => Number(x.id) === id); if (!a) return null; const v = parseInt(String(a.raw ?? "").trim(), 10); return Number.isFinite(v) ? v : null; };
   out.powerOnHours = raw(9);
   out.tempC = raw(194) ?? raw(190);
-  const bad = [raw(5), raw(197), raw(198)].filter((v): v is number => v !== null);
-  out.defects = bad.length ? bad.reduce((a, b) => a + b, 0) : null;
+  // kept apart: a sector that is waiting to be replaced (197) usually shows up as unreadable (198) as well
+  out.defects = raw(5);
+  out.pending = raw(197);
+  out.uncorrected = raw(187) ?? raw(198);
   // Total_LBAs_Written counts 512-byte sectors on most drives; some count gigabytes, which would come out far too small to be real
   const lba = attrs.find((x) => Number(x.id) === 241 && /LBAs_Written/i.test(String(x.name ?? "")));
   const sectors = lba ? parseInt(String(lba.raw ?? ""), 10) : NaN;
@@ -449,7 +463,7 @@ export default defineModule<Config>({
           try {
             const value = parseSmart(await pve.get<Record<string, unknown>>(`/nodes/${node}/disks/smart?disk=${encodeURIComponent(d.devpath)}`));
             smartSeen.set(k, { at: Date.now(), value });
-            if (value) diskHistory.record(diskId(node, d), { defects: value.defects });
+            if (value) diskHistory.record(diskId(node, d), { defects: value.defects, pending: value.pending, uncorrected: value.uncorrected });
           }
           catch { smartSeen.set(k, { at: Date.now(), value: smartSeen.get(k)?.value ?? null }); }
         }
@@ -460,9 +474,10 @@ export default defineModule<Config>({
     const ioPrev = new Map<string, { t: number; r: number; w: number; i: number; o: number }>();
     const ioRate = new Map<string, { diskRead: number; diskWrite: number; netIn: number; netOut: number }>();
 
-    // Guests seen running this session. A guest that leaves this set only through Lumina's own stop/reboot is not "unexpected".
-    const seenRunning = new Set<string>();
-    const guestKey = (g: { node: string; vmid: number }) => `${g.node}/${g.vmid}`;
+    // Which guests are off, since when, and whether anybody meant it (see guests.ts). Kept across restarts.
+    let guestBook = ctx.memory?.get<GuestBook>("guests") ?? null;
+    /** guests Lumina itself was asked to stop or reboot just now: that is not "it stopped by itself" */
+    const meant = new Map<number, number>();
 
     return {
       async poll() {
@@ -486,14 +501,17 @@ export default defineModule<Config>({
         });
         healthy = true;
 
-        const [resources, tasks, clusterStatus, clusterLog, backupJobs, ha] = await Promise.all([
-          safe("resources", pve.get<PveResource[]>("/cluster/resources"), []),
+        const [listed, tasks, clusterStatus, clusterLog, backupJobs, ha] = await Promise.all([
+          safe<PveResource[] | null>("resources", pve.get<PveResource[]>("/cluster/resources"), null),
           safe("tasks", pve.get<PveTask[]>("/cluster/tasks"), []),
           safe("cluster status", pve.get<Record<string, unknown>[]>("/cluster/status"), []),
           safe("cluster log", pve.get<PveLogEntry[]>("/cluster/log?max=40"), []),
           safe<Record<string, unknown>[] | null>("backup jobs", pve.get<Record<string, unknown>[]>("/cluster/backup"), null),
           safe("HA", pve.get<Record<string, unknown>[]>("/cluster/ha/status/current"), []),
         ]);
+
+        // Without the list nothing is known about guests and storage this time; that is not the same as "there are none".
+        const resources = listed ?? [];
 
         const perNode = await Promise.all(
           nodes
@@ -511,7 +529,7 @@ export default defineModule<Config>({
               const [status, network, disks, zfs] = await Promise.all([
                 safe(`${n.node} status`, pve.get<PveNodeStatus>(`/nodes/${n.node}/status`), {} as PveNodeStatus),
                 safe(`${n.node} network`, cached(`net:${n.node}`, 60_000, () => pve.get<PveIface[]>(`/nodes/${n.node}/network`)), []),
-                safe(`${n.node} disks`, cached(`disks:${n.node}`, 300_000, () => pve.get<PveDisk[]>(`/nodes/${n.node}/disks/list`)), []),
+                safe<PveDisk[] | null>(`${n.node} disks`, cached(`disks:${n.node}`, 300_000, () => pve.get<PveDisk[]>(`/nodes/${n.node}/disks/list`)), null),
                 // A host without ZFS, or a token that may not read it, simply has no pools to show; the last good answer is kept
                 // when one request fails, so a busy host does not make the pools flicker away.
                 cached(`zfs:${n.node}`, 60_000, async () => {
@@ -529,14 +547,20 @@ export default defineModule<Config>({
                   return pools;
                 }).catch(() => lastZfs.get(n.node) ?? null),
               ]);
-              refreshSmart(n.node, disks);
-              return { node: n.node, status, network, disks, zfs, rrd, updates, versions, certs, subscription };
+              refreshSmart(n.node, disks ?? []);
+              return { node: n.node, status, network, disks: disks ?? [], disksOk: disks !== null, zfs, rrd, updates, versions, certs, subscription };
             }),
         );
 
         const guests = resources.filter((r) => r.type === "qemu" || r.type === "lxc");
         refreshDetails(guests);
         const nowMs = Date.now();
+        if (listed) {
+          for (const [vmid, at] of meant) if (nowMs - at > 15 * 60_000) meant.delete(vmid);
+          const t = trackGuests(guestBook, guests, tasks, new Set(meant.keys()), Math.floor(nowMs / 1000));
+          guestBook = t.book;
+          if (t.changed) ctx.memory?.set("guests", guestBook);
+        }
         for (const g of guests) {
           const k = `${g.node}/${g.vmid}`;
           if (g.status !== "running" || typeof g.diskread !== "number") { ioPrev.delete(k); ioRate.delete(k); continue; }
@@ -680,6 +704,11 @@ export default defineModule<Config>({
             fs: details.get(`${g.node}/${g.vmid}`)?.fs ?? null,
             snapshots: details.get(`${g.node}/${g.vmid}`)?.snaps ?? null,
             uptime: g.uptime ?? 0,
+            /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
+            offSince: guestBook?.[g.vmid as number]?.off ?? null,
+            /** it was running and went off without Lumina having been asked for it; `offBy`: who did it, when Proxmox knows */
+            offSeen: guestBook?.[g.vmid as number]?.seen === 1,
+            offBy: guestBook?.[g.vmid as number]?.by ?? null,
             netin: g.netin ?? 0,
             netout: g.netout ?? 0,
             template: g.template === 1,
@@ -714,6 +743,7 @@ export default defineModule<Config>({
               dev: d.devpath,
               model: d.model ?? null,
               serial: d.serial ?? null,
+              wwn: d.wwn ?? null,
               sizeBytes: d.size,
               kind: d.type ?? null,
               health: d.health ?? null,
@@ -780,6 +810,10 @@ export default defineModule<Config>({
               : null;
           })(),
           warnings,
+          /** false when Proxmox did not give its list of guests and storage this time */
+          listed: listed !== null,
+          /** nodes whose disks could not be read this time (offline, or no answer) */
+          disksUnknown: nodes.filter((n) => !perNode.some((p) => p.node === n.node && p.disksOk)).map((n) => n.node),
         };
       },
       async status() {
@@ -808,19 +842,30 @@ export default defineModule<Config>({
           }
         }
         for (const k of d.disks ?? []) {
-          if (k.health && !/^(OK|PASSED|UNKNOWN)$/i.test(k.health)) out.push({ key: `disk-health:${k.node}:${k.dev}`, severity: "critical", title: `Disk ${k.dev} on ${k.node} SMART status: ${k.health}`, detail: k.model ?? undefined });
-          if (typeof k.smart?.defects === "number" && k.smart.defects > 0) out.push({ key: `disk-defects:${k.node}:${k.dev}`, severity: k.smart.defects >= 10 ? "warning" : "info", title: `Disk ${k.dev} on ${k.node} has ${k.smart.defects} bad sector${k.smart.defects === 1 ? "" : "s"}`, detail: `${k.model ?? ""} · the disk has moved them aside; a growing number means it is wearing out`.replace(/^ · /, "") });
+          // the server's iLO may see the same disk, and knows its bay: then it does the telling (see AlertCondition.same)
+          const same = (kind: string) => ({ ids: diskIds(kind, k), weight: 1 });
+          if (k.health && !/^(OK|PASSED|UNKNOWN)$/i.test(k.health)) out.push({ key: `disk-health:${k.node}:${k.dev}`, severity: "critical", same: same("disk"), title: `Disk ${k.dev} on ${k.node} SMART status: ${k.health}`, detail: k.model ?? undefined });
+          const wear = k.smart ? driveWear(k.smart) : null;
+          if (wear && wear.level !== "none") {
+            const many = wear.level === "many";
+            out.push({
+              key: `disk-defects:${k.node}:${k.dev}`, severity: many ? "warning" : "info", same: same("disk"),
+              title: many ? `Disk ${k.dev} on ${k.node} is wearing out` : `Disk ${k.dev} on ${k.node}: ${wear.facts}`,
+              detail: [k.model, many ? wear.facts : null, driveAge(k.smart.powerOnHours), many ? "Plan a replacement" : "A few are normal for an old disk; a growing count is the warning sign"].filter(Boolean).join(". "),
+            });
+          }
           const trend = k.smartTrend as CountTrend | null | undefined;
-          if (trend?.rise) out.push({ key: `disk-growth:${k.node}:${k.dev}`, severity: "warning", rev: riseRev(trend), title: `Disk ${k.dev} on ${k.node} is getting worse`, detail: `In the last 7 days: ${describeRise(trend.rise)}. ${k.model ?? "The disk"}: a disk whose errors keep growing usually fails, so plan its replacement` });
+          if (trend?.rise) out.push({ key: `disk-growth:${k.node}:${k.dev}`, severity: "warning", rev: riseRev(trend), same: same("growth"), title: `Disk ${k.dev} on ${k.node} is getting worse`, detail: `In the last 7 days: ${describeRise(trend.rise)}. ${k.model ?? "The disk"}: a disk whose errors keep growing usually fails, so plan its replacement` });
           if (typeof k.wearout === "number" && k.wearout <= 10) out.push({ key: `disk-wear:${k.node}:${k.dev}`, severity: "warning", title: `SSD ${k.dev} on ${k.node} is nearly worn out`, detail: `${k.wearout}% life left` });
         }
+        const covered: string[] = [];
         for (const g of d.guests ?? []) {
-          if (g.template) continue;
-          const key = guestKey(g);
-          if (g.status === "running") seenRunning.add(key);
-          else if (seenRunning.has(key)) {
-            out.push({ key: `guest-stopped:${g.vmid}`, severity: "warning", title: `${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid}) stopped`, detail: `On ${g.node}, it was running earlier` });
-          }
+          if (g.template || g.status === "running" || !g.offSeen || typeof g.offSince !== "number") continue;
+          const key = `guest-stopped:${g.vmid}`, offFor = Date.now() / 1000 - g.offSince, who = `${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid})`;
+          // after a while it is no longer news, only a guest that is off: the alert ends, without anyone being told it was fixed
+          if (offFor > (g.offBy ? STOP_NEWS_S : CRASH_NEWS_S)) covered.push(key);
+          else if (g.offBy) out.push({ key, severity: "info", title: `${who} was stopped`, detail: `Stopped on purpose by ${g.offBy}, on ${g.node}` });
+          else out.push({ key, severity: "warning", title: `${who} stopped`, detail: `On ${g.node}. It was running, and Proxmox has no record of anyone stopping it: it shut down from inside, or crashed` });
         }
         const maxAge = d.backupPolicy?.maxAgeDays ?? 0;
         const notKnown: string[] = [];
@@ -832,7 +877,15 @@ export default defineModule<Config>({
             if (!g.backupKnown) { notKnown.push(`backup-stale:${g.vmid}`, `backup-missing:${g.vmid}`); continue; }
             if (g.lastBackup) {
               const days = (nowSec - g.lastBackup) / 86400;
-              if (days > maxAge) out.push({ key: `backup-stale:${g.vmid}`, severity: "warning", title: `${g.name} has no recent backup`, detail: `Last backup ${Math.floor(days)} day(s) ago (limit ${maxAge})` });
+              if (days <= maxAge) continue;
+              // A guest that has been off for days does not change: its old backup still holds nearly everything, so this can wait.
+              const resting = g.status !== "running" && typeof g.offSince === "number" && nowSec - g.offSince > 2 * 86400;
+              const complete = resting && g.offSince > 0 && g.lastBackup > g.offSince;
+              if (complete) continue;
+              out.push({
+                key: `backup-stale:${g.vmid}`, severity: resting ? "info" : "warning", title: `${g.name} has no recent backup`,
+                detail: `Last backup ${Math.floor(days)} days ago (limit ${maxAge})${resting ? ". It is off, so nothing on it changes now; what it did after that backup is not in it" : ""}`,
+              });
             } else if (g.backupCovered) {
               out.push({ key: `backup-missing:${g.vmid}`, severity: "warning", title: `${g.name} is in a backup job but has no backup`, detail: g.backupKnown === "files" ? "No backup file was found on any backup storage" : `Proxmox's job history has no successful backup of it in the last ${d.backupPolicy.historyDays} days` });
             }
@@ -858,7 +911,9 @@ export default defineModule<Config>({
         if (d.backupPolicy?.listOk === false && (d.backupPolicy?.maxAgeDays ?? 0) > 0) unknown.push("backup-stale:", "backup-missing:", "backup-nojob");
         if (!nj && maxAge > 0) unknown.push("backup-nojob");
         if (d.zfsPartial) unknown.push("zfs:", "zfs-data:");
-        return unknown.length ? { conditions: out, unknown } : out;
+        if (d.listed === false) unknown.push("guest-stopped:", "backup-stale:", "backup-missing:", "backup-nojob", "storage-full:", "storage-unavailable:");
+        for (const node of (d.disksUnknown ?? []) as string[]) unknown.push(`disk-health:${node}:`, `disk-defects:${node}:`, `disk-growth:${node}:`, `disk-wear:${node}:`);
+        return { conditions: out, unknown, covered };
       },
       metrics(d: any) {
         const m: Record<string, number> = {};
@@ -911,7 +966,7 @@ export default defineModule<Config>({
         input: GuestTarget,
         async run(t: z.infer<typeof GuestTarget>) {
           ctx.log.info(`${op} ${t.type}/${t.vmid} on ${t.node}`);
-          if (op !== "start") seenRunning.delete(guestKey(t));
+          if (op !== "start") meant.set(t.vmid, Date.now());
           return pve.power(t.node, t.type, t.vmid, op);
         },
       })),

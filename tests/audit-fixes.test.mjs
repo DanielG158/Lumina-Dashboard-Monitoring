@@ -37,7 +37,7 @@ const ups = net.createServer((s) => { if (!upsOn) return s.destroy(); s.on("data
 await new Promise((r) => ups.listen(0, "127.0.0.1", r));
 
 const dir = mkdtempSync(join(tmpdir(), "lumina-audit-"));
-const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: "3975", LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_TRUST_PROXY: "1" }, stdio: "ignore" });
+const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: "3975", LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "0", LUMINA_TRUST_PROXY: "1" }, stdio: "ignore" });
 let died = false; child.on("exit", () => { died = true; });
 const base = "http://127.0.0.1:3975";
 const jar = { cookie: "" };

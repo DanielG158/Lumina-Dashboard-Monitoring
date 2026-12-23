@@ -1,0 +1,60 @@
+/**
+ * Which guests are off, since when, and whether anybody meant it. Kept across restarts of Lumina: a machine that crashed while
+ * Lumina was being updated must still be reported, and one that has been off for months must not look like news.
+ */
+export interface GuestNote {
+  /** seconds: when it went off (0: it was off before Lumina first looked); null while it runs */
+  off: number | null;
+  /** it was running and went off without Lumina having been asked to stop it */
+  seen?: 1;
+  /** who stopped it, from Proxmox's task list */
+  by?: string;
+}
+export type GuestBook = Record<string, GuestNote>;
+
+interface Guest { vmid?: number; status?: string; template?: number; lock?: string }
+interface Task { type: string; id?: string; user: string; starttime: number }
+
+/** Tasks that switch a guest off because somebody (or something they set up) asked for it. */
+const STOPS = /^(qmstop|qmshutdown|qmsuspend|vzstop|vzshutdown|vzsuspend|hastop)$/;
+/** A stop task and the moment the guest is seen off lie close together, also when shutting down takes its time. */
+const NEAR_S = 15 * 60;
+
+/** Who stopped this guest around that time, or null when no task says so (it shut down from inside, or crashed). */
+export function stoppedBy(tasks: Task[], vmid: number, off: number): string | null {
+  const t = tasks.filter((x) => x.id === String(vmid) && STOPS.test(x.type) && x.starttime <= off + 60 && x.starttime >= off - NEAR_S).sort((a, b) => b.starttime - a.starttime)[0];
+  return t?.user ?? null;
+}
+
+/**
+ * Brings the book up to date with the guests as they are now. `book` null means Lumina has never looked at this Proxmox before:
+ * what is off then has probably been off for long. `meant` holds the guests Lumina itself was just asked to stop.
+ */
+export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task[], meant: Set<number>, nowS: number): { book: GuestBook; changed: boolean } {
+  const next: GuestBook = {};
+  let changed = book === null;
+  for (const g of guests) {
+    if (g.template === 1 || typeof g.vmid !== "number") continue;
+    const old = book?.[g.vmid];
+    // a backup in "stop" mode switches the guest off and on again by itself; "unknown" means its node does not answer
+    const running = g.status === "running" || g.lock === "backup";
+    if (g.status === "unknown" && old) { next[g.vmid] = old; continue; }
+    let note: GuestNote;
+    if (running) note = { off: null };
+    else if (!old) note = { off: book === null ? 0 : nowS };
+    else if (old.off === null) note = meant.has(g.vmid) ? { off: nowS } : { off: nowS, seen: 1 };
+    else note = { ...old };
+    if (note.seen && !note.by && note.off !== null && nowS - note.off < NEAR_S) {
+      const who = stoppedBy(tasks, g.vmid, note.off);
+      if (who) note.by = who;
+    }
+    if (JSON.stringify(note) !== JSON.stringify(old)) changed = true;
+    next[g.vmid] = note;
+  }
+  if (book && Object.keys(book).some((k) => !(k in next))) changed = true;
+  return { book: next, changed };
+}
+
+/** After this long, a guest that stopped by itself (or on purpose) is simply one that is off. */
+export const CRASH_NEWS_S = 7 * 86400;
+export const STOP_NEWS_S = 86400;

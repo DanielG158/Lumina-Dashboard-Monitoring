@@ -7,6 +7,7 @@ import { healthDot, healthLevel, instanceDot, isDown, isRetrying, isWaiting, lev
 import { useOverviewDetail } from "../overviewPref";
 import { orderOf, useBurnInLayout, useDisplayPrefs } from "../shuffle";
 import { forecastText, useCycleEnergy, useForecasts } from "../hooks";
+import { deviceOf, headlineOf, isKnown, placeOf, quietSince, sortOut, titleOf } from "../attention";
 import { clockTime, mbps, money } from "../format";
 import { Ghost, SkelRows, lastDeviceCount, rememberDeviceCount, useHandoff } from "../components/Skeleton";
 
@@ -19,19 +20,31 @@ function useNow(ms: number) {
   return now;
 }
 
-/** Detail levels, most to least. Each step shows less so that what remains can stay readable. */
-const ALERT_ROWS = (kiosk: boolean) => [kiosk ? 8 : 12, 6, 5, 4, 3, 3];
-const RECENT_ROWS = [4, 2, 0, 0, 0, 0];
-const CHIP_ROWS = [999, 999, 999, 24, 12, 6];
-const STORAGE_ROWS = [999, 999, 4, 4, 3, 0];
-const LAST_TRIM = 5;
-/** Smallest text a column may shrink to; below this nobody can read a wall from across the room. */
+/**
+ * Detail levels, most to least. Each step shows a little less so that what remains can stay readable. Each column has its own level:
+ * a long list on the left is no reason to hide devices on the right.
+ */
+interface LeftLevel { chips: number; busy: number; storage: number; /** the list of servers repeats what the devices on the right say */ servers: boolean }
+interface RightLevel { alerts: number; recent: number; devices: "all" | "troubled" }
+const LEFT_LEVELS: LeftLevel[] = [
+  { chips: 999, busy: 6, storage: 999, servers: true }, { chips: 999, busy: 5, storage: 8, servers: true }, { chips: 999, busy: 4, storage: 6, servers: true }, { chips: 24, busy: 4, storage: 5, servers: true },
+  { chips: 16, busy: 4, storage: 5, servers: false }, { chips: 12, busy: 3, storage: 4, servers: false }, { chips: 8, busy: 3, storage: 3, servers: false }, { chips: 6, busy: 0, storage: 3, servers: false }, { chips: 4, busy: 0, storage: 0, servers: false },
+];
+const RIGHT_LEVELS: RightLevel[] = [
+  { alerts: 12, recent: 4, devices: "all" }, { alerts: 8, recent: 2, devices: "all" }, { alerts: 8, recent: 0, devices: "all" }, { alerts: 6, recent: 0, devices: "all" },
+  { alerts: 8, recent: 0, devices: "troubled" }, { alerts: 6, recent: 0, devices: "troubled" }, { alerts: 5, recent: 0, devices: "troubled" }, { alerts: 4, recent: 0, devices: "troubled" }, { alerts: 3, recent: 0, devices: "troubled" },
+];
+type Side = "left" | "right";
+const LAST: Record<Side, number> = { left: LEFT_LEVELS.length - 1, right: RIGHT_LEVELS.length - 1 };
+/** Smallest text a column may ever shrink to; below this nobody can read a wall from across the room. */
 const FLOOR = 13;
+/** While something can still be left out, text shrinks no further than this share of the normal size: fewer rows beat tiny ones. */
+const COMFORT = 0.86;
 /** Largest a column may grow, so no panel ever outshouts the headline in the banner. */
 const MAX_SCALE = 1.25;
 
 /** Sizes each column on its own, to the largest text at which nothing in it is cut off, so a short column does not waste space. */
-function useFitText(ref: React.RefObject<HTMLDivElement | null>, deps: unknown[], onStuck: () => void) {
+function useFitText(ref: React.RefObject<HTMLDivElement | null>, deps: unknown[], level: Record<Side, number>, onStuck: (side: Side) => void) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -39,22 +52,22 @@ function useFitText(ref: React.RefObject<HTMLDivElement | null>, deps: unknown[]
       const columns = [...el.querySelectorAll<HTMLElement>(".cols > div")];
       if (window.innerWidth <= 1000) { columns.forEach((c) => { c.style.fontSize = ""; }); return; }
       const base = parseFloat(getComputedStyle(el).fontSize) || 14;
-      let stuck = false;
-      for (const col of columns) {
+      columns.forEach((col, n) => {
+        const side: Side = n === 0 ? "left" : "right";
+        const floor = level[side] < LAST[side] ? Math.max(FLOOR, base * COMFORT) : FLOOR;
         const overflows = () => col.scrollHeight > col.clientHeight + 1 || [...col.querySelectorAll<HTMLElement>(".pbody")].some((p) => p.scrollHeight > p.clientHeight + 1);
-        let lo = Math.min(FLOOR, base), hi = Math.max(lo, base * MAX_SCALE);
+        let lo = Math.min(floor, base), hi = Math.max(lo, base * MAX_SCALE);
         col.style.fontSize = `${hi}px`;
-        if (!overflows()) continue;
+        if (!overflows()) return;
         for (let i = 0; i < 7; i++) {
           const mid = (lo + hi) / 2;
           col.style.fontSize = `${mid}px`;
           if (overflows()) hi = mid; else lo = mid;
         }
         col.style.fontSize = `${lo}px`;
-        // Even the smallest readable text does not fit: show less rather than shrinking further or clipping.
-        if (overflows()) stuck = true;
-      }
-      if (stuck) onStuck();
+        // Even the smallest comfortable text does not fit: show less rather than shrinking further or clipping.
+        if (overflows()) onStuck(side);
+      });
     };
     fit();
     const ro = new ResizeObserver(fit);
@@ -85,6 +98,8 @@ interface Kpi {
   go: string;
   spark?: { instanceId: string; metric: string; unit: string };
   icon: string;
+  /** the alerts that say the same as this tile: once all of them are known, the tile stops calling for attention too */
+  about?: RegExp;
 }
 
 export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: () => void }) {
@@ -97,9 +112,10 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const energy = useCycleEnergy();
   const forecasts = useForecasts();
   const everything = L.alerts.active;
-  const weight = (s: string) => (s === "critical" ? 0 : s === "warning" ? 1 : 2);
+  // Only what nobody has reacted to yet sets the headline. Known problems stay in sight, but quietly; notes only as a number.
+  const sorted = useMemo(() => sortOut(everything), [everything]);
   // alerts held back because the device they sit behind is down are folded into that device's own alert
-  const active = everything.filter((a) => !a.suppressed && !a.heldBy).sort((a, b) => weight(a.severity) - weight(b.severity) || b.since - a.since);
+  const active = sorted.problem;
   const heldBack = everything.filter((a) => a.suppressed).length;
   const behind = new Map<string, Set<string>>();
   for (const a of everything) if (a.heldBy && !a.suppressed) behind.set(a.heldBy, (behind.get(a.heldBy) ?? new Set()).add(a.instanceId));
@@ -110,8 +126,12 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const warnList = active.filter((a) => a.severity === "warning");
   const crit = critList.length, warn = warnList.length;
   const maintained = (id: string) => L.maintenanceFor(id) !== null;
-  const down = L.instances.filter((i) => isDown(i, now) && !maintained(i.instanceId) && !heldDevices.has(i.instanceId));
-  const retrying = L.instances.filter((i) => i.enabled && i.status === "degraded" && !maintained(i.instanceId) && !heldDevices.has(i.instanceId));
+  /** every open problem of this device is one somebody said they know about */
+  const allKnown = (id: string, keys = "") => { const l = everything.filter((a) => a.instanceId === id && a.severity !== "info" && a.key.startsWith(keys)); return l.length > 0 && l.every(isKnown); };
+  const down = L.instances.filter((i) => isDown(i, now) && !maintained(i.instanceId) && !heldDevices.has(i.instanceId) && !allKnown(i.instanceId, "unreachable"));
+  // one missed answer is not worth changing the headline for: it has to last a moment
+  const lasting = (i: (typeof L.instances)[number]) => !i.failingSince || now - i.failingSince >= Math.max(10_000, Math.min(i.intervalMs, 30_000));
+  const retrying = L.instances.filter((i) => i.enabled && i.status === "degraded" && lasting(i) && !maintained(i.instanceId) && !heldDevices.has(i.instanceId));
   const waiting = L.instances.filter(isWaiting);
   const loadingNow = L.loaded.instances === "loading";
   const devPhase = useHandoff(!loadingNow);
@@ -121,22 +141,25 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const quiet = level === "ok" && inMaint;
   const title = loadingNow ? "Loading…"
     : down.length ? `${names(down.map((i) => i.instanceId))} unreachable`
-    : crit === 1 ? critList[0].title
-    : crit ? `${crit} critical issues: ${names(critList.map((a) => a.instanceId))}`
-    : warn === 1 ? warnList[0].title
-    : warn ? `${warn} warnings: ${names(warnList.map((a) => a.instanceId))}`
+    : crit === 1 ? headlineOf(critList[0])
+    : crit ? `${crit} critical issues: ${names(critList.map(deviceOf))}`
+    : warn === 1 ? headlineOf(warnList[0])
+    : warn ? `${warn} warnings: ${names(warnList.map(deviceOf))}`
     : retrying.length ? `${names(retrying.map((i) => i.instanceId))} ${retrying.every(isRetrying) ? "not answering, retrying" : "needs a look"}`
     : failed ? "Could not load the latest status"
     : waiting.length ? "Waiting for first data…"
     : L.loaded.alerts === "loading" ? "Checking for problems…"
     : quiet ? "Maintenance in progress"
     : fleet.total === 0 ? (fleet.paused.length ? "Everything is paused" : "Nothing connected yet")
+    : sorted.known.length || sorted.away.length ? "Nothing new"
     : "All systems operational";
   const guestsNow = fleet.guests.filter((g) => !g.stale);
   const monitorsNow = fleet.monitors.filter((m) => !m.stale);
   const sub = [
     inMaint ? `${maintNow[0].name}${maintNow.length > 1 ? ` +${maintNow.length - 1}` : ""} until ${clockTime(maintNow[0].endsAt)} · notifications muted` : null,
     L.loaded.instances !== "ok" ? null : `${fleet.online}/${fleet.total} devices online`,
+    sorted.known.length ? `${sorted.known.length} known problem${sorted.known.length === 1 ? "" : "s"}` : null,
+    sorted.away.length ? `${sorted.away.length} that come${sorted.away.length === 1 ? "s" : ""} and go${sorted.away.length === 1 ? "es" : ""}` : null,
     heldDevices.size ? `${heldDevices.size} behind ${names([...behind.keys()])} held back` : null,
     guestsNow.length ? `${guestsNow.filter((g) => g.status === "running").length}/${guestsNow.length} guests running` : null,
     monitorsNow.length ? `${monitorsNow.filter((m) => m.status === "up").length}/${monitorsNow.length} monitors up` : null,
@@ -144,7 +167,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
     fleet.stale.length ? `old data from ${names(fleet.stale.map((i) => i.instanceId))} left out` : null,
   ].filter(Boolean).join("  ·  ");
 
-  const stoppedUnexpectedly = new Set(active.filter((a) => a.key.startsWith("guest-stopped:")).map((a) => `${a.instanceId}|${a.key.slice("guest-stopped:".length)}`));
+  const stoppedUnexpectedly = new Set(everything.filter((a) => a.severity !== "info" && a.key.startsWith("guest-stopped:")).map((a) => `${a.instanceId}|${a.key.slice("guest-stopped:".length)}`));
   const isBad = (g: (typeof fleet.guests)[number]) => !g.stale && g.status !== "running" && stoppedUnexpectedly.has(`${g.instanceId}|${g.vmid}`);
   const vms = fleet.guests.filter((g) => g.type === "qemu");
   const cts = fleet.guests.filter((g) => g.type === "lxc");
@@ -170,8 +193,9 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
     const b = fleet.backups;
     kpis.push({
       key: "backups", icon: "disk", label: "Backups fresh", value: `${b.fresh}/${b.tracked}`,
-      sub: b.stale ? `${b.stale} older than ${b.maxAgeDays} days` : b.oldestDays !== null ? `oldest ${Math.round(b.oldestDays)} d${b.uncovered ? ` · ${b.uncovered} not in a job` : ""}` : "no backups found",
-      level: b.stale ? "warning" : "ok", go: "instances",
+      sub: b.stale ? `${b.stale} older than ${b.maxAgeDays} days${b.staleOff ? (b.staleOff === b.stale ? (b.stale === 1 ? ", and off" : ", all off") : `, ${b.staleOff} of them off`) : ""}` : b.oldestDays !== null ? `oldest ${Math.round(b.oldestDays)} d${b.uncovered ? ` · ${b.uncovered} not in a job` : ""}` : "no backups found",
+      // amber while there is an alert about it that nobody has reacted to; someone who muted or acknowledged it has seen it
+      level: b.stale && active.some((a) => /^backup-(stale|missing):/.test(a.key)) ? "warning" : "ok", go: "instances",
     });
   }
   if (px) {
@@ -196,7 +220,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
       kpis.push({
         key: "power", icon: "bolt", label: "Server power", value: i.powerState === "On" ? (i.powerW ?? "—") : i.powerState ?? "—", unit: i.powerState === "On" ? "W" : undefined,
         sub: [i.inletC != null ? `inlet ${i.inletC}°C` : null, i.health ? `health ${i.health}` : null].filter(Boolean).join(" · "),
-        level: healthLevel(i.health) === "critical" ? "critical" : healthLevel(i.health) === "warning" || i.powerState !== "On" ? "warning" : i.critical && i.hottestC != null && i.hottestC >= i.critical * 0.9 ? "warning" : "ok",
+        level: allKnown(i.instanceId) ? "ok" : healthLevel(i.health) === "critical" ? "critical" : healthLevel(i.health) === "warning" || i.powerState !== "On" ? "warning" : i.critical && i.hottestC != null && i.hottestC >= i.critical * 0.9 ? "warning" : "ok",
         go: "instances", spark: { instanceId: i.instanceId, metric: "power", unit: " W" },
       });
     } else {
@@ -206,7 +230,8 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
       const on = live.filter((x) => x.powerState === "On");
       const watts = on.reduce((a, x) => a + (x.powerW ?? 0), 0);
       const off = live.filter((x) => x.powerState !== "On");
-      const sick = live.filter((x) => ["warning", "critical"].includes(healthLevel(x.health)));
+      const unwell = live.filter((x) => ["warning", "critical"].includes(healthLevel(x.health)));
+      const sick = unwell.filter((x) => !allKnown(x.instanceId));
       const hot = live.filter((x) => x.critical && x.hottestC != null && x.hottestC >= x.critical * 0.9);
       const inlets = live.map((x) => x.inletC).filter((x): x is number => x != null);
       kpis.push({
@@ -216,7 +241,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
           off.length ? `${off.map((x) => x.instanceId).join(", ")} off` : null,
           gone.length ? `${gone.map((x) => x.instanceId).join(", ")} not reachable` : null,
           !sick.length && !off.length && !gone.length && inlets.length ? `hottest inlet ${Math.max(...inlets)}°C` : null,
-          !sick.length && !off.length && !gone.length ? "all healthy" : null,
+          !sick.length && !off.length && !gone.length ? (unwell.length ? `${unwell.map((x) => x.instanceId).join(", ")}: known problem` : "all healthy") : null,
         ].filter(Boolean).join(" · "),
         level: gone.length || sick.some((x) => healthLevel(x.health) === "critical") ? "critical" : sick.length || off.length || hot.length ? "warning" : "ok", go: "instances",
       });
@@ -226,7 +251,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   if (fleet.ups) {
     const u = fleet.ups;
     kpis.push({
-      key: "ups", icon: "apcupsd", label: "UPS battery", value: u.batteryPct != null ? Math.round(u.batteryPct) : "—", unit: "%",
+      key: "ups", icon: "apcupsd", about: /^(on-battery|low-battery|replace-battery|comm-lost)$/, label: "UPS battery", value: u.batteryPct != null ? Math.round(u.batteryPct) : "—", unit: "%",
       sub: [u.onBattery ? "ON BATTERY" : "online", u.runtimeMin != null ? `${Math.round(u.runtimeMin)} min` : null, u.loadPct != null ? `load ${Math.round(u.loadPct)}%` : null].filter(Boolean).join(" · "),
       level: u.onBattery ? ((u.batteryPct ?? 100) < 40 ? "critical" : "warning") : (u.batteryPct ?? 100) < 90 ? "warning" : "ok",
       go: "instances", spark: { instanceId: u.instanceId, metric: "battery", unit: "%" },
@@ -240,9 +265,9 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
       const times = all.filter((t) => t.ok && t.ms !== null).map((t) => t.ms as number);
       const loss = all.length ? all.reduce((a, t) => a + t.lossPct, 0) / all.length : 0;
       const speed = nets.map((i) => (i.data as { speed: { downMbps: number | null } | null }).speed?.downMbps).find((x) => x != null);
-      const warn = all.some((t) => t.ok && t.lossPct >= 20);
+      const warn = nets.some((i) => { const d = i.data as { targets: { ok: boolean; lossPct: number; window?: { lossPct: number } | null }[]; warn?: { lossPct: number } }; return d.targets.some((t) => t.ok && (t.window ? t.window.lossPct : 0) >= (d.warn?.lossPct ?? 20)); });
       kpis.push({
-        key: "net", icon: "netcheck", label: "Network checks", value: `${up}/${all.length}`,
+        key: "net", icon: "netcheck", about: /^check-(down|loss):/, label: "Network checks", value: `${up}/${all.length}`,
         sub: [times.length ? `${Math.round(times.reduce((a, b) => a + b, 0) / times.length)} ms` : null, loss > 0 ? `${Math.round(loss)}% loss` : null, speed != null ? `↓ ${mbps(speed)}` : null].filter(Boolean).join(" · ") || "all answering",
         level: up < all.length ? "critical" : warn ? "warning" : "ok", go: "instances", spark: { instanceId: nets[0].instanceId, metric: "net:up", unit: "" },
       });
@@ -256,18 +281,23 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
       kpis.push({ key: "wifi", icon: "omada", label: "Wi-Fi and network", value: `${online}/${total}`, sub: `${clients} client${clients === 1 ? "" : "s"} on Wi-Fi`, level: online < total ? "critical" : "ok", go: "instances" });
     }
   }
-  if (fleet.tunnels) kpis.push({ key: "tun", icon: "cloudflare", label: "Tunnels healthy", value: `${fleet.tunnels.healthy}/${fleet.tunnels.total}`, level: fleet.tunnels.healthy < fleet.tunnels.total ? "critical" : "ok", go: "instances" });
+  if (fleet.tunnels) kpis.push({ key: "tun", icon: "cloudflare", about: /^tunnel/, label: "Tunnels healthy", value: `${fleet.tunnels.healthy}/${fleet.tunnels.total}`, level: fleet.tunnels.healthy < fleet.tunnels.total ? "critical" : "ok", go: "instances" });
   // the Storage panel lists every volume, so a tile is only worth it when one is filling up
   if (fleet.worstStorage && fleet.worstStorage.pct >= 80) {
     const s = fleet.worstStorage;
-    kpis.push({ key: "stor", icon: "disk", label: "Fullest storage", value: Math.round(s.pct), unit: "%", sub: `${s.name} on ${s.node}`, level: s.pct >= 90 ? "critical" : s.pct >= 80 ? "warning" : "ok", go: "instances" });
+    kpis.push({ key: "stor", icon: "disk", about: /^storage-full:/, label: "Fullest storage", value: Math.round(s.pct), unit: "%", sub: `${s.name} on ${s.node}`, level: s.pct >= 90 ? "critical" : s.pct >= 80 ? "warning" : "ok", go: "instances" });
   }
 
+  for (const k of kpis) {
+    const same = k.about ? everything.filter((a) => k.about!.test(a.key)) : [];
+    if (rank(k.level) < 2 && same.length && same.every(isKnown)) k.level = "neutral";
+  }
   const problems = kpis.filter((k) => rank(k.level) < 2).length;
   const tiles = [...kpis].sort((a, b) => rank(a.level) - rank(b.level)).slice(0, Math.max(MAX_TILES, problems));
 
-  const [trim, setTrim] = useState(0);
-  const chipRows = CHIP_ROWS[trim];
+  const [trim, setTrim] = useState<Record<Side, number>>({ left: 0, right: 0 });
+  const lv = LEFT_LEVELS[trim.left], rv = RIGHT_LEVELS[trim.right];
+  const chipRows = lv.chips;
   const guests = [...vms, ...cts];
   const hasIlo4 = L.instances.some((i) => i.moduleId === "ilo4" && i.data);
   const bareLeft = guests.length === 0 && fleet.monitors.length === 0;
@@ -275,11 +305,14 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const showServers = fleet.servers.length >= 2 ? !(bareLeft && hasIlo4) : fleet.servers.length === 1 && bareLeft && !hasIlo4;
   const monitorRank = (m: (typeof fleet.monitors)[number]) => (m.stale ? 2 : m.status === "down" ? 0 : m.status === "pending" ? 1 : 3);
   const monitors = [...fleet.monitors].sort((a, b) => monitorRank(a) - monitorRank(b) || a.name.localeCompare(b.name));
-  const storages = [...fleet.storages].sort((a, b) => b.pct - a.pct).filter((s, i) => i < STORAGE_ROWS[trim] || s.pct >= 80);
-  const recent = L.alerts.recent.slice(0, RECENT_ROWS[trim]);
-  const alertRows = ALERT_ROWS(kiosk)[trim];
-  const fine = (i: (typeof L.instances)[number]) => i.enabled && i.status === "connected" && !isDown(i, now);
-  const deviceRows = trim >= 2 ? L.instances.filter((i) => !fine(i)) : L.instances;
+  const storages = [...fleet.storages].sort((a, b) => b.pct - a.pct).filter((s, i) => i < lv.storage || s.pct >= 80);
+  // notes come and go without anyone having to know; what is worth a line here is what was a problem
+  const recent = L.alerts.recent.filter((e) => e.severity !== "info").slice(0, rv.recent);
+  const alertRows = kiosk ? Math.min(8, rv.alerts) : rv.alerts;
+  /** the worst thing open on a device: its line must not look fine while the list above says otherwise */
+  const worstOn = (id: string): Level => { const l = active.filter((a) => a.instanceId === id); return l.some((a) => a.severity === "critical") ? "critical" : l.length ? "warning" : "ok"; };
+  const fine = (i: (typeof L.instances)[number]) => i.enabled && i.status === "connected" && !isDown(i, now) && worstOn(i.instanceId) === "ok";
+  const deviceRows = rv.devices === "troubled" ? L.instances.filter((i) => !fine(i)) : L.instances;
   const clock = new Date(now);
   const wallRef = useRef<HTMLDivElement>(null);
   // The way out of TV mode appears when someone touches the mouse or screen, so a stray tap cannot leave by accident.
@@ -299,9 +332,11 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   const oL = (k: string) => orderOf(layout.left, k);
   const oR = (k: string) => 1 + orderOf(layout.right, k);
   // New content or a new screen size starts again from full detail.
-  useEffect(() => { setTrim(0); }, [devPhase, kiosk, guests.length, monitors.length, active.length, L.instances.length, tiles.length, fleet.storages.length]);
-  useEffect(() => { const reset = () => setTrim(0); window.addEventListener("resize", reset); return () => window.removeEventListener("resize", reset); }, []);
-  useFitText(wallRef, [kiosk, guests.length, monitors.length, active.length, recent.length, L.instances.length, tiles.length, fleet.storages.length, layout.sig, trim], () => setTrim((t) => Math.min(LAST_TRIM, t + 1)));
+  const stoppedNow = guests.filter((g) => g.status !== "running").length;
+  useEffect(() => { setTrim({ left: 0, right: 0 }); }, [devPhase, kiosk, detail, guests.length, stoppedNow, monitors.length, active.length, sorted.known.length, L.instances.length, tiles.length, fleet.storages.length]);
+  useEffect(() => { const reset = () => setTrim({ left: 0, right: 0 }); window.addEventListener("resize", reset); return () => window.removeEventListener("resize", reset); }, []);
+  useFitText(wallRef, [kiosk, detail, guests.length, stoppedNow, monitors.length, active.length, sorted.known.length, sorted.note.length, recent.length, deviceRows.length, L.instances.length, tiles.length, fleet.storages.length, layout.sig, trim], trim,
+    (side) => setTrim((t) => (t[side] >= LAST[side] ? t : { ...t, [side]: t[side] + 1 })));
 
   const more = (hidden: number, what: string, go: () => void) => hidden > 0 && <div className="sub more" {...press(go)}>+{hidden} more {what}</div>;
   const lastSeen = (n: number, what: string) => n > 0 && <div className="sub" style={{ marginTop: 6 }}>{n} {what} on unreachable devices {n === 1 ? "is" : "are"} not counted.</div>;
@@ -358,24 +393,52 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
         <div>
           {guests.length > 0 && detail === "easy" && (() => {
             const live = current(guests);
-            const stopped = live.filter((g) => g.status !== "running").sort((a, b) => Number(isBad(b)) - Number(isBad(a)));
+            // A guest that has been off for days is off on purpose. Listing dozens of those hides the one that stopped this morning.
+            const NEWS_S = 2 * 86400;
+            const off = live.filter((g) => g.status !== "running").sort((a, b) => Number(isBad(b)) - Number(isBad(a)) || (b.offSince ?? 0) - (a.offSince ?? 0));
+            const tracked = off.every((g) => typeof g.offSince === "number");
+            const stopped = tracked ? off.filter((g) => isBad(g) || now / 1000 - (g.offSince as number) < NEWS_S) : off;
+            const usual = off.length - stopped.length;
             const pct = (a: number, b: number) => (b ? (a / b) * 100 : 0);
             // Guests that were stopped on purpose are normal: the bars only turn red for ones that stopped on their own.
             const stat = (list: typeof guests, label: string) => {
               const l = current(list);
+              if (!l.length) return null;
               return <div className="bigstat"><div className="num">{running(l)}<small>/{l.length}</small></div><div className="lbl">{label} running</div><div className="bar"><i className={l.some(isBad) ? "bad" : ""} style={{ width: `${pct(running(l), l.length)}%` }} /></div></div>;
             };
+            // by processor time actually used, so a small guest at 90% of one core does not outrank a big one doing real work
+            const busy = live.filter((g) => g.status === "running").sort((a, b) => b.cpu * b.maxcpu - a.cpu * a.maxcpu || b.mem - a.mem).slice(0, lv.busy);
+            const gb = (b: number) => (b / 1024 ** 3 >= 10 ? Math.round(b / 1024 ** 3) : (b / 1024 ** 3).toFixed(1));
             return (
               <section className="wpanel" style={{ order: oL("guests") }}>
                 <h2>Virtual machines &amp; containers <span className="meta">{running(live)}/{live.length} running</span></h2>
                 <div className="pbody">
                   <div className="bigrow">{stat(vms, "virtual machines")}{stat(cts, "containers")}</div>
-                  {stopped.length === 0 ? live.length > 0 && <div className="okline"><span className="dot up" /> Everything is running.</div> : (
+                  {stopped.length > 0 && (
                     <>
-                      <div className="sub" style={{ marginTop: 8 }}>Not running</div>
+                      <div className="sub" style={{ marginTop: 8 }}>{tracked ? "Stopped in the last two days" : "Not running"}</div>
                       <div className="chipgrid">{stopped.slice(0, chipRows).map((g) => guestChip(g, true))}</div>
                       {more(stopped.length - chipRows, "not running", () => L.go("instances"))}
                     </>
+                  )}
+                  {live.length > 0 && stopped.length === 0 && (
+                    <div className="okline"><span className="dot up" /> {off.length === 0 ? "Everything is running." : "Nothing stopped lately."}{usual > 0 && <span className="sub click" {...press(() => L.go("instances"))}>{usual} {usual === 1 ? "is" : "are"} off, as usual</span>}</div>
+                  )}
+                  {stopped.length > 0 && usual > 0 && <div className="sub more" style={{ marginTop: 4 }} {...press(() => L.go("instances"))}>{usual} other{usual === 1 ? " is" : "s are"} off, as usual</div>}
+                  {busy.length > 1 && (
+                    <div className="busylist">
+                      <div className="srow brow head sub"><span>Busiest now</span><span>CPU</span><span /><span>RAM</span><span /></div>
+                      {busy.map((g) => {
+                        const cpu = Math.min(100, g.cpu * 100), mem = pct(g.mem, g.maxmem);
+                        return (
+                          <div key={`${g.instanceId}-${g.vmid}`} className="srow brow click" {...press(open(g.instanceId, String(g.vmid)))} title={`${g.name} on ${g.node}: ${cpu.toFixed(1)}% of ${g.maxcpu} core${g.maxcpu === 1 ? "" : "s"}, ${gb(g.mem)} of ${gb(g.maxmem)} GB memory`}>
+                            <span className="n">{g.name}{manyNodes && <span className="sub"> · {g.node}</span>}</span>
+                            <span className="bar"><i className={cpu >= 90 ? "warn" : ""} style={{ width: `${cpu}%` }} /></span><span className="p">{cpu < 10 ? cpu.toFixed(1) : Math.round(cpu)}%</span>
+                            <span className="bar"><i style={{ width: `${Math.min(100, mem)}%` }} /></span><span className="p">{gb(g.mem)} GB</span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                   {lastSeen(guests.length - live.length, "guests")}
                 </div>
@@ -383,13 +446,13 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
             );
           })()}
           {guests.length > 0 && detail === "full" && (() => {
-            const sorted = trim >= 3 ? [...guests].sort((a, b) => Number(isBad(b)) - Number(isBad(a)) || Number(a.status === "running") - Number(b.status === "running")) : guests;
+            const listed = trim.left >= 3 ? [...guests].sort((a, b) => Number(isBad(b)) - Number(isBad(a)) || Number(a.status === "running") - Number(b.status === "running")) : guests;
             return (
               <section className="wpanel" style={{ order: oL("guests") }}>
                 <h2>Virtual machines &amp; containers <span className="meta">{running(vms)}/{current(vms).length} VMs · {running(cts)}/{current(cts).length} CTs running</span></h2>
                 <div className="pbody">
-                  <div className="chipgrid">{sorted.slice(0, chipRows).map((g) => guestChip(g, false))}</div>
-                  {more(sorted.length - chipRows, "guests", () => L.go("instances"))}
+                  <div className="chipgrid">{listed.slice(0, chipRows).map((g) => guestChip(g, false))}</div>
+                  {more(listed.length - chipRows, "guests", () => L.go("instances"))}
                 </div>
               </section>
             );
@@ -406,7 +469,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                   <div className="bigrow">
                     <div className="bigstat"><div className="num">{upN}<small>/{live.length}</small></div><div className="lbl">monitors up</div><div className="bar"><i className={trouble.length ? "bad" : ""} style={{ width: `${live.length ? (upN / live.length) * 100 : 0}%` }} /></div></div>
                   </div>
-                  {trouble.length === 0 ? live.length > 0 && <div className="okline"><span className="dot up" /> Everything answers.{slow.length > 0 && trim < 3 && <span className="sub"> Slowest: {slow.map((m) => `${m.name} ${m.responseMs} ms`).join(" · ")}</span>}</div> : (
+                  {trouble.length === 0 ? live.length > 0 && <div className="okline"><span className="dot up" /> Everything answers.{slow.length > 0 && trim.left < 6 && <span className="sub"> Slowest: {slow.map((m) => `${m.name} ${m.responseMs} ms`).join(" · ")}</span>}</div> : (
                     <>
                       <div className="sub" style={{ marginTop: 8 }}>Not answering</div>
                       <div className="chipgrid wide">{trouble.slice(0, chipRows).map((m) => monitorChip(m, m.status))}</div>
@@ -431,6 +494,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
             <section className="wpanel" style={{ order: oL("hosts") }}>
               <h2>Hosts <span className="meta">{fleet.proxmox.length} nodes</span></h2>
               <div className="pbody storlist">
+                <div className="srow hrow head sub"><span /><span>CPU</span><span /><span>RAM</span><span /><span className="g">Guests</span></div>
                 {[...fleet.proxmox].sort((a, b) => a.node.localeCompare(b.node)).map((p) => {
                   const mine = fleet.guests.filter((g) => g.instanceId === p.instanceId && g.node === p.node);
                   const bar = (v: number, warn: number, bad: number) => <span className="bar"><i className={v >= bad ? "bad" : v >= warn ? "warn" : ""} style={{ width: `${Math.min(100, v)}%` }} /></span>;
@@ -443,11 +507,10 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                     </div>
                   );
                 })}
-                <div className="sub">CPU · RAM · guests running</div>
               </div>
             </section>
           )}
-          {showServers && (
+          {showServers && (lv.servers || bareLeft) && (
             <section className="wpanel" style={{ order: oL("servers") }}>
               <h2>Servers <span className="meta">{fleet.servers.length}</span></h2>
               <div className="pbody storlist">
@@ -502,24 +565,33 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
 
         <div>
           <section className="wpanel attention">
-            <h2>Needs attention <span className="meta">{active.length ? `${active.length} active` : ""}</span></h2>
+            <h2>Needs attention <span className="meta">{[active.length ? `${active.length} open` : "", sorted.note.length ? `${sorted.note.length} note${sorted.note.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ")}</span></h2>
             <div className="pbody alist">
               {L.loaded.alerts !== "ok" && active.length === 0 && <div className="arow"><span className={`dot ${L.loaded.alerts === "failed" ? "warning" : "unknown"}`} style={{ marginTop: 5 }} /><span>{L.loaded.alerts === "failed" ? "Alerts could not be loaded. Lumina keeps trying." : "Loading alerts…"}</span></div>}
               {L.loaded.alerts === "ok" && active.length === 0 && (down.length || waiting.length || loadingNow
                 ? <div className="arow"><span className="dot unknown" style={{ marginTop: 5 }} /><span>No alert raised yet.</span></div>
-                : <div className="arow"><span className="dot up" style={{ marginTop: 5 }} /><span>All clear — nothing needs attention.</span></div>)}
+                : <div className="arow"><span className="dot up" style={{ marginTop: 5 }} /><span>{sorted.known.length || sorted.away.length ? "Nothing new. What is open is known." : "All clear — nothing needs attention."}</span></div>)}
               {heldBack > 0 && <div className="sub">{heldBack} alert{heldBack === 1 ? " is" : "s are"} being held back by maintenance.</div>}
               {active.slice(0, alertRows).map((a) => (
                 <div key={a.id} className={`arow click ${a.severity}`} {...press(open(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>
                   <span className={`dot ${a.severity}`} style={{ marginTop: 5 }} />
                   <div style={{ minWidth: 0 }}>
-                    <div className="t">{a.title}</div>
-                    <div className="sub clamp" title={a.detail ?? undefined}>{[a.title.includes(a.instanceId) ? "" : a.instanceId, plainDetail(a.detail), a.key === "unreachable" && behind.has(a.instanceId) ? `${[...behind.get(a.instanceId)!].join(", ")} behind it held back` : ""].filter(Boolean).join(" · ")}</div>
+                    <div className="t">{titleOf(a)}{a.flaps ? <span className="tag" title={`It came up ${a.flaps} times within an hour`}>comes and goes</span> : null}</div>
+                    <div className="sub clamp" title={a.detail ?? undefined}>{[titleOf(a).includes(placeOf(a)) ? "" : placeOf(a), plainDetail(a.detail), a.key === "unreachable" && behind.has(a.instanceId) ? `${[...behind.get(a.instanceId)!].join(", ")} behind it held back` : ""].filter(Boolean).join(" · ")}</div>
                   </div>
                   <span className="when sub">{ago(a.since * 1000, now)}</span>
                 </div>
               ))}
               {more(active.length - alertRows, "— open Alerts", () => L.go("alerts"))}
+              {/* known, or gone for the moment: in sight, one line each, without the colour that calls for someone */}
+              {[...sorted.known, ...sorted.away].slice(0, Math.max(2, alertRows - active.length)).map((a) => (
+                <div key={a.id} className="arow click quiet" {...press(() => L.go("alerts"))} title={a.detail ?? undefined}>
+                  <span className={`dot ${a.severity}`} />
+                  <span className="n">{titleOf(a)}{titleOf(a).includes(deviceOf(a)) ? "" : <span className="sub"> · {placeOf(a)}</span>}</span>
+                  <span className="when sub">{quietSince(a) && !isKnown(a) ? `quiet ${ago((quietSince(a) as number) * 1000, now).replace(" ago", "")}` : a.acknowledged?.by ? `known, ${a.acknowledged.by}` : "known"}</span>
+                </div>
+              ))}
+              {more(sorted.known.length + sorted.away.length - Math.max(2, alertRows - active.length), "known", () => L.go("alerts"))}
             </div>
           </section>
 
@@ -530,13 +602,13 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
               {devPhase === "in" && <Ghost><SkelRows n={Math.min(lastDeviceCount(), 8)} /></Ghost>}
               {deviceRows.map((i) => (
                 <div key={i.instanceId} className="drow" {...press(open(i.instanceId))} title={summarize(i)}>
-                  <span className={`dot ${instanceDot(i)}`} />
+                  <span className={`dot ${worstOn(i.instanceId) !== "ok" && instanceDot(i) === "connected" ? worstOn(i.instanceId) : instanceDot(i)}`} />
                   <b>{i.instanceId}</b>
                   {L.maintenanceFor(i.instanceId) && <span className="tag">maintenance</span>}
                   <span className="s">{summarize(i)}</span>
                 </div>
               ))}
-              {trim >= 2 && L.instances.length > deviceRows.length && <div className="sub more" {...press(() => L.go("instances"))}>{L.instances.length - deviceRows.length} more {L.instances.length - deviceRows.length === 1 ? "device is" : "devices are"} fine</div>}
+              {L.instances.length > deviceRows.length && <div className="sub more" {...press(() => L.go("instances"))}>{L.instances.length - deviceRows.length} {deviceRows.length ? "more " : ""}{L.instances.length - deviceRows.length === 1 ? "device is" : "devices are"} fine</div>}
               {L.instances.length === 0 && devPhase !== "wait" && <div className="sub">{L.loaded.instances === "failed" ? "The device list could not be loaded. Lumina keeps trying." : "No devices yet."}</div>}
             </div>
           </section>

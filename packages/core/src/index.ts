@@ -22,7 +22,7 @@ import cloudflare from "@lumina/module-cloudflare";
 import uptimeKuma from "@lumina/module-uptime-kuma";
 import { openDb } from "./db.js";
 import { ModuleRegistry } from "./registry.js";
-import { AlertEngine, muteEntry, type ActiveAlert } from "./alerts.js";
+import { AlertEngine, HABIT_DAYS, muteEntry } from "./alerts.js";
 import { MetricsRecorder, RANGES } from "./metrics.js";
 import { DailyStats, addDays, buildSummary, dayOf } from "./daily.js";
 import { CHANNEL_TYPES, createNotifier, deliver } from "./notify.js";
@@ -204,7 +204,7 @@ registry.onPoll = (info) => {
     if (sp?.at) store.speed.add({ instanceId: info.instanceId, ts: Math.floor(sp.at / 1000), down: sp.downMbps, up: sp.upMbps, latency: sp.latencyMs, error: sp.error });
   }
   const derived = ok && info.moduleId === "proxmox" ? forecastConditions(forecasts(), info.instanceId, settings().forecastWarnDays) : [];
-  void engine.evaluate(info.instanceId, { conditions: info.conditions ? [...info.conditions, ...derived] : null, down: info.status === "disconnected" && !outage && Date.now() - startedAt >= startupGraceMs, error: info.error, unknown: info.unknown });
+  void engine.evaluate(info.instanceId, { conditions: info.conditions ? [...info.conditions, ...derived] : null, down: info.status === "disconnected" && !outage && Date.now() - startedAt >= startupGraceMs, error: info.error, unknown: info.unknown, covered: info.covered });
 };
 registry.onRemoved = (id) => {
   unreachableNow.delete(id);
@@ -226,7 +226,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; issues?: { path: (strin
 // Read-only data that anonymous visitors may fetch while public viewing is on. Everything else needs a signed-in account.
 /** requests made with an access token that was created with "full detail" */
 const fullDetail = new WeakSet<FastifyRequest>();
-const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/];
+const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/];
 
 app.addHook("onRequest", async (req, reply) => {
   if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
@@ -507,11 +507,25 @@ app.delete("/api/tokens/:id", { preHandler: admin }, async (req, reply) => {
 const seesAll = (req: FastifyRequest) => Boolean(req.user) || fullDetail.has(req);
 
 app.get("/api/alerts", async (req) => {
-  const active: ActiveAlert[] = engine.active();
+  // how often each one came up lately and how long it usually lasted: the difference between "again" and "never seen before"
+  const since = Math.floor(Date.now() / 1000) - HABIT_DAYS * 86400;
+  const active = engine.active().map((a) => ({ ...a, habit: { ...store.events.habit(a.instanceId, a.key, since), days: HABIT_DAYS } }));
   const recent = store.events.recent(100);
+  const covered = engine.coveredNow();
   return seesAll(req)
-    ? { active, recent, muted: settings().muted, muteUntil: muteUntil() }
-    : { active: active.map((a) => forViewer({ ...a, acknowledged: a.acknowledged && { ...a.acknowledged, by: "" } })), recent: recent.map(forViewer), muted: [], muteUntil: {} };
+    ? { active, recent, covered, muted: settings().muted, muteUntil: muteUntil() }
+    : {
+        active: active.map((a) => forViewer({ ...a, acknowledged: a.acknowledged && { ...a.acknowledged, by: "" } })), recent: recent.map(forViewer),
+        covered: covered.map((c) => ({ instanceId: c.instanceId, key: forViewer({ key: c.key, detail: null }).key })), muted: [], muteUntil: {},
+      };
+});
+
+// What comes up most often: usually a limit that is too tight, or something nobody ever fixed.
+app.get("/api/alerts/noisy", async (req) => {
+  const { days } = z.object({ days: z.coerce.number().int().min(1).max(365).default(HABIT_DAYS) }).parse(req.query);
+  const since = Math.floor(Date.now() / 1000) - days * 86400;
+  const list = store.events.noisiest(since, 12).map((n) => ({ ...n, typicalSec: store.events.habit(n.instanceId, n.key, since).typicalSec, detail: null }));
+  return { days, total: store.events.search({ limit: 1, since }).total, list: seesAll(req) ? list : list.map(forViewer) };
 });
 
 // The full alert history, with filters and paging. Anonymous visitors may read it, exactly like the recent list.

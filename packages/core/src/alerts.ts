@@ -1,6 +1,7 @@
 import type { Server } from "socket.io";
-import type { AlertCondition } from "@lumina/sdk";
+import type { AlertCondition, AlertOrigin } from "@lumina/sdk";
 import type { Store } from "./db.js";
+import { duration } from "./email.js";
 import type { Notification, Severity } from "./notify.js";
 
 export interface ActiveAlert {
@@ -24,6 +25,12 @@ export interface ActiveAlert {
   heldBy: string | null;
   /** the device it depends on is checked first before anyone is told (a short wait): the name of that one */
   waitingFor: string | null;
+  /** it keeps coming and going: how often it came up within the last hour. Such an alert stays open until it has been quiet for a while (0: it does not) */
+  flaps: number;
+  /** (one that keeps coming and going) not there right now, since this time in seconds; null while it is there */
+  goneAt: number | null;
+  /** passed on by another Lumina: the device there, and the problem in its own words */
+  origin?: AlertOrigin;
 }
 
 export interface Ack {
@@ -71,6 +78,22 @@ export interface EngineSettings {
 
 const UNREACHABLE = "unreachable";
 
+/** Raised this often within the window, an alert counts as one that keeps coming and going, instead of a new problem each time. */
+export const FLAP_AT = 4;
+export const FLAP_WINDOW_S = 3600;
+/** ...and is only called over once it has stayed away this long. */
+export const FLAP_QUIET_S = 15 * 60;
+/** How far back "the 5th time in 30 days" looks. */
+export const HABIT_DAYS = 30;
+
+const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
+/** 1st, 2nd, 3rd, 4th, 11th, 21st */
+export const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
+const idOf = (instanceId: string, key: string) => `${instanceId}\u0000${key}`;
+
+/** What a device says it sees right now that another device may be seeing too (see AlertCondition.same). */
+interface Claim { key: string; ids: string[]; weight: number; severity: Severity }
+
 /** A mute is stored as "key" (older ones: that alert on every device) or "instance<TAB>key" (that alert on one device). */
 export const muteEntry = (instanceId: string, key: string) => `${instanceId}\t${key}`;
 const isMuted = (set: Set<string>, instanceId: string, key: string) => set.has(key) || set.has(muteEntry(instanceId, key));
@@ -78,6 +101,14 @@ const isMuted = (set: Set<string>, instanceId: string, key: string) => set.has(k
 export class AlertEngine {
   private firing = new Map<string, Tracked>();
   private pending = new Map<string, Pending>();
+  /** when each alert was raised within the last hour (seconds) */
+  private raises = new Map<string, number[]>();
+  /** when open pages were last told that only an alert's detail changed (seconds) */
+  private detailSentAt = 0;
+  /** per device, the alerts that are true but told by another one already */
+  private covered = new Map<string, Set<string>>();
+  /** what each device said last that another one may see too; kept in storage, so a restart does not raise the same thing twice */
+  private claims: Record<string, Claim[]>;
 
   constructor(
     private store: Store,
@@ -87,13 +118,52 @@ export class AlertEngine {
     private maintenance: (instanceId: string) => { name: string } | null = () => null,
     private deps: Dependencies = NO_DEPENDENCIES,
   ) {
+    for (const e of store.events.raisedSince(Math.floor(Date.now() / 1000) - FLAP_WINDOW_S)) {
+      const id = idOf(e.instanceId, e.key);
+      this.raises.set(id, [...(this.raises.get(id) ?? []), e.ts]);
+    }
+    this.claims = store.settings.get<Record<string, Claim[]>>("alertClaims", {});
     // Alerts that were firing before a restart keep firing, so a restart never re-sends notifications.
     for (const e of store.events.firing()) {
-      this.firing.set(`${e.instanceId}\u0000${e.key}`, {
+      const id = idOf(e.instanceId, e.key);
+      const times = this.raises.get(id)?.length ?? 0;
+      this.firing.set(id, {
         id: e.id, instanceId: e.instanceId, key: e.key, severity: e.severity, title: e.title, detail: e.detail, since: e.ts, absent: 0, notified: e.notified,
         notifiedAt: e.notified ? e.ts : null, heldBy: null, holdUntil: null, inMaint: !e.notified && maintenance(e.instanceId) !== null,
+        flaps: times >= FLAP_AT ? times : 0, goneAt: null,
       });
     }
+  }
+
+  /** Notes when an alert was raised, and returns how often that was within the last hour. */
+  private noteRaise(id: string, nowS: number): number {
+    const recent = (this.raises.get(id) ?? []).filter((t) => nowS - t < FLAP_WINDOW_S);
+    recent.push(nowS);
+    this.raises.set(id, recent);
+    if (this.raises.size > 500) for (const [k, l] of this.raises) if (nowS - l[l.length - 1] >= FLAP_WINDOW_S) this.raises.delete(k);
+    return recent.length;
+  }
+
+  /** Remembers what this device sees that others may see too. */
+  private claim(instanceId: string, list: AlertCondition[]) {
+    const mine: Claim[] = list.filter((c) => c.same?.ids.length).map((c) => ({ key: c.key, ids: c.same!.ids, weight: c.same!.weight, severity: c.severity }));
+    if (JSON.stringify(this.claims[instanceId] ?? []) === JSON.stringify(mine)) return;
+    const { [instanceId]: _old, ...rest } = this.claims;
+    this.claims = mine.length ? { ...rest, [instanceId]: mine } : rest;
+    this.store.settings.set("alertClaims", this.claims);
+  }
+
+  /** Another device reports the same finding, at least as seriously, and is the better source for it: its name. */
+  private coveredBy(instanceId: string, c: AlertCondition): string | null {
+    if (!c.same?.ids.length) return null;
+    for (const [other, list] of Object.entries(this.claims)) {
+      if (other === instanceId) continue;
+      for (const x of list) {
+        if (RANK[x.severity] < RANK[c.severity] || !x.ids.some((i) => c.same!.ids.includes(i))) continue;
+        if (x.weight > c.same.weight || (x.weight === c.same.weight && other < instanceId)) return other;
+      }
+    }
+    return null;
   }
 
   active(): ActiveAlert[] {
@@ -148,6 +218,11 @@ export class AlertEngine {
     return true;
   }
 
+  /** Alerts that are true but told by another one: for a Lumina that watches this one, so it does not call them fixed. */
+  coveredNow(): { instanceId: string; key: string }[] {
+    return [...this.covered].flatMap(([instanceId, keys]) => [...keys].map((key) => ({ instanceId, key })));
+  }
+
   forInstance(instanceId: string): ActiveAlert[] {
     return this.active().filter((a) => a.instanceId === instanceId);
   }
@@ -158,7 +233,8 @@ export class AlertEngine {
     const seen = new Set([instanceId]);
     for (let cur = this.deps.parentOf(instanceId); cur && !seen.has(cur) && seen.size < 32; cur = this.deps.parentOf(cur)) {
       seen.add(cur);
-      if (this.deps.failing(cur) || this.firing.has(`${cur}\u0000${UNREACHABLE}`)) found = cur;
+      const open = this.firing.get(idOf(cur, UNREACHABLE));
+      if (this.deps.failing(cur) || (open && open.goneAt === null)) found = cur;
     }
     return found;
   }
@@ -184,7 +260,7 @@ export class AlertEngine {
     const due = new Map<string, { list: Tracked[]; suffix?: string }>();
     let changed = false;
     for (const a of this.firing.values()) {
-      if (a.notified || isMuted(muted, a.instanceId, a.key) || this.maintenance(a.instanceId)) continue;
+      if (a.notified || a.goneAt !== null || isMuted(muted, a.instanceId, a.key) || this.maintenance(a.instanceId)) continue;
       // Without a dependency, alerts raised during maintenance are reported on the device's next poll (see evaluate).
       if (!a.heldBy && a.holdUntil === null && !this.deps.parentOf(a.instanceId)) continue;
       const anc = this.failingAncestor(a.instanceId);
@@ -215,14 +291,24 @@ export class AlertEngine {
    * Called after every poll. `conditions` is null when the poll failed: then only reachability is known, so module
    * conditions are left untouched and only the "unreachable" alert is raised once the instance counts as down.
    */
-  async evaluate(instanceId: string, r: { conditions: AlertCondition[] | null; down: boolean; error: string | null; unknown?: string[] }) {
+  async evaluate(instanceId: string, r: { conditions: AlertCondition[] | null; down: boolean; error: string | null; unknown?: string[]; covered?: string[] }, now = Date.now() / 1000) {
+    const nowS = Math.floor(now);
     const isUnknown = (key: string) => (r.unknown ?? []).some((p) => key.startsWith(p));
     const { confirmPolls, muted } = this.settings();
     const mutedSet = new Set(muted);
     const scopeAll = r.conditions !== null;
     if (!scopeAll && !r.down) return;
 
-    const list = r.conditions ? [...r.conditions] : [];
+    if (r.conditions) this.claim(instanceId, r.conditions);
+    /** true, but told by another alert already: another part of the same device, or a device that knows more about it */
+    const covered = new Set<string>();
+    const list = (r.conditions ?? []).filter((c) => {
+      if (this.coveredBy(instanceId, c) === null) return true;
+      covered.add(c.key);
+      return false;
+    });
+    for (const key of r.covered ?? []) covered.add(key);
+    if (r.conditions) this.covered.set(instanceId, covered);
     if (r.down) list.push({ key: UNREACHABLE, severity: "critical", title: `${instanceId} is unreachable`, detail: r.error ?? undefined });
     const threshold = (key: string) => (key === UNREACHABLE ? 1 : confirmPolls);
 
@@ -234,17 +320,17 @@ export class AlertEngine {
     // Anything raised during maintenance that is still broken once the window is over is reported now.
     if (!maint && scopeAll) {
       // (a device that depends on another is handled by tick(), which first checks that one)
-      const catchUp = this.deps.parentOf(instanceId) ? [] : [...this.firing.values()].filter((a) => a.instanceId === instanceId && !a.notified && !isMuted(mutedSet, instanceId, a.key));
+      const catchUp = this.deps.parentOf(instanceId) ? [] : [...this.firing.values()].filter((a) => a.instanceId === instanceId && !a.notified && a.goneAt === null && !isMuted(mutedSet, instanceId, a.key));
       if (catchUp.length) {
-        const nowS = Math.floor(Date.now() / 1000);
         for (const a of catchUp) { a.notified = true; a.notifiedAt = nowS; a.inMaint = false; this.store.events.setNotified(a.id); }
         await this.dispatch(instanceId, catchUp, [], "still active after maintenance");
       }
     }
 
+    let changed = false;
     for (const c of list) {
       if (isMuted(mutedSet, instanceId, c.key)) continue;
-      const id = `${instanceId}\u0000${c.key}`;
+      const id = idOf(instanceId, c.key);
       present.add(id);
       const existing = this.firing.get(id);
       // It got worse: the open entry is closed without a "fixed" message and raised again, so people hear about it once more, the
@@ -257,6 +343,12 @@ export class AlertEngine {
       } else if (existing) {
         if (c.rev !== undefined) existing.rev = c.rev;
         existing.absent = 0;
+        // one that keeps coming and going is back: the same open alert goes on, and nobody is told again
+        if (existing.goneAt !== null) { existing.goneAt = null; existing.flaps = Math.max(existing.flaps, this.noteRaise(id, nowS)); changed = true; }
+        if (existing.title !== c.title || existing.severity !== c.severity || JSON.stringify(existing.origin) !== JSON.stringify(c.origin)) changed = true;
+        // a detail can move with every poll ("37% done"): open pages hear about that now and then, not each time
+        else if (existing.detail !== (c.detail ?? null) && nowS - this.detailSentAt >= 30) { this.detailSentAt = nowS; changed = true; }
+        existing.origin = c.origin;
         existing.severity = c.severity;
         existing.title = c.title;
         existing.detail = c.detail ?? null;
@@ -268,7 +360,8 @@ export class AlertEngine {
       this.pending.set(id, p);
       if (p.seen >= threshold(c.key)) {
         this.pending.delete(id);
-        const nowS = Math.floor(Date.now() / 1000);
+        // raised again because it got worse is a step in one problem, not a return
+        const times = worse ? 1 : this.noteRaise(id, nowS);
         // Behind a device that is failing: recorded, not sent. Unreachable with a device it depends on that still looks
         // fine: wait a moment, since that one is often found down a poll later.
         const anc = this.failingAncestor(instanceId);
@@ -278,6 +371,7 @@ export class AlertEngine {
         const a: Tracked = {
           id: eventId, instanceId, key: c.key, severity: c.severity, title: c.title, detail: c.detail ?? null, since: nowS, absent: 0, notified: !quiet, rev: c.rev,
           notifiedAt: quiet ? null : nowS, heldBy: maint ? null : anc, holdUntil: !maint && checkFirst ? nowS + this.deps.graceSec(instanceId) : null, inMaint: maint !== null,
+          flaps: times >= FLAP_AT ? times : 0, goneAt: null, ...(c.origin ? { origin: c.origin } : {}),
         };
         this.firing.set(id, a);
         if (!quiet) fired.push(a);
@@ -292,21 +386,30 @@ export class AlertEngine {
     for (const [id, a] of [...this.firing]) {
       if (a.instanceId !== instanceId || present.has(id) || isUnknown(a.key)) continue;
       if (!scopeAll && a.key !== UNREACHABLE) continue;
-      a.absent += 1;
-      if (a.absent >= threshold(a.key) || isMuted(mutedSet, instanceId, a.key)) {
+      // Now reported by another device that knows more about it: closed without a "fixed" message, because it is not fixed.
+      if (covered.has(a.key)) {
         this.store.events.resolve(a.id);
         this.firing.delete(id);
-        if (!isMuted(mutedSet, instanceId, a.key) && a.notified) resolved.push(a);
+        changed = true;
+        continue;
       }
+      a.absent += 1;
+      const silenced = isMuted(mutedSet, instanceId, a.key);
+      if (a.absent < threshold(a.key) && !silenced) continue;
+      // One that keeps coming and going stays open until it has been quiet for a while, so it is one message instead of dozens.
+      if (a.flaps && !silenced) {
+        if (a.goneAt === null) { a.goneAt = nowS; changed = true; }
+        if (nowS - a.goneAt < FLAP_QUIET_S) continue;
+      }
+      this.store.events.resolve(a.id, a.goneAt ?? undefined);
+      this.firing.delete(id);
+      if (!silenced && a.notified) resolved.push(a);
     }
 
-    if (fired.length || resolved.length) {
-      this.io.emit("alerts:changed");
-      await this.dispatch(instanceId, fired, resolved);
-    }
+    if (fired.length || resolved.length || changed) this.io.emit("alerts:changed");
+    if (fired.length || resolved.length) await this.dispatch(instanceId, fired, resolved);
   }
 
-  /** Instance removed or disabled: close its alerts quietly. */
   /** An instance was renamed: its alerts carry on under the new name without being resolved or announced again. */
   rename(from: string, to: string) {
     const f = [...this.firing.entries()].filter(([, a]) => a.instanceId === from);
@@ -317,6 +420,15 @@ export class AlertEngine {
       this.pending.delete(k);
       this.pending.set(`${to}\u0000${k.slice(from.length + 1)}`, v);
     }
+    for (const k of [...this.raises.keys()]) {
+      if (!k.startsWith(`${from}\u0000`)) continue;
+      this.raises.set(`${to}\u0000${k.slice(from.length + 1)}`, this.raises.get(k)!);
+      this.raises.delete(k);
+    }
+    const told = this.covered.get(from);
+    if (told) { this.covered.delete(from); this.covered.set(to, told); }
+    const { [from]: said, ...others } = this.claims;
+    if (said) { this.claims = { ...others, [to]: said }; this.store.settings.set("alertClaims", this.claims); }
     if (f.length) this.io.emit("alerts:changed");
   }
 
@@ -334,7 +446,10 @@ export class AlertEngine {
     if (changed) this.io.emit("alerts:changed");
   }
 
+  /** Instance removed or disabled: close its alerts quietly. */
   clearInstance(instanceId: string) {
+    this.claim(instanceId, []);
+    this.covered.delete(instanceId);
     let changed = false;
     for (const [id, a] of this.firing) {
       if (a.instanceId !== instanceId) continue;
@@ -346,28 +461,39 @@ export class AlertEngine {
     if (changed) this.io.emit("alerts:changed");
   }
 
+  /** How often this one comes up, in words: it helps to decide whether to get up for it. */
+  private habitNote(a: Tracked): string | undefined {
+    if (a.flaps) return `It keeps coming and going: ${a.flaps} times in the last hour. The next message comes when it has been quiet for ${FLAP_QUIET_S / 60} minutes.`;
+    const h = this.store.events.habit(a.instanceId, a.key, Math.floor(Date.now() / 1000) - HABIT_DAYS * 86400);
+    if (h.times < 3) return undefined;
+    return `${ordinal(h.times)} time in ${HABIT_DAYS} days${h.typicalSec !== null ? `, usually over after ${duration(h.typicalSec)}` : ""}.`;
+  }
+
   private async dispatch(instanceId: string, fired: Tracked[], resolved: Tracked[], suffix?: string) {
+    const notes = new Map(fired.map((a) => [a, this.habitNote(a)]));
+    for (const a of resolved) notes.set(a, a.flaps ? `It came and went; it has now been quiet for ${FLAP_QUIET_S / 60} minutes.` : undefined);
     const line = (a: Tracked) => `- ${a.title}${a.detail ? ` (${a.detail})` : ""}`;
     const many = (list: Tracked[]) => [...list.slice(0, 10).map(line), ...(list.length > 10 ? [`...and ${list.length - 10} more`] : [])];
     const worst = (list: Tracked[]): Severity => (list.some((a) => a.severity === "critical") ? "critical" : list.some((a) => a.severity === "warning") ? "warning" : "info");
+    const item = (a: Tracked) => ({ key: a.key, severity: a.severity, title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId, ...(notes.get(a) ? { note: notes.get(a) } : {}) });
     const behind = fired.some((a) => a.key === UNREACHABLE) ? this.dependents(instanceId) : [];
     const behindLine = behind.length
       ? [`Also behind it: ${behind.slice(0, 8).join(", ")}${behind.length > 8 ? ` and ${behind.length - 8} more` : ""}. Their alerts are held back while ${instanceId} is down.`]
       : [];
     if (fired.length) {
+      const one = fired.length === 1 ? fired[0] : null;
       await this.notify({
-        severity: worst(fired), resolved: false, instanceId, kind: "new",
-        items: fired.map((a) => ({ key: a.key, severity: a.severity, title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId })),
-        title: fired.length === 1 ? fired[0].title : `${fired.length} ${suffix ? "alerts" : "new alerts"} on ${instanceId}`,
-        lines: [...(fired.length === 1 ? (fired[0].detail ? [fired[0].detail] : []) : many(fired)), ...behindLine, ...(suffix ? [`(${suffix})`] : [])],
+        severity: worst(fired), resolved: false, instanceId, kind: "new", items: fired.map(item),
+        title: one ? one.title : `${fired.length} ${suffix ? "alerts" : "new alerts"} on ${instanceId}`,
+        lines: [...(one ? [one.detail, notes.get(one)].filter((x): x is string => !!x) : many(fired)), ...behindLine, ...(suffix ? [`(${suffix})`] : [])],
       });
     }
     if (resolved.length) {
+      const one = resolved.length === 1 ? resolved[0] : null;
       await this.notify({
-        severity: worst(resolved), resolved: true, instanceId, kind: "resolved",
-        items: resolved.map((a) => ({ key: a.key, severity: a.severity, title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId })),
-        title: resolved.length === 1 ? resolved[0].title : `${resolved.length} alerts resolved on ${instanceId}`,
-        lines: resolved.length === 1 ? [] : many(resolved),
+        severity: worst(resolved), resolved: true, instanceId, kind: "resolved", items: resolved.map(item),
+        title: one ? one.title : `${resolved.length} alerts resolved on ${instanceId}`,
+        lines: one ? [notes.get(one)].filter((x): x is string => !!x) : many(resolved),
       });
     }
   }

@@ -47,7 +47,7 @@ check("a web page that answers is up; a 503 is down", by["Web ok"].ok && !by["We
 const icmpOk = by["Loopback"].ok;
 check("ping to loopback works, or says plainly that pings are not allowed", icmpOk ? by["Loopback"].lossPct === 0 && by["Loopback"].ms !== null : d.icmpBlocked === true && /not allowed|not installed/.test(by["Loopback"].error), by["Loopback"].error ?? `${by["Loopback"].ms} ms`);
 check("an address that never answers is down", !by["Nowhere"].ok);
-const al = inst.alerts(d);
+const al = inst.alerts(d).conditions;
 check("alerts are raised for the dead targets, not the live ones", al.some((a) => a.key === "check-down:Closed tcp" && a.severity === "critical") && al.some((a) => a.key === "check-down:Web 503") && !al.some((a) => a.key === "check-down:Local tcp"), al.map((a) => a.key).join(", "));
 const m = inst.metrics(d);
 check("latency and loss are recorded per target", typeof m["rtt:Local tcp"] === "number" && m["loss:Closed tcp"] === 100 && m["net:down"] >= 3, JSON.stringify(m).slice(0, 160));
@@ -57,7 +57,7 @@ const sc = { ...cfg, speedTest: false };
 const inst2 = await nc.default.create(nc.default.configSchema.parse(sc), { log });
 let refused = false; try { await inst2.actions[0].run({}, {}); } catch { refused = true; }
 check("with speed tests switched off the action refuses", refused);
-const slow = inst.alerts({ ...d, speed: { downMbps: 20, upMbps: 5, latencyMs: 10, at: 1, error: null }, warn: { ...d.warn, minDownMbps: 50 } });
+const slow = inst.alerts({ ...d, speed: { downMbps: 20, upMbps: 5, latencyMs: 10, at: 1, error: null }, warn: { ...d.warn, minDownMbps: 50 } }).conditions;
 check("a speed below your limit raises a warning", slow.some((a) => a.key === "speed-low" && a.severity === "warning"));
 await inst.dispose?.(); await inst2.dispose?.();
 

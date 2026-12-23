@@ -82,7 +82,7 @@ mails.length = 0; await none(day(3, 9)); check("nothing to report means no email
 
 // 4. a real server mails a new problem at once
 const dir = mkdtempSync(join(tmpdir(), "lumina-mail-"));
-const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: "3982", LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0" }, stdio: "ignore" });
+const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: "3982", LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "0" }, stdio: "ignore" });
 const base = "http://127.0.0.1:3982";
 try {
   await until(async () => { try { return (await fetch(`${base}/health`)).ok; } catch { return false; } }, 20000);

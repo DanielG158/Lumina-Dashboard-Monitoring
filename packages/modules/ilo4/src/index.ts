@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { basicAuth, countHistory, defineModule, describeRise, riseRev, type CountTrend, forgetSshHost, httpJson, httpRequestRaw, parseSshTarget, readSmartOverSsh, serialMatcher, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
+import { basicAuth, countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, riseRev, type CountTrend, forgetSshHost, httpJson, httpRequestRaw, parseSshTarget, readSmartOverSsh, serialMatcher, type AlertCondition, type Reading, type SmartDrive } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -732,6 +732,8 @@ export default defineModule<Config>({
               rank: num(d.Rank) ?? num(d.RankCount),
               ecc: d.ErrorCorrection ?? null,
               status: d.DIMMStatus ?? hp(d).DIMMStatus ?? null,
+              /** what to order when it has to be replaced */
+              part: String(d.PartNumber ?? hp(d).PartNumber ?? "").trim() || null,
             }));
           return { dimms, mode: hp(coll).AmpModeActive ?? null };
         },
@@ -897,13 +899,10 @@ export default defineModule<Config>({
       alerts(d: Obj) {
         const out: AlertCondition[] = [];
         const bad = (h: string | null | undefined) => !!h && h !== "OK" && h !== "Ok";
-        if (bad(d.health)) {
-          const parts = ((d.healthParts ?? []) as { name: string; health: string }[]).filter((x) => bad(x.health)).map((x) => `${x.name}: ${x.health}`);
-          out.push({ key: "server-health", severity: d.health === "Warning" ? "warning" : "critical", title: `Server health is ${d.health}`, detail: parts.length ? `Reported by iLO: ${parts.join(", ")}` : (d.model ?? undefined) });
-        }
+        // the iLO grades its parts itself: "Warning" means still working but needing a look, anything else is worse
+        const grade = (h: string | null | undefined): AlertCondition["severity"] => (/^(warning|degraded)$/i.test(h ?? "") ? "warning" : "critical");
         if (d.powerState && d.powerState !== "On") out.push({ key: "power-off", severity: "warning", title: "Server is powered off", detail: `Power state: ${d.powerState}` });
-        if (bad(d.cpu?.health)) out.push({ key: "cpu-health", severity: "critical", title: "Processor health problem", detail: d.cpu.health });
-        if (bad(d.memory?.health)) out.push({ key: "memory-health", severity: "critical", title: "Memory health problem", detail: d.memory.health });
+        if (bad(d.cpu?.health)) out.push({ key: "cpu-health", severity: grade(d.cpu.health), title: "Processor health problem", detail: d.cpu.health });
         for (const b of d.smartBattery ?? []) if (bad(b.health)) out.push({ key: "smart-battery", severity: "warning", title: "Smart Storage battery problem", detail: b.health });
         for (const t of d.temperatures ?? []) {
           if (!t.criticalC) continue;
@@ -914,11 +913,13 @@ export default defineModule<Config>({
         if (pctFans.length && pctFans.reduce((a, f) => a + (f.reading as number), 0) / pctFans.length >= 80) {
           out.push({ key: "fans-high", severity: "warning", title: "Fans are running hard", detail: "Average fan speed is 80% or more: check airflow, dust and room temperature" });
         }
-        for (const f of d.fans ?? []) if (bad(f.health)) out.push({ key: `fan:${f.name}`, severity: "critical", title: `${f.name} has a problem`, detail: f.health });
-        for (const p of d.supplies ?? []) if (bad(p.health)) out.push({ key: `psu:${p.name}`, severity: "critical", title: `Power supply ${p.name} has a problem`, detail: p.health });
-        for (const c of d.storage?.controllers ?? []) if (bad(c.health)) out.push({ key: `controller:${c.location}`, severity: "critical", title: `Storage controller ${c.model ?? ""} has a problem`, detail: c.health });
+        for (const f of d.fans ?? []) if (bad(f.health)) out.push({ key: `fan:${f.name}`, severity: grade(f.health), title: `${f.name} has a problem`, detail: f.health });
+        for (const p of d.supplies ?? []) if (bad(p.health)) out.push({ key: `psu:${p.name}`, severity: grade(p.health), title: `Power supply ${p.name} has a problem`, detail: p.health });
+        for (const c of d.storage?.controllers ?? []) if (bad(c.health)) out.push({ key: `controller:${c.location}`, severity: grade(c.health), title: `Storage controller ${c.model ?? ""} has a problem`, detail: c.health });
         const volumes = (d.storage?.logical ?? []) as (LogicalDrive & { members?: string[]; rebuildingOn?: string[] })[];
         const allDrives = (d.storage?.drives ?? []) as Obj[];
+        // in HBA mode the controller builds no arrays: "not part of any array" would sound as if something were wrong
+        const passThrough = !volumes.length && ((d.storage?.controllers ?? []) as Obj[]).some((c) => /hba/i.test(c.mode ?? ""));
         const describe = (x: Obj) => [x.model, x.capacityGB !== null && x.capacityGB !== undefined ? `${x.capacityGB} GB` : null, x.serial ? `serial ${x.serial}` : null].filter(Boolean).join(", ");
         for (const [n, l] of volumes.entries()) {
           const failedIn = allDrives.filter((x) => x.volume === l.name && driveVerdict(x) === "failed").map((x) => `bay ${x.location}`);
@@ -937,7 +938,7 @@ export default defineModule<Config>({
         for (const x of allDrives) {
           const id = x.serial ?? x.location;
           const vol = x.volume ? volumes.find((l) => l.name === x.volume) : undefined;
-          const inVolume = vol ? `Part of "${vol.name}" (${vol.raid ?? "RAID"})` : x.role === "Spare" ? "A spare drive" : x.role === "Unassigned" ? "Not part of any array" : null;
+          const inVolume = vol ? `Part of "${vol.name}" (${vol.raid ?? "RAID"})` : x.role === "Spare" ? "A spare drive" : x.role === "Unassigned" && !passThrough ? "Not part of any array" : null;
           const verdict = driveVerdict(x);
           if (verdict === "failed") {
             out.push({ key: `drive:${id}`, severity: "critical", title: `Drive in bay ${x.location ?? "?"} has failed`, detail: [describe(x), inVolume, vol ? "that volume has lost redundancy: replace this drive" : "replace this drive", ...(x.reasons ?? [])].filter(Boolean).join(". ") });
@@ -954,32 +955,37 @@ export default defineModule<Config>({
           const sm = x.smart as SmartDrive | null | undefined;
           const counts = driveCounts(x);
           if (counts) {
-            const { defects, pending, uncorrected: unread } = counts;
-            const facts = [
-              defects ? `${defects} bad sector${defects === 1 ? "" : "s"} replaced with spares` : null,
-              pending ? `${pending} sector${pending === 1 ? "" : "s"} waiting to be replaced` : null,
-              unread ? `${unread} read${unread === 1 ? "" : "s"} or write${unread === 1 ? "" : "s"} it could not recover` : null,
-            ].filter(Boolean).join(", ");
-            const age = sm && sm.powerOnHours !== null ? `Powered on ${(sm.powerOnHours / 8766).toFixed(1)} years` : null;
+            const { level, facts } = driveWear(counts);
+            const age = driveAge(sm?.powerOnHours);
             const controllerSays = x.health === "OK" || x.health === "Ok" ? "The RAID controller still reports it OK" : null;
+            // Proxmox reads the same counters of a disk it sees directly. This one also knows the bay, so it does the telling.
+            const same = sm ? { ids: diskIds("disk", { serial: x.serial, wwn: sm.wwn }), weight: 2 } : undefined;
+            const osName = sm?.via === "direct" && sm.device ? `The server calls it ${sm.device}` : null;
             if (sm?.passed === false) {
-              out.push({ key: `drive-smart:${id}`, severity: "critical", title: `Drive in bay ${x.location ?? "?"} reports that it is failing`, detail: [describe(x), "Its own health check (SMART) failed", facts || null, inVolume, "Replace this drive"].filter(Boolean).join(". ") });
-            } else if (defects >= 10 || unread >= 10 || pending >= 10) {
-              out.push({ key: `drive-smart:${id}`, severity: "warning", title: `Drive in bay ${x.location ?? "?"} is wearing out`, detail: [describe(x), facts, age, controllerSays, inVolume, vol ? "Plan a replacement before another drive in this volume fails" : "Plan a replacement"].filter(Boolean).join(". ") });
-            } else if (facts) {
-              out.push({ key: `drive-smart:${id}`, severity: "info", title: `Drive in bay ${x.location ?? "?"}: ${facts}`, detail: [describe(x), age, inVolume, "A few are normal for an old drive; a growing count is the warning sign"].filter(Boolean).join(". ") });
+              out.push({ key: `drive-smart:${id}`, severity: "critical", same, title: `Drive in bay ${x.location ?? "?"} reports that it is failing`, detail: [describe(x), "Its own health check (SMART) failed", facts || null, osName, inVolume, "Replace this drive"].filter(Boolean).join(". ") });
+            } else if (level === "many") {
+              out.push({ key: `drive-smart:${id}`, severity: "warning", same, title: `Drive in bay ${x.location ?? "?"} is wearing out`, detail: [describe(x), facts, age, osName, passThrough ? null : controllerSays, inVolume, vol ? "Plan a replacement before another drive in this volume fails" : "Plan a replacement"].filter(Boolean).join(". ") });
+            } else if (level === "few") {
+              out.push({ key: `drive-smart:${id}`, severity: "info", same, title: `Drive in bay ${x.location ?? "?"}: ${facts}`, detail: [describe(x), age, osName, inVolume, "A few are normal for an old drive; a growing count is the warning sign"].filter(Boolean).join(". ") });
             }
           }
           const trend = x.smartTrend as CountTrend | null | undefined;
           if (trend?.rise) {
             out.push({
-              key: `drive-growth:${id}`, severity: "warning", rev: riseRev(trend), title: `Drive in bay ${x.location ?? "?"} is getting worse`,
+              key: `drive-growth:${id}`, severity: "warning", rev: riseRev(trend), same: sm ? { ids: diskIds("growth", { serial: x.serial, wwn: sm.wwn }), weight: 2 } : undefined, title: `Drive in bay ${x.location ?? "?"} is getting worse`,
               detail: [`In the last 7 days: ${describeRise(trend.rise)}`, describe(x), inVolume, "A drive whose errors keep growing usually fails: plan its replacement"].filter(Boolean).join(". "),
             });
           }
         }
         for (const m of d.memory?.dimms ?? []) {
-          if (m.status && !/^(GoodInUse|GoodPartiallyInUse|Absent|NotPresent|PresentSpare)$/.test(m.status)) out.push({ key: `dimm:${m.slot}`, severity: "critical", title: `Memory module ${m.slot} problem`, detail: m.status });
+          if (!m.status || /^(GoodInUse|GoodPartiallyInUse|Absent|NotPresent|PresentSpare)$/.test(m.status)) continue;
+          const what = [m.sizeGB ? `${m.sizeGB} GB` : null, m.type, m.part ? `part ${m.part}` : null].filter(Boolean).join(" ");
+          const degraded = /^degraded$/i.test(m.status);
+          out.push({
+            key: `dimm:${m.slot}`, severity: grade(d.memory?.health === "Critical" ? "Critical" : "Warning"),
+            title: degraded ? `Memory module ${m.slot} is degraded` : `Memory module ${m.slot} has a problem`,
+            detail: [what || null, degraded ? "The server still uses it, but it had to correct more memory errors than HPE allows, which is an early sign of failure. Plan to replace it" : `The iLO says: ${String(m.status).replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()}`].filter(Boolean).join(". "),
+          });
         }
         for (const t of d.ilo?.selfTests ?? []) {
           if (t.status !== "OK" && t.status !== "Informational") out.push({ key: `ilo-selftest:${t.name}`, severity: "warning", title: `iLO self-test failed: ${t.name}`, detail: t.notes ?? t.status });
@@ -1004,6 +1010,29 @@ export default defineModule<Config>({
           const section = i > 0 ? w.slice(0, i) : w;
           out.push({ key: `read-failed:${section}`, severity: "info", title: `Could not read ${section} from the iLO`, detail: (i > 0 ? w.slice(i + 1) : w).trim().slice(0, 300) });
         }
+        // "Memory: Warning" and "Server health: Warning" are how the iLO sums up a problem. When the part itself is already reported,
+        // the sum is the same problem again: it is left out, and closed without a "fixed" message when the cause turns up later.
+        const covered: string[] = [];
+        const has = (...prefixes: string[]) => out.some((c) => c.severity !== "info" && prefixes.some((x) => c.key.startsWith(x)));
+        if (bad(d.memory?.health)) {
+          if (has("dimm:")) covered.push("memory-health");
+          else out.push({ key: "memory-health", severity: grade(d.memory.health), title: "Memory health problem", detail: `${d.memory.health}. The iLO does not say which module` });
+        }
+        if (bad(d.health)) {
+          const CAUSES: [RegExp, string[]][] = [
+            [/^memory/i, ["dimm:", "memory-health"]], [/battery/i, ["smart-battery"]], [/storage/i, ["drive:", "logical:", "controller:", "smart-battery"]], [/^fan/i, ["fan:"]],
+            [/^power suppl/i, ["psu:"]], [/^temperature/i, ["temp:"]], [/^processor/i, ["cpu-health"]],
+          ];
+          const parts = ((d.healthParts ?? []) as { name: string; health: string }[]).filter((x) => bad(x.health));
+          const HARDWARE = ["dimm:", "memory-health", "drive:", "logical:", "controller:", "smart-battery", "fan:", "psu:", "temp:", "cpu-health"];
+          // "Bios Or Hardware Health" and an iLO that names no part at all only say that something is wrong somewhere
+          const explained = (name: string) => has(...(CAUSES.find(([re]) => re.test(name))?.[1] ?? (/bios|hardware/i.test(name) ? HARDWARE : ["-"])));
+          if (parts.length ? parts.every((x) => explained(x.name)) : has(...HARDWARE)) covered.push("server-health");
+          else {
+            const left = parts.filter((x) => !explained(x.name)).map((x) => `${x.name}: ${x.health}`);
+            out.unshift({ key: "server-health", severity: grade(d.health), title: `Server health is ${d.health}`, detail: left.length ? `Reported by iLO: ${left.join(", ")}` : (d.model ?? undefined) });
+          }
+        }
         const unknown: string[] = [];
         if (!d.storage) unknown.push("drive:", "drive-smart:", "drive-growth:", "drive-temp:", "drive-new:", "controller:", "logical:");
         // set up for drive health, but nothing read yet (just after a start) or not for a day: that is not "the errors are gone"
@@ -1011,7 +1040,7 @@ export default defineModule<Config>({
         if (!d.memory?.dimms) unknown.push("dimm:");
         if (!d.logs?.iml) unknown.push("iml:");
         if (!d.ilo) unknown.push("ilo-selftest:");
-        return { conditions: out, unknown };
+        return { conditions: out, unknown, covered };
       },
       readings(d: Obj) {
         const out: Reading[] = [];

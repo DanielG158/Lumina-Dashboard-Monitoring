@@ -19,6 +19,8 @@ export interface PollInfo {
   conditions: AlertCondition[] | null;
   /** Alert key prefixes the module cannot judge in this poll; existing alerts with them are left as they are. */
   unknown: string[];
+  /** Alert keys that are part of another problem on the same device now; an open alert with one is closed quietly. */
+  covered: string[];
   metrics: Record<string, number>;
   readings: Reading[];
 }
@@ -33,6 +35,8 @@ export interface InstanceState {
   at: number | null;
   /** when data was last read successfully; `at` is the last attempt */
   okAt: number | null;
+  /** when the current run of failed polls began (ms); null while it answers */
+  failingSince: number | null;
   intervalMs: number;
   defaultIntervalMs: number;
   minIntervalMs: number;
@@ -53,6 +57,7 @@ interface RunningInstance {
   lastStatus: ModuleStatus;
   lastError: string | null;
   failures: number;
+  failingSince: number | null;
   at: number | null;
   okAt: number | null;
 }
@@ -66,6 +71,11 @@ interface Meta {
 }
 
 const DEFAULT_MIN_MS = 5000;
+/**
+ * A device counts as unreachable after three failed polls in a row that also span this long. Counting polls alone called a UPS
+ * that is asked every 2 seconds unreachable after 6 of them, and a switch after a hiccup of 30.
+ */
+const DOWN_AFTER_MS = Math.max(0, Number(process.env.LUMINA_DOWN_AFTER_SECONDS ?? 60)) * 1000;
 const MAX_INTERVAL_MS = 3_600_000;
 
 export class ModuleRegistry {
@@ -160,6 +170,7 @@ export class ModuleRegistry {
       lastStatus: "disconnected",
       lastError: null,
       failures: 0,
+      failingSince: null,
       at: null,
       okAt: null,
     };
@@ -186,8 +197,10 @@ export class ModuleRegistry {
   }
 
   private async pollOnce(entry: RunningInstance) {
+    const began = Date.now();
     let conditions: AlertCondition[] | null = null;
     let unknown: string[] = [];
+    let covered: string[] = [];
     let metrics: Record<string, number> = {};
     let readings: Reading[] = [];
     try {
@@ -195,11 +208,13 @@ export class ModuleRegistry {
       entry.lastStatus = await entry.instance.status();
       entry.lastError = null;
       entry.failures = 0;
+      entry.failingSince = null;
       entry.okAt = Date.now();
       try {
         const raised = entry.instance.alerts?.(entry.lastData) ?? [];
         conditions = Array.isArray(raised) ? raised : raised.conditions;
         unknown = Array.isArray(raised) ? [] : raised.unknown;
+        covered = Array.isArray(raised) ? [] : raised.covered ?? [];
         metrics = entry.instance.metrics?.(entry.lastData) ?? {};
         readings = entry.instance.readings?.(entry.lastData) ?? [];
       } catch (err) {
@@ -207,8 +222,9 @@ export class ModuleRegistry {
       }
     } catch (err) {
       entry.failures += 1;
+      entry.failingSince ??= began;
       entry.lastError = err instanceof Error ? err.message : String(err);
-      entry.lastStatus = entry.failures >= 3 ? "disconnected" : "degraded";
+      entry.lastStatus = entry.failures >= 3 && Date.now() - entry.failingSince >= DOWN_AFTER_MS ? "disconnected" : "degraded";
       this.log.warn({ err, instance: entry.instanceId }, "poll failed");
     }
     entry.at = Date.now();
@@ -222,6 +238,7 @@ export class ModuleRegistry {
         failures: entry.failures,
         conditions,
         unknown,
+        covered,
         metrics,
         readings,
       });
@@ -290,6 +307,7 @@ export class ModuleRegistry {
       error: meta.enabled ? entry?.lastError ?? null : null,
       at: entry?.at ?? null,
       okAt: entry?.okAt ?? null,
+      failingSince: entry?.failingSince ?? null,
       intervalMs: this.effectiveInterval(meta, def),
       defaultIntervalMs: def.pollIntervalMs,
       minIntervalMs: def.minPollIntervalMs ?? DEFAULT_MIN_MS,

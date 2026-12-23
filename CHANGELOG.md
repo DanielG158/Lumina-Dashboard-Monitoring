@@ -2,6 +2,32 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.31.0 — 2026-12-23
+**Fewer, better alerts**
+- Packet loss is judged over five minutes instead of one check of four pings, where a single lost ping already counted as 25%. Replayed on two weeks of real measurements, 155 alerts become 13. Web, port and DNS checks that fail now and then are now reported as that.
+- An alert that keeps coming and going is announced once. From the fourth time within an hour it stays open until it has been quiet for 15 minutes, instead of sending a message each time.
+- A device is called unreachable after three failed polls that also span a minute. A UPS asked every 2 seconds used to be "unreachable" after 6.
+- One cause is one alert. An iLO with a bad memory module raised three: the module, "Memory health problem" and "Server health is Warning". A disk that both the iLO and Proxmox read is now told once, by the iLO, with the bay and the device name.
+- Lumina follows the iLO's own grading: a memory module, fan or power supply it calls "Warning" is a warning, not critical. A degraded memory module names its size and part number and says what it means.
+- Messages say how often it happened, for example "4th time in 30 days, usually over after 2 min".
+
+**The Overview calls for you only when it should**
+- An acknowledged problem no longer turns the headline, the badge, the browser tab and its tile red or amber. It stays listed in one quiet line. When everything open is known, the headline says "Nothing new".
+- Notes (info) are counted apart and no longer add to the number of problems.
+- Guests that have been off for days are one line ("19 are off, as usual"). The list names only what stopped in the last two days, and the room goes to the busiest guests with their processor and memory use.
+- Each column decides by itself how much to show. A long list on the left used to hide the devices on the right, next to empty space. Text shrinks less, and rows give way first.
+- "10 more devices are fine" now means it: a device with an open problem is listed.
+
+**Alerts page**
+- Open problems first and worst first, then *Known*, *Notes*, and a new list of what comes up most often. Alerts from another Lumina name the device they are about, not only the site.
+
+**Fixed**
+- "VM stopped" alerts were forgotten when Lumina restarted, and closed as "fixed" while the VM was still off. Lumina now remembers since when each guest is off. When Proxmox's task list shows who stopped it, it is a note instead of a warning.
+- When Proxmox did not give its guest or disk list for a moment, open alerts about them could be closed as fixed.
+- A guest that is off no longer warns about an old backup; it is a note, and nothing at all when the backup was made after it was switched off.
+- Proxmox added a SATA disk's waiting and unreadable sectors to its bad ones, which could count the same sector twice. Each count is judged by itself now, in the same words as for drives behind an iLO.
+- The card of another Lumina counted notes as warnings.
+
 ## 1.30.2 — 2026-12-22
 - Fixed: drives that report two numbers as their serial (Sun/Oracle-branded ones) were left out of Drive health, because the iLO shows only the first number. They are matched now.
 - The Drive health section names any drive the server gave no reading for, instead of leaving it out silently.

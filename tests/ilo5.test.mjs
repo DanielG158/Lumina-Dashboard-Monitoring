@@ -55,7 +55,9 @@ check("iLO 5 license is read from Oem.Hpe", d.ilo?.license === "iLO Advanced");
 check("PSU bay number is read from Oem.Hpe", d.supplies[0].name === "Bay 1", d.supplies[0].name);
 const alerts = inst.alerts(d).conditions;
 const sh = alerts.find((a) => a.key === "server-health");
-check("a Warning is a warning alert, not critical, and says why", sh?.severity === "warning" && /Memory: Warning/.test(sh.detail), JSON.stringify(sh));
+check("a Warning is a warning alert, not critical, and says why", sh?.severity === "warning" && sh.detail === "Reported by iLO: Power Supply Redundancy: NotRedundant", JSON.stringify(sh));
+const mh = alerts.find((a) => a.key === "memory-health");
+check("the memory has its own alert, graded like the iLO grades it, so the summary does not repeat it", mh?.severity === "warning" && /does not say which module/.test(mh.detail), JSON.stringify(mh));
 check("healthComponents tolerates missing data", healthComponents({}).length === 0);
 await inst.dispose?.();
 

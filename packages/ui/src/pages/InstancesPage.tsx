@@ -15,6 +15,7 @@ import { SnmpCard } from "../components/SnmpCard";
 import { RemoteCard } from "../components/RemoteCard";
 import { CARDS } from "../components/cards";
 import { UpsCard } from "../components/UpsCard";
+import { standingOf } from "../attention";
 import { useLumina } from "../context";
 import { ExpandSearch } from "../components/ExpandSearch";
 import { Ghost, SkelCards, lastDeviceCount, useHandoff } from "../components/Skeleton";
@@ -76,7 +77,7 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
   const [problems, setProblems] = useState(false);
   const modName = (id: string) => L.modules.find((m) => m.id === id)?.name ?? id;
   const kinds = [...new Set(L.instances.map((i) => i.moduleId))];
-  const sick = (i: (typeof L.instances)[number]) => i.enabled && (i.status !== "connected" || L.alertsFor(i.instanceId).length > 0);
+  const sick = (i: (typeof L.instances)[number]) => i.enabled && (i.status !== "connected" || L.alertsFor(i.instanceId).some((a) => standingOf(a) === "problem"));
   const shown = L.instances.filter((i) =>
     (kind === "all" || i.moduleId === kind) &&
     (!problems || sick(i)) &&

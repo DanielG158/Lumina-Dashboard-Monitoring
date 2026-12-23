@@ -19,7 +19,7 @@
 - **UPS (apcupsd), Uptime Kuma, Cloudflare tunnels.** Status, history, alerts. Cloudflare: hostname health and certificate dates, DNS records, traffic, dynamic DNS and Access logins.
 - **Summary.** One page with everything Lumina has measured over a day or a stretch of days: for each temperature sensor, fan, power supply, voltage, network link, response time and storage volume, its lowest and highest (with the time) and its average; the hottest and coldest reading, the server's average, highest and lowest power, the mains voltage range, and the problems and failed checks per device.
 - **Energy and cost.** Turns the UPS or iLO power reading into kWh and money for any day, range or billing cycle. Fully adjustable tariff (flat, time-of-day, progressive blocks), currency, tax, billing day and budget. Shows the cost per VM and container, projects the month, and has a helper to calibrate against your electricity meter.
-- **Alerts.** Every module reports warnings on its own card. Notifications to email, Discord, Slack, Telegram, ntfy or any webhook. Maintenance windows and scheduled actions (snapshot at 2 a.m., power on at 7 a.m.) keep planned work from raising false alarms. **Acknowledge** a problem you are already working on and the daily reminder emails skip it.
+- **Alerts.** Every module reports warnings on its own card. Notifications to email, Discord, Slack, Telegram, ntfy or any webhook. Each problem is one message: something that keeps coming and going is announced once, a cause and its symptoms are one alert, and each alert says how often it happened lately. Maintenance windows and scheduled actions (snapshot at 2 a.m., power on at 7 a.m.) keep planned work from raising false alarms. **Acknowledge** a problem you are already working on and the wall stops shouting about it.
 - **Access levels.** Anyone on your network can *view* without logging in. **Operators** sign in to start and stop things. **Admins** add, edit and remove everything else. Sensitive details are hidden from anonymous viewers.
 - **Secure by default.** HTTPS with an automatic certificate, credentials encrypted at rest, hashed passwords, lockout, optional two-factor sign-in (authenticator app, never forced), audit log, sandboxed service. See [docs/security-assessment.md](docs/security-assessment.md).
 - **Easy to move.** Everything is configured in the web UI. Back up to a passphrase-protected file and restore it on a new machine.
@@ -162,7 +162,7 @@ No device setup is needed. **Add → Network checks**, then build the list in th
 
 You can change the list at any time on the **Network** tab: **Edit checks** (admins) shows every check with a dot for whether it answers right now, lets you add, remove and re-order them, and set how often to check, how many pings to send, and when to warn.
 
-Lumina records latency, jitter and packet loss, charts them, and raises alerts when a check stops answering, loses 20% of its packets or is slower than 150 ms (both limits are adjustable).
+Lumina records latency, jitter and packet loss, charts them, and raises alerts when a check stops answering, loses 20% of its packets over five minutes or is slower than 150 ms (both limits are adjustable). A web, port or DNS check that fails now and then is reported as that.
 
 - **Pings need permission.** The installer allows it. If a check says "not allowed to send pings" (some containers refuse), run the command shown on the card once, as root: `echo "net.ipv4.ping_group_range = 0 2147483647" > /etc/sysctl.d/90-lumina-ping.conf && sysctl --system`. TCP, DNS and web checks work without it.
 - **Internet speed test (off by default).** Open the **Network** tab. Under *Internet speed* press **Speed test settings** (admins), tick *Run internet speed tests automatically*, and set how often (default every 6 hours), the test size and an optional minimum download speed. It downloads and uploads test data (Cloudflare's public test by default), so it uses your connection and tells that service your address. Operators can press **Run speed test now** at any time. The page keeps every result for two years, draws download and upload over time (24 hours, 7 days, 30 days or everything), lists them in a table and exports them as CSV.
@@ -224,7 +224,14 @@ You see its devices and alerts here, and its alerts are raised here too, so your
 | Email | Your SMTP server, a from address and one or more recipients. A new problem is mailed at once; if it is still there a day later it is mailed again every day at the time you set (default 08:00, type `off` to stop) until it is fixed, and you get a "Fixed" email when it is. Set the channel to *Critical only* to hear only about failed disks, memory, power supplies and the like |
 | Webhook | Any URL; Lumina posts JSON, with an optional Authorization header |
 
-A problem must persist for a couple of polls before it is raised (adjustable under Settings → General), so a single dropped reading does not wake you up. Resolved alerts send a "resolved" message too.
+Lumina tries to tell you about each problem once, and only when it is one:
+
+- **It has to last.** A problem is raised when it is seen on a couple of polls in a row (adjustable under Settings → General). A device counts as unreachable after three failed polls that also span a minute. Packet loss is judged over five minutes, so one lost ping is not an alert.
+- **Comes and goes.** The fourth time the same alert comes up within an hour, you are told that it keeps coming and going. After that there are no more messages until it has been quiet for 15 minutes.
+- **One cause, one alert.** When an iLO reports a bad memory module, its "memory" and "server health" summaries are not raised as well. When both the iLO and Proxmox see the same bad disk, the iLO tells it, because it knows the bay.
+- **How often.** An alert says when it is, for example, the 7th time in 30 days and how long it usually lasts. The Alerts page lists what comes up most often, which is the first place to look for quiet.
+- **Known problems.** *Acknowledge* what you know about. It stays listed under *Known* and you are still told when it is fixed, but it no longer turns the Overview red, and reminders skip it.
+- **Notes** (blue) are worth knowing but nobody has to act on them. They are not counted in the badge or the headline.
 
 **Alert dependencies.** When you add or edit a device, *Depends on* names the device it is reached through: a router, a switch or a VPN. While that one is down, the alerts of everything behind it are recorded but not sent, so a router failure is one message that lists what sits behind it, instead of one per device. Whatever is still broken a moment after the router is back is reported then; what recovered with it is never mentioned.
 

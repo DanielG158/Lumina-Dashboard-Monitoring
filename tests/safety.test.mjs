@@ -21,7 +21,7 @@ const fakes = [ups(), ups(), ups(), ups()];
 for (const f of fakes) await new Promise((r) => f.listen(0, "127.0.0.1", r));
 
 const dir = mkdtempSync(join(tmpdir(), "lumina-safe-"));
-const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: "3977", LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0" }, stdio: "ignore" });
+const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: "3977", LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "0" }, stdio: "ignore" });
 const base = "http://127.0.0.1:3977";
 const jar = { cookie: "" };
 const api = async (method, path, body, headers = {}, useJar = true) => {

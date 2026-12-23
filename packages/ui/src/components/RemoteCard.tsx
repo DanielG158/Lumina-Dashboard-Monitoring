@@ -4,7 +4,7 @@ import type { InstanceStatus, InstanceUpdate } from "../api";
 import { LuminaContext, RemoteView, useLumina } from "../context";
 
 interface Device { name: string; moduleId: string; status: string; line: string; level: "ok" | "warn" | "bad" | "unknown" }
-interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number }
+interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number; acknowledged?: boolean }
 interface RemoteInstance { instanceId: string; moduleId: string; status: string; enabled: boolean; error: string | null; at: number | null; intervalMs: number; data: unknown }
 interface RemoteData { label: string; devices: Device[]; alerts: RemoteAlert[]; remoteUptime: number | null; detailed?: boolean; remote?: RemoteInstance[] }
 
@@ -46,7 +46,8 @@ export function RemoteCard(props: CardProps) {
           <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))" }}>
             <div className="stat"><div className="label">Devices online</div><div className="value">{d.devices.filter((x) => x.level === "ok").length}/{d.devices.length}</div></div>
             <div className="stat"><div className="label">Critical alerts</div><div className="value" style={{ color: d.alerts.some((a) => a.severity === "critical") ? "var(--bad)" : undefined }}>{d.alerts.filter((a) => a.severity === "critical").length}</div></div>
-            <div className="stat"><div className="label">Warnings</div><div className="value">{d.alerts.filter((a) => a.severity !== "critical").length}</div></div>
+            <div className="stat"><div className="label">Warnings</div><div className="value">{d.alerts.filter((a) => a.severity === "warning").length}</div></div>
+            <div className="stat"><div className="label">Notes</div><div className="value">{d.alerts.filter((a) => a.severity === "info").length}</div></div>
           </div>
           {detailed && <Devices d={d} />}
           {!detailed && <div className="table-wrap">
@@ -68,7 +69,7 @@ export function RemoteCard(props: CardProps) {
             <div className="stack" style={{ marginTop: 8 }}>
               {d.alerts.map((a) => (
                 <div key={`${a.instanceId}:${a.key}`} className="row" style={{ gap: 8 }}>
-                  <span className={`dot ${a.severity === "critical" ? "disconnected" : "degraded"}`} />
+                  <span className={`dot ${a.severity}`} />
                   <span>{a.title}</span><span className="sub">{a.instanceId}{a.detail ? ` · ${a.detail}` : ""}</span>
                 </div>
               ))}

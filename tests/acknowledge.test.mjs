@@ -8,7 +8,7 @@ const check = (n, c, x = "") => { if (!c) ok = false; console.log(`${c ? "PASS" 
 
 let id = 0; const sent = []; const kv = {};
 const store = {
-  events: { firing: () => [], insert: () => ++id, resolve() {}, setNotified() {} },
+  events: { firing: () => [], insert: () => ++id, resolve() {}, setNotified() {}, raisedSince: () => [], habit: () => ({ times: 1, typicalSec: null }) },
   settings: { get: (k, d) => (k in kv ? kv[k] : d), set: (k, v) => { kv[k] = v; } },
 };
 const engine = new AlertEngine(store, { emit() {} }, async (n) => { sent.push(n); }, () => ({ confirmPolls: 1, muted: [] }));

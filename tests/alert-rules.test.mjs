@@ -23,7 +23,7 @@ const until = async (fn, ms) => { const t = Date.now(); while (Date.now() - t < 
 const memStore = () => {
   const m = new Map();
   let id = 0;
-  return { events: { firing: () => [], insert: () => ++id, resolve() {}, setNotified() {} }, settings: { get: (k, d) => (m.has(k) ? structuredClone(m.get(k)) : d), set: (k, v) => m.set(k, structuredClone(v)) } };
+  return { events: { firing: () => [], insert: () => ++id, resolve() {}, setNotified() {}, raisedSince: () => [], habit: () => ({ times: 1, typicalSec: null }) }, settings: { get: (k, d) => (m.has(k) ? structuredClone(m.get(k)) : d), set: (k, v) => m.set(k, structuredClone(v)) } };
 };
 
 // ---- dependencies ----------------------------------------------------------------------------------------------------

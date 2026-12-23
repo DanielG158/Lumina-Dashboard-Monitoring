@@ -448,7 +448,7 @@ export function ProxmoxCard(props: CardProps) {
   const { instance } = props;
   const { notify, can, alertsFor } = useLumina();
   const track = useConfirmed(instance);
-  const crashed = new Set(alertsFor(instance.instanceId).filter((a) => a.key.startsWith("guest-stopped:")).map((a) => a.key.slice("guest-stopped:".length)));
+  const crashed = new Set(alertsFor(instance.instanceId).filter((a) => a.severity !== "info" && a.key.startsWith("guest-stopped:")).map((a) => a.key.slice("guest-stopped:".length)));
   const data = { ...EMPTY, ...((instance.data ?? {}) as Partial<ProxmoxData>) };
   const [pending, setPending] = useState<string | null>(null);
   const forecasts = useForecasts();

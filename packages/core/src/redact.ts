@@ -13,9 +13,9 @@ function redactData(moduleId: string, d: Obj): Obj {
       return {
         ...d,
         // addresses and notes inside guests stay with signed-in users; so do the kernel and package versions (they say what is unpatched)
-        guests: (d.guests ?? []).map((g: Obj) => ({ ...g, consoleUrl: null, ips: null, snapshots: g.snapshots ? (g.snapshots as Obj[]).map((x) => ({ ...x, name: "snapshot", description: null })) : g.snapshots })),
+        guests: (d.guests ?? []).map((g: Obj) => ({ ...g, consoleUrl: null, ips: null, offBy: null, snapshots: g.snapshots ? (g.snapshots as Obj[]).map((x) => ({ ...x, name: "snapshot", description: null })) : g.snapshots })),
         nodes: (d.nodes ?? []).map((n: Obj) => ({ ...n, ssl_fingerprint: undefined, details: n.details && { ...n.details, kernel: null, kernelState: n.details.kernelState ? { running: "", installed: "", rebootNeeded: n.details.kernelState.rebootNeeded } : null, updates: n.details.updates ? { count: n.details.updates.count, list: [] } : null } })),
-        disks: (d.disks ?? []).map((k: Obj) => ({ ...k, serial: null })),
+        disks: (d.disks ?? []).map((k: Obj) => ({ ...k, serial: null, wwn: null })),
         zfs: d.zfs ? (d.zfs as Obj[]).map((z) => ({ ...z, problems: [], devices: (z.devices ?? []).map((v: Obj) => (v.kind === "disk" ? { ...v, name: "disk" } : v)) })) : d.zfs,
         network: [],
         tasks: [],
@@ -34,7 +34,7 @@ function redactData(moduleId: string, d: Obj): Obj {
         storage: d.storage && {
           ...d.storage,
           controllers: d.storage.controllers.map((c: Obj) => ({ ...c, serial: null })),
-          drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null, smart: x.smart ? { ...x.smart, serial: null } : x.smart })),
+          drives: d.storage.drives.map((x: Obj) => ({ ...x, serial: null, smart: x.smart ? { ...x.smart, serial: null, wwn: null } : x.smart })),
           // the reason a reading failed names the server's address
           smartRead: d.storage.smartRead ? { ...d.storage.smartRead, error: d.storage.smartRead.error ? publicSmartError(String(d.storage.smartRead.error)) : null } : d.storage.smartRead,
         },
@@ -96,6 +96,7 @@ export function forViewer<T extends { key: string; detail: string | null }>(a: T
   return {
     ...a,
     key: m ? `${m[0]}${sha256(a.key).slice(0, 12)}` : a.key,
-    detail: SECRET_DETAIL.test(a.key) ? null : a.detail && m ? a.detail.replace(/(, |\. )?serial [^,.]+/g, "") : a.detail,
+    // who stopped a guest is an account name
+    detail: SECRET_DETAIL.test(a.key) ? null : a.detail && /^(remote:.*?:)?guest-stopped:/.test(a.key) ? a.detail.replace(/ by \S+@\S+?(?=,|$)/, "") : a.detail && m ? a.detail.replace(/(, |\. )?serial [^,.]+/g, "") : a.detail,
   };
 }

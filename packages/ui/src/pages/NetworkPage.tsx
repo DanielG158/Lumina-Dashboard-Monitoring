@@ -8,7 +8,7 @@ import { bitrate, mbps } from "../format";
 import { useLumina } from "../context";
 import { ago } from "../summaries";
 
-interface Check { name: string; kind: string; target: string; ok: boolean; ms: number | null; lossPct: number; recentLossPct?: number; error: string | null }
+interface Check { name: string; kind: string; target: string; ok: boolean; ms: number | null; lossPct: number; recentLossPct?: number; window?: { minutes: number; checks: number; failed: number; lossPct: number } | null; error: string | null }
 interface NetData {
   targets: Check[]; speed: { at: number; downMbps: number | null; upMbps: number | null; latencyMs: number | null; error: string | null } | null;
   speedRunning: boolean; speedEnabled: boolean; warn: { latencyMs: number; lossPct: number; minDownMbps: number | null };
@@ -340,12 +340,12 @@ function LatencyPanel({ nets }: { nets: InstanceUpdate[] }) {
               <tbody>
                 {d.targets.map((t) => (
                   <tr key={t.name} title={t.error ?? undefined}>
-                    <td><span className={`dot ${t.ok ? (t.lossPct >= d.warn.lossPct || (t.ms ?? 0) >= d.warn.latencyMs ? "degraded" : "connected") : "disconnected"}`} /></td>
+                    <td><span className={`dot ${t.ok ? ((t.window ? t.window.lossPct : 0) >= d.warn.lossPct || (t.ms ?? 0) >= d.warn.latencyMs ? "degraded" : "connected") : "disconnected"}`} /></td>
                     <td>{t.name}{L.can.operate && <span className="sub"> · {t.target}</span>}</td>
                     <td><span className="tag">{t.kind}</span></td>
                     <td className="num">{t.ok ? `${t.ms ?? "—"} ms` : <span style={{ color: "var(--bad)" }}>{t.error ?? "down"}</span>}</td>
                     <td style={{ width: 130 }}><Spark instanceId={i.instanceId} metric={`rtt:${metricName(t.name)}`} unit=" ms" /></td>
-                    <td className="num">{t.lossPct}%<span className="sub"> · {t.recentLossPct ?? t.lossPct}% recent</span></td>
+                    <td className="num">{t.lossPct}%<span className="sub" title={t.window ? `Over the last ${t.window.checks} checks` : undefined}> · {t.window ? `${t.window.lossPct}% in ${t.window.minutes} min` : `${t.recentLossPct ?? t.lossPct}% recent`}</span></td>
                   </tr>
                 ))}
               </tbody>

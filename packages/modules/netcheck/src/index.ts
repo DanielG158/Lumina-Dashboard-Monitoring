@@ -91,6 +91,27 @@ export interface CheckResult {
 
 const SLOW_TIMEOUT = 3000;
 
+/** One lost ping out of four is 25%, and on a busy line that happens many times a day. So losses are judged over a while, not per check. */
+export const LOSS_WINDOW_MS = 5 * 60_000;
+export const LOSS_MIN_CHECKS = 3;
+interface Sample { at: number; loss: number; ok: boolean; error: string | null }
+export interface LossWindow { minutes: number; checks: number; failed: number; lossPct: number; lastError: string | null }
+
+/**
+ * What went missing over the last five minutes (or the last three checks, when it is asked less often than that). Null until there
+ * are enough checks to say anything.
+ */
+export function lossWindow(samples: Sample[], now: number): LossWindow | null {
+  const recent = samples.filter((x) => now - x.at < LOSS_WINDOW_MS);
+  const used = recent.length >= LOSS_MIN_CHECKS ? recent : samples.slice(-LOSS_MIN_CHECKS);
+  if (used.length < LOSS_MIN_CHECKS) return null;
+  const failed = used.filter((x) => !x.ok);
+  return {
+    minutes: Math.max(1, Math.round((now - used[0].at) / 60_000)), checks: used.length, failed: failed.length,
+    lossPct: Math.round((used.reduce((a, x) => a + x.loss, 0) / used.length) * 10) / 10, lastError: failed[failed.length - 1]?.error ?? null,
+  };
+}
+
 /** Parses the summary lines printed by iputils ping. */
 export function parsePing(out: string): { sent: number; received: number; min: number | null; avg: number | null; max: number | null; mdev: number | null } {
   const c = /(\d+) packets transmitted, (\d+) (?:packets )?received/.exec(out);
@@ -213,7 +234,7 @@ export default defineModule<Config>({
     },
     { key: "packets", label: "Pings per check", type: "number", default: 4, help: "More pings give a finer packet-loss figure." },
     { key: "warnLatencyMs", label: "Warn when slower than (ms)", type: "number", default: 150 },
-    { key: "warnLossPct", label: "Warn when packet loss is at least (%)", type: "number", default: 20 },
+    { key: "warnLossPct", label: "Warn when packet loss is at least (%)", type: "number", default: 20, help: "Measured over the last 5 minutes, so a single lost ping does not raise an alert. For the other checks: the share of checks that failed." },
     { key: "speedTest", label: "Run internet speed tests", type: "boolean", default: false, help: "Off by default. When on, Lumina downloads and uploads test data to the addresses below, which uses your internet connection and tells that service your address." },
     { key: "speedTestEveryHours", label: "Speed test every (hours)", type: "number", default: 6 },
     { key: "speedTestMB", label: "Test size (MB)", type: "number", default: 25 },
@@ -230,7 +251,9 @@ export default defineModule<Config>({
     const { targets } = parseTargets(config.targets);
     let healthy = false;
     let icmpBlocked = false;
-    const recent = new Map<string, number[]>();
+    const recent = new Map<string, Sample[]>();
+    /** checks that failed in a row, per target */
+    const failing = new Map<string, number>();
     let speed: SpeedResult | null = null;
     let speedRunning = false;
     let nextSpeedAt = config.speedTest ? Date.now() + 120_000 : Infinity;
@@ -268,14 +291,21 @@ export default defineModule<Config>({
         // A handful at a time, so 40 checks never open 40 sockets and ping processes at once.
         for (let i = 0; i < targets.length; i += 8) results.push(...(await Promise.all(targets.slice(i, i + 8).map(runOne))));
         healthy = true;
+        const now = Date.now();
         for (const r of results) {
-          const list = recent.get(r.name) ?? [];
-          list.push(r.lossPct);
-          if (list.length > 20) list.shift();
+          const downFor = r.ok ? 0 : (failing.get(r.name) ?? 0) + 1;
+          // It was down and has its own alert for that: what was lost meanwhile must not be raised as "losing packets" once it is back.
+          const list = r.ok && (failing.get(r.name) ?? 0) >= 2 ? [] : (recent.get(r.name) ?? []);
+          failing.set(r.name, downFor);
+          list.push({ at: now, loss: r.lossPct, ok: r.ok, error: r.error });
+          while (list.length > LOSS_MIN_CHECKS && now - list[0].at > LOSS_WINDOW_MS) list.shift();
           recent.set(r.name, list);
         }
         if (Date.now() >= nextSpeedAt && !speedRunning) void runSpeed().catch((e) => ctx.log.warn("speed test failed", e));
-        const withRecent = results.map((r) => ({ ...r, recentLossPct: round1((recent.get(r.name) ?? [r.lossPct]).reduce((a, b) => a + b, 0) / (recent.get(r.name)?.length ?? 1)) }));
+        const withRecent = results.map((r) => {
+          const list = recent.get(r.name) ?? [];
+          return { ...r, recentLossPct: round1(list.length ? list.reduce((a, x) => a + x.loss, 0) / list.length : r.lossPct), window: lossWindow(list, now) };
+        });
         const ok = results.filter((r) => r.ok);
         const times = ok.map((r) => r.ms).filter((x): x is number => x !== null);
         return {
@@ -291,20 +321,27 @@ export default defineModule<Config>({
       async status() {
         return healthy ? "connected" : "disconnected";
       },
-      alerts(d: { targets: (CheckResult & { recentLossPct: number })[]; speed: SpeedResult | null; warn: { latencyMs: number; lossPct: number; minDownMbps: number | null }; icmpBlocked: boolean }) {
+      alerts(d: { targets: (CheckResult & { recentLossPct: number; window: LossWindow | null })[]; speed: SpeedResult | null; warn: { latencyMs: number; lossPct: number; minDownMbps: number | null }; icmpBlocked: boolean }) {
         const out: AlertCondition[] = [];
+        const unknown: string[] = [];
         for (const t of d.targets) {
           const label = `${t.name} (${t.target})`;
+          const w = t.window;
           if (!t.ok) out.push({ key: `check-down:${t.name}`, severity: "critical", title: `${t.name} is not responding`, detail: `${t.kind} ${t.target}${t.error ? ` · ${t.error}` : ""}` });
           else {
-            if (t.lossPct >= d.warn.lossPct) out.push({ key: `check-loss:${t.name}`, severity: "warning", title: `${t.name} is losing packets`, detail: `${t.lossPct}% lost to ${t.target}` });
+            if (!w) unknown.push(`check-loss:${t.name}`);
+            else if (w.lossPct >= d.warn.lossPct) {
+              out.push(t.kind === "ping"
+                ? { key: `check-loss:${t.name}`, severity: "warning", title: `${t.name} is losing packets`, detail: `${w.lossPct}% lost to ${t.target} over the last ${w.minutes} min` }
+                : { key: `check-loss:${t.name}`, severity: "warning", title: `${t.name} fails now and then`, detail: `${w.failed} of the last ${w.checks} checks of ${t.target} failed${w.lastError ? ` (${w.lastError})` : ""}` });
+            }
             if (t.ms !== null && t.ms >= d.warn.latencyMs) out.push({ key: `check-slow:${t.name}`, severity: "warning", title: `${t.name} is slow`, detail: `${t.ms} ms to ${label}` });
           }
         }
         if (d.speed && d.warn.minDownMbps !== null && d.speed.downMbps !== null && d.speed.downMbps < d.warn.minDownMbps) {
           out.push({ key: "speed-low", severity: "warning", title: "Internet download speed is low", detail: `${d.speed.downMbps} Mbps (limit ${d.warn.minDownMbps} Mbps)` });
         }
-        return out;
+        return { conditions: out, unknown };
       },
       metrics(d: { targets: CheckResult[]; speed: SpeedResult | null; summary: { up: number; down: number; avgMs: number | null } }) {
         const m: Record<string, number> = { "net:up": d.summary.up, "net:down": d.summary.down };
