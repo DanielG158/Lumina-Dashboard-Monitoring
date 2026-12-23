@@ -735,7 +735,9 @@ export default defineModule<Config>({
               status: s.status,
               used: s.disk ?? 0,
               total: s.maxdisk ?? 0,
-            })),
+            }))
+            // Proxmox lists them in a different order every time; the rows must not trade places while someone reads them
+            .sort((a, b) => String(a.node).localeCompare(String(b.node)) || String(a.name).localeCompare(String(b.name))),
           pools: resources.filter((r) => r.type === "pool").map((p) => ({ id: p.poolid ?? p.id, comment: p.comment ?? "" })),
           disks: perNode.flatMap((p) =>
             p.disks.map((d) => ({

@@ -54,7 +54,7 @@ export function KumaCard(props: CardProps) {
                     <td>{m.name}</td>
                     <td><span className="tag">{m.type}</span></td>
                     {showTarget && <td className="sub">{m.type === "push" ? (m.message ?? "") : m.target}</td>}
-                    <td className="num">{m.responseMs !== null ? `${m.responseMs} ms` : "—"}</td>
+                    <td className="num" title={m.type === "push" ? "The number this push monitor sends" : undefined}>{m.responseMs === null ? "—" : m.type === "push" ? m.responseMs : `${m.responseMs} ms`}</td>
                     {showCert && <CertCell days={m.certDays} />}
                   </tr>
                 ))}

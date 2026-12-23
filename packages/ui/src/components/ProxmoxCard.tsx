@@ -30,7 +30,9 @@ interface PveNode {
 interface PveGuestBackup { lastBackup: number | null; backupCount: number; backupCovered: boolean; backupExcluded: boolean; backupKnown?: "files" | "history" | null }
 interface PveGuest extends Partial<PveGuestBackup> {
   vmid: number; name: string; type: "qemu" | "lxc"; status: string; node: string; cpu: number; mem: number; maxmem: number;
-  maxdisk: number; uptime: number; template: boolean; consoleUrl?: string | null; tags: string[]; pool: string | null; ha: string | null;
+  maxdisk: number; uptime: number; template: boolean;
+  /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
+  offSince?: number | null; consoleUrl?: string | null; tags: string[]; pool: string | null; ha: string | null;
   disk?: number | null; diskTotal?: number | null; memhost?: number | null;
   rates?: { diskRead: number; diskWrite: number; netIn: number; netOut: number } | null;
   ips?: string[] | null; fs?: { mount: string; type: string | null; used: number; total: number }[] | null;
@@ -39,7 +41,7 @@ interface PveGuest extends Partial<PveGuestBackup> {
 interface Storage { id: string; name: string; node: string; kind: string; content: string[]; shared: boolean; status: string; used: number; total: number }
 interface Disk {
   node: string; dev: string; model: string | null; serial: string | null; sizeBytes: number; kind: string | null; health: string | null; wearout: number | null; usedBy: string | null;
-  smart?: { powerOnHours: number | null; tempC: number | null; defects: number | null; writtenTB: number | null } | null;
+  smart?: { powerOnHours: number | null; tempC: number | null; defects: number | null; pending?: number | null; uncorrected?: number | null; writtenTB: number | null } | null;
   smartTrend?: CountTrend | null;
 }
 interface Iface { node: string; iface: string; kind: string; active: boolean; address: string | null; gateway: string | null; ports: string | null; comment: string | null }
@@ -124,13 +126,23 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
   // problems first: stopped by itself, then old or missing backups, then the rest by host and number
   const score = (g: PveGuest) => (crashed.has(String(g.vmid)) && g.status !== "running" ? 0 : stale(g) ? 1 : 2);
   const wanted = q.trim().toLowerCase();
+  // Guests that have been off for days are folded away: they are off on purpose, and dozens of them push everything else down the page.
+  // One that is searched for, or that a link points at, is always shown.
+  const KEY = `lumina:offguests:${id}`;
+  const [all, setAll] = useState(() => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } });
+  const showAll = (on: boolean) => { setAll(on); try { localStorage.setItem(KEY, on ? "1" : "0"); } catch { /* not remembered */ } };
+  const linked = location.hash.split("/")[3];
+  const resting = (g: PveGuest) => g.status !== "running" && !crashed.has(String(g.vmid)) && !waiting(g.vmid) && typeof g.offSince === "number" && Date.now() / 1000 - g.offSince > 2 * 86400;
+  const folded = guests.filter((g) => resting(g) && String(g.vmid) !== linked).length;
+  const fold = folded > 3 && !all && !wanted;
   const sorted = guests
+    .filter((g) => !fold || !resting(g) || String(g.vmid) === linked)
     .filter((g) => !wanted || `${g.vmid} ${g.name} ${g.node} ${g.status} ${g.pool ?? ""} ${g.tags.join(" ")}`.toLowerCase().includes(wanted))
     .sort((a, b) => score(a) - score(b) || a.node.localeCompare(b.node) || a.vmid - b.vmid);
   return (
     <Section id={id} title={title} count={guests.length} meta={`${running} running${unprotected ? ` · ${unprotected} not in a backup job` : ""}`}>
       {guests.length > 8 && <ExpandSearch className="table-search" placeholder={`Find in ${title.toLowerCase()}…`} label={`Find in ${title}`} value={q} onChange={setQ} />}
-      {sorted.length === 0 && <div className="empty">Nothing matches.</div>}
+      {sorted.length === 0 && <div className="empty">{wanted ? "Nothing matches." : "None of them is running."}</div>}
       <table className="stacked guests">
         <thead>
           <tr>
@@ -245,6 +257,7 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
           })}
         </tbody>
       </table>
+      {folded > 3 && !wanted && <div className="fold"><button className="btn sm" onClick={() => showAll(!all)}>{all ? "Hide the ones that are off" : `Show ${folded} that are off`}</button>{!all && <span className="sub">off for more than two days</span>}</div>}
     </Section>
   );
 }
@@ -597,7 +610,7 @@ export function ProxmoxCard(props: CardProps) {
                   {hasSmart && <>
                     <td className="num">{d.smart?.powerOnHours != null ? <span title={`${d.smart.powerOnHours.toLocaleString()} hours`}>{hours(d.smart.powerOnHours)}</span> : "—"}</td>
                     <td className={`num${(d.smart?.tempC ?? 0) >= 55 ? " warn" : ""}`}>{d.smart?.tempC != null ? `${d.smart.tempC}°C` : "—"}</td>
-                    <td className={`num${(d.smart?.defects ?? 0) > 0 ? " warn" : ""}`}>{d.smart?.defects != null ? d.smart.defects : "—"}<Rise trend={d.smartTrend} name="defects" /></td>
+                    <td className={`num${Math.max(d.smart?.defects ?? 0, d.smart?.pending ?? 0, d.smart?.uncorrected ?? 0) >= 10 ? " warn" : ""}`}>{d.smart?.defects != null ? d.smart.defects : "—"}{d.smart?.pending ? <div className="sub" title="Sectors that could not be read and wait to be replaced">{d.smart.pending} waiting</div> : null}{d.smart?.uncorrected ? <div className="sub" title="Reads the disk could not recover">{d.smart.uncorrected} unreadable</div> : null}<Rise trend={d.smartTrend} name="defects" /></td>
                     <td className="num">{d.smart?.writtenTB != null ? `${d.smart.writtenTB} TB` : "—"}</td>
                   </>}
                   <td className="sub">{d.usedBy ?? "—"}</td>

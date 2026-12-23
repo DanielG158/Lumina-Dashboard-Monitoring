@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icons";
+import { BarPlot, type Bar } from "../components/plot";
 import { api, type EnergyResult, type EnergySettings, type EnergySource, type Period, type TouRule } from "../api";
 import { useLumina } from "../context";
 import { okToLeave, useUnsaved } from "../unsaved";
@@ -8,38 +9,42 @@ import { browserTz, dateTime, fromLocalInput, kwhText, money, toDateInput } from
 const RANGES: [string, string][] = [["today", "Today"], ["yesterday", "Yesterday"], ["7d", "7 days"], ["30d", "30 days"], ["cycle", "This billing cycle"], ["lastcycle", "Last cycle"], ["custom", "Pick dates"]];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const watts = (v: number) => `${Math.round(v)} W`;
 
+/** The rest of a billing cycle is drawn as outlines at the average of the last days, so the month has its real length from day one. */
 function Bars({ data, mode, currency }: { data: EnergyResult; mode: "kwh" | "cost"; currency: EnergyResult["currency"] }) {
-  const [hover, setHover] = useState<number | null>(null);
-  const values = data.series.map((p) => (mode === "kwh" ? p.kwh : p.cost));
-  const max = Math.max(...values, 0.0001);
-  const W = 720, H = 200, L = 62, R = 8, T = 14, B = 26;
-  const value = (v: number) => (mode === "kwh" ? kwhText(v) : money(currency, v));
+  const value = useCallback((v: number) => (mode === "kwh" ? kwhText(v) : money(currency, v)), [mode, currency]);
+  const hourly = data.granularity === "hour";
+  const at = (label: string) => new Date(`${label}T12:00:00`);
   // hours stay as they are; days are written the same way everywhere ("5 Nov")
-  const tick = (label: string) => { if (data.granularity === "hour") return label; const d = new Date(`${label}T12:00:00`); return Number.isNaN(d.getTime()) ? label : d.toLocaleDateString([], { day: "numeric", month: "short" }); };
-  const bw = (W - L - R) / Math.max(1, data.series.length);
-  const every = Math.ceil(data.series.length / 12);
-  const p = hover !== null ? data.series[hover] : null;
-  return (
-    <div className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Energy per period" onPointerLeave={() => setHover(null)}>
-        {[0, 0.5, 1].map((f) => { const y = T + (1 - f) * (H - T - B); return <g key={f}><line x1={L} x2={W - R} y1={y} y2={y} className="grid-line" /><text x={L - 5} y={y + 3} textAnchor="end" className="axis" style={{ fontSize: 8 }}>{f === 0 ? "0" : value(max * f)}</text></g>; })}
-        {data.series.map((pt, i) => {
-          const h = ((mode === "kwh" ? pt.kwh : pt.cost) / max) * (H - T - B);
-          return (
-            <g key={pt.t} onPointerMove={() => setHover(i)}>
-              <rect x={L + i * bw} y={T} width={bw} height={H - T - B} fill="transparent" />
-              <rect x={L + i * bw + bw * 0.15} y={H - B - h} width={bw * 0.7} height={Math.max(0, h)} rx={2} className={`ebar ${hover === i ? "on" : ""}`} />
-              {i % every === 0 && <text x={L + i * bw + bw / 2} y={H - 8} textAnchor="middle" className="axis" style={{ fontSize: 8 }}>{tick(pt.label)}</text>}
-            </g>
-          );
-        })}
-      </svg>
-      <div className="chart-readout">
-        {p ? <><b>{mode === "kwh" ? kwhText(p.kwh) : money(currency, p.cost)}</b> <span className="sub">{p.label}{p.avgW !== null ? ` · average ${Math.round(p.avgW)} W` : " · no readings"} · {mode === "kwh" ? money(currency, p.cost) : kwhText(p.kwh)}</span></> : <span className="sub">Hover a bar for details</span>}
-      </div>
-    </div>
-  );
+  const day = (d: Date, long = false) => (Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString([], { ...(long ? { weekday: "short" } : {}), day: "numeric", month: "short" }));
+  const now = Date.now() / 1000;
+  const bars: Bar[] = data.series.map((p, i) => {
+    const running = i === data.series.length - 1 && data.to > now;
+    return {
+      id: p.t, label: hourly ? p.label : day(at(p.label)), value: mode === "kwh" ? p.kwh : p.cost,
+      tip: <><div className="sub">{hourly ? p.label : day(at(p.label), true)}{running ? ", so far" : ""}</div><div className="tip-row"><b>{mode === "kwh" ? kwhText(p.kwh) : money(currency, p.cost)}</b></div><div className="sub">{mode === "kwh" ? money(currency, p.cost) : kwhText(p.kwh)}{p.avgW !== null ? ` · average ${Math.round(p.avgW)} W` : " · no readings"}</div></>,
+    };
+  });
+  const pj = data.projection;
+  if (data.range === "cycle" && pj && !hourly && data.series.length) {
+    const perDay = mode === "kwh" ? (pj.kwh - data.kwh) / Math.max(0.01, pj.daysLeft) : (pj.cost.energy - data.cost.energy) / Math.max(0.01, pj.daysLeft);
+    const d = at(data.series[data.series.length - 1].label);
+    for (let n = 0; n < 31; n++) {
+      d.setDate(d.getDate() + 1);
+      if (d.getTime() / 1000 - 43200 >= data.to - 3600) break;
+      bars.push({ id: `x${n}`, label: day(d), value: perDay, expected: true, tip: <><div className="sub">{day(d, true)}</div><div className="tip-row">about <b>{value(perDay)}</b></div><div className="sub">expected, like the last days</div></> });
+    }
+  }
+  return <BarPlot bars={bars} format={value} label={`${mode === "kwh" ? "Energy" : "Cost"} per ${hourly ? "hour" : "day"}`} />;
+}
+
+/** "4% less than the 7 days before", or null when there is nothing to compare with or no difference worth a word */
+function compared(d: EnergyResult): string | null {
+  if (!d.previous || d.previous.kwh <= 0) return null;
+  const pct = Math.round((d.kwh / d.previous.kwh - 1) * 100);
+  const than = { today: "yesterday by this time", yesterday: "the day before", "7d": "the 7 days before", "30d": "the 30 days before", cycle: "the last cycle by now", lastcycle: "the cycle before" }[d.range] ?? "the same time before";
+  return pct === 0 ? `the same as ${than}` : `${Math.abs(pct)}% ${pct < 0 ? "less" : "more"} than ${than}`;
 }
 
 export function EnergyPage() {
@@ -117,7 +122,7 @@ export function EnergyPage() {
       {data && c && !data.settingsNote && (
         <>
           <div className="kpis" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
-            <div className="kpi neutral"><div className="k-label">Energy used</div><div className="k-value">{data.kwh >= 100 ? data.kwh.toFixed(0) : data.kwh.toFixed(2)}<small>kWh</small></div><div className="k-sub">{data.avgW !== null ? `average ${Math.round(data.avgW)} W` : "no readings"}</div></div>
+            <div className="kpi neutral"><div className="k-label">Energy used</div><div className="k-value">{data.kwh >= 100 ? data.kwh.toFixed(0) : data.kwh.toFixed(2)}<small>kWh</small></div><div className="k-sub">{data.avgW !== null ? `average ${Math.round(data.avgW)} W` : "no readings"}{compared(data) && <><br />{compared(data)}</>}</div></div>
             <div className="kpi neutral">
               <div className="k-label">{cycle ? "Cost this cycle" : "Cost"}</div>
               <div className="k-value" style={{ fontSize: "1.5em" }}>{money(c, data.cost.total)}</div>
@@ -155,13 +160,12 @@ export function EnergyPage() {
               <section className="panel" style={{ marginBottom: 0 }}>
                 <div className="panel-head"><h2>Where the power goes</h2></div>
                 <div className="stack">
-                  <div style={{ display: "flex", height: 22, borderRadius: 6, overflow: "hidden" }}>
-                    <div title={data.breakdown.serverLabel} style={{ width: `${data.breakdown.serverShare * 100}%`, background: "var(--accent)" }} />
-                    <div style={{ flex: 1, background: "var(--warn)" }} />
+                  <div className="split" role="img" aria-label={`${data.breakdown.serverLabel} ${Math.round(data.breakdown.serverShare * 100)}%, ${data.breakdown.otherLabel} ${Math.round((1 - data.breakdown.serverShare) * 100)}%`}>
+                    <i style={{ flexGrow: data.breakdown.serverShare }} /><i className="rest" style={{ flexGrow: 1 - data.breakdown.serverShare }} />
                   </div>
                   <div className="kv">
-                    <span><i className="dot" style={{ background: "var(--accent)", marginRight: 6 }} />{data.breakdown.serverLabel} (server)</span><span><b>{kwhText(data.breakdown.serverKwh)}</b> · {money(c, data.cost.energy * data.breakdown.serverShare)} · {Math.round(data.breakdown.serverShare * 100)}%</span>
-                    <span><i className="dot" style={{ background: "var(--warn)", marginRight: 6 }} />{data.breakdown.otherLabel}</span><span><b>{kwhText(data.breakdown.otherKwh)}</b> · {money(c, data.cost.energy * (1 - data.breakdown.serverShare))} · {Math.round((1 - data.breakdown.serverShare) * 100)}%</span>
+                    <span><i className="sw" />{data.breakdown.serverLabel}</span><span><b>{kwhText(data.breakdown.serverKwh)}</b> · {money(c, data.cost.energy * data.breakdown.serverShare)} · {Math.round(data.breakdown.serverShare * 100)}%</span>
+                    <span><i className="sw rest" />{data.breakdown.otherLabel}</span><span><b>{kwhText(data.breakdown.otherKwh)}</b> · {money(c, data.cost.energy * (1 - data.breakdown.serverShare))} · {Math.round((1 - data.breakdown.serverShare) * 100)}%</span>
                   </div>
                   <div className="hint">The server's share is measured by its own iLO (accurate to a few percent). The rest is whatever else is plugged into the UPS, plus the UPS's own losses.</div>
                 </div>
@@ -170,13 +174,8 @@ export function EnergyPage() {
             {data.byHour.length > 0 && (
               <section className="panel" style={{ marginBottom: 0 }}>
                 <div className="panel-head"><h2>Typical day</h2><span className="meta">average watts by hour</span></div>
-                <svg viewBox="0 0 240 90" style={{ width: "100%" }} role="img" aria-label="Average power by hour of day">
-                  {(() => {
-                    const m = Math.max(...data.byHour.map((h) => h.avgW), 1);
-                    return data.byHour.map((h) => <rect key={h.hour} x={h.hour * 10 + 1} y={80 - (h.avgW / m) * 70} width={8} height={(h.avgW / m) * 70} rx={1.5} className="ebar" ><title>{`${String(h.hour).padStart(2, "0")}:00 — ${Math.round(h.avgW)} W`}</title></rect>);
-                  })()}
-                  {[0, 6, 12, 18].map((h) => <text key={h} x={h * 10 + 5} y={89} className="axis" textAnchor="middle" style={{ fontSize: 4.5 }}>{String(h).padStart(2, "0")}</text>)}
-                </svg>
+                <BarPlot height={170} label="Average power by hour of the day" format={watts} tickEvery={6}
+                  bars={data.byHour.map((h) => ({ id: h.hour, label: `${String(h.hour).padStart(2, "0")}:00`, value: h.avgW, tip: <><div className="sub">{String(h.hour).padStart(2, "0")}:00 to {String((h.hour + 1) % 24).padStart(2, "0")}:00</div><div className="tip-row"><b>{watts(h.avgW)}</b></div></> }))} />
               </section>
             )}
           </div>
@@ -217,10 +216,11 @@ function GuestCosts({ data, currency }: { data: EnergyResult; currency: NonNulla
   return (
     <section className="panel">
       <div className="panel-head"><h2>Cost per VM and container</h2><span className="meta">the server's {kwhText(g.serverKwh)} · {money(currency, g.serverCost)}</span></div>
+      {(g.unmeasured ?? []).length > 0 && <div className="hint" style={{ marginBottom: 8 }}>The guests of {g.unmeasured!.join(" and ")} are not included: nothing measures the power of {g.unmeasured!.length === 1 ? "that server" : "those servers"}.</div>}
       {g.list.length === 0 ? (
         <div className="empty">No guest activity has been recorded for this period yet. Lumina started keeping it recently, so it fills in from now on.</div>
       ) : (
-        <div className="stack">
+        <div className="guest-list">
           {g.list.map((x) => {
             const id = `${x.instanceId}:${x.vmid}`;
             const info = data.guestNames[id];

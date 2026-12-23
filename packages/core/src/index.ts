@@ -24,7 +24,7 @@ import { openDb } from "./db.js";
 import { ModuleRegistry } from "./registry.js";
 import { AlertEngine, HABIT_DAYS, muteEntry } from "./alerts.js";
 import { MetricsRecorder, RANGES } from "./metrics.js";
-import { DailyStats, addDays, buildSummary, dayOf } from "./daily.js";
+import { DailyStats, addDays, buildSummary, buildUptime, dayOf } from "./daily.js";
 import { CHANNEL_TYPES, createNotifier, deliver } from "./notify.js";
 import { createReminders } from "./email.js";
 import { loadTls, startHttpRedirect } from "./tls.js";
@@ -32,7 +32,7 @@ import { redactState, forViewer } from "./redact.js";
 import { sha256 } from "./crypto.js";
 import { Maintenance } from "./maintenance.js";
 import { Scheduler, nextRun } from "./scheduler.js";
-import { EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, formatMoney, listSources, loadEnergySettings, rawKwhBetween, rollupEnergy } from "./energy.js";
+import { EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, formatMoney, linkServers, listSources, loadEnergySettings, rawKwhBetween, rollupEnergy } from "./energy.js";
 import { forecastConditions, forecastStorage, type StorageForecast } from "./forecast.js";
 import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } from "./setup-code.js";
 import { connect as tlsConnect } from "node:tls";
@@ -226,7 +226,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; issues?: { path: (strin
 // Read-only data that anonymous visitors may fetch while public viewing is on. Everything else needs a signed-in account.
 /** requests made with an access token that was created with "full detail" */
 const fullDetail = new WeakSet<FastifyRequest>();
-const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/];
+const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
 
 app.addHook("onRequest", async (req, reply) => {
   if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
@@ -458,7 +458,7 @@ app.get("/api/instances/:id/metrics", async (req, reply) => {
   const q = req.query as { keys?: string; range?: string };
   const range = RANGES[q.range ?? "1h"];
   if (!range) return reply.code(400).send({ error: "range must be one of " + Object.keys(RANGES).join(", ") });
-  const keys = q.keys ? q.keys.split(",").filter(Boolean).slice(0, 12) : store.metrics.keys(id);
+  const keys = q.keys ? q.keys.split(",").filter(Boolean).slice(0, 40) : store.metrics.keys(id);
   const since = Math.floor(Date.now() / 1000) - range.seconds;
   const series: Record<string, [number, number, number, number][]> = {};
   for (const k of keys) series[k] = store.metrics.query(id, k, since, range.bucket).map((r) => [r.t, r.v, r.lo, r.hi]);
@@ -479,6 +479,14 @@ app.get("/api/summary", async (req, reply) => {
   daily.flush();
   const instances = store.instances.list().map((i) => ({ instanceId: i.instanceId, moduleId: i.moduleId }));
   return { ...buildSummary({ store, from, to, tz, instances, active: engine.active() }), today, generatedAt: Date.now() };
+});
+
+// How often the network checks were answered, day by day.
+app.get("/api/uptime", async (req) => {
+  const { days } = z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }).parse(req.query);
+  daily.flush();
+  const to = dayOf(Date.now(), siteTz()), from = addDays(to, 1 - days);
+  return { from, to, checks: buildUptime(store, from, to, new Set(store.instances.list().filter((i) => i.moduleId === "netcheck").map((i) => i.instanceId))) };
 });
 
 app.get("/api/instances/:id/metric-keys", async (req) => store.metrics.keys((req.params as { id: string }).id));
@@ -1005,11 +1013,19 @@ function withGuestNames<T extends { guests: { list: { instanceId: string; vmid: 
   return { ...r, guestNames: names };
 }
 
+/** Which server's power reading belongs to which Proxmox, from what both say about themselves right now. */
+function serverLinks() {
+  const all = registry.snapshot().filter((i) => i.data);
+  const servers = all.filter((i) => i.moduleId === "ilo4" || i.moduleId === "ilo-snmp").map((i) => ({ instanceId: i.instanceId, hostName: (i.data as { hostName?: string | null }).hostName ?? null }));
+  const proxmox = all.filter((i) => i.moduleId === "proxmox").map((i) => ({ instanceId: i.instanceId, nodes: ((i.data as { nodes?: { node: string }[] }).nodes ?? []).map((n) => n.node) }));
+  return linkServers(servers, proxmox);
+}
+
 app.get("/api/energy", async (req, reply) => {
   const q = periodQuery.parse(req.query);
   const p = customPeriod(q);
   if (p.error) return reply.code(400).send({ error: p.error });
-  return withGuestNames(computeEnergy(store, loadEnergySettings(store), q.range, validTz(q.tz), undefined, p.custom));
+  return withGuestNames(computeEnergy(store, loadEnergySettings(store), q.range, validTz(q.tz), undefined, p.custom, serverLinks()));
 });
 app.get("/api/energy/settings", { preHandler: admin }, async () => ({ settings: loadEnergySettings(store), sources: listSources(store) }));
 app.put("/api/energy/settings", { preHandler: admin }, async (req) => {
@@ -1024,7 +1040,7 @@ app.post("/api/energy/preview", { preHandler: admin }, async (req, reply) => {
   const b = periodQuery.extend({ settings: z.unknown() }).parse(req.body);
   const p = customPeriod(b);
   if (p.error) return reply.code(400).send({ error: p.error });
-  return withGuestNames(computeEnergy(store, EnergySettingsSchema.parse(b.settings), b.range, validTz(b.tz), undefined, p.custom));
+  return withGuestNames(computeEnergy(store, EnergySettingsSchema.parse(b.settings), b.range, validTz(b.tz), undefined, p.custom, serverLinks()));
 });
 // Compare Lumina's reading with your electricity meter and suggest the correction factor.
 app.post("/api/energy/calibrate", { preHandler: admin }, async (req, reply) => {

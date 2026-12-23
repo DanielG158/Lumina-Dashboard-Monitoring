@@ -51,9 +51,11 @@ export interface Question {
   danger?: boolean;
   /** this exact name has to be typed before the button works */
   typeName?: string;
+  /** asks for one value (see askText) */
+  field?: { label: string; value?: string; password?: boolean; minLength?: number };
 }
 
-let current: (Question & { id: number; done: (ok: boolean) => void }) | null = null;
+let current: (Question & { id: number; done: (ok: boolean, value?: string) => void }) | null = null;
 let nextId = 0;
 const listeners = new Set<() => void>();
 const set = (v: typeof current) => { current = v; listeners.forEach((l) => l()); };
@@ -65,10 +67,18 @@ export function ask(q: Question): Promise<boolean> {
   return new Promise((resolve) => set({ ...q, id: ++nextId, done: (ok) => { set(null); resolve(ok); } }));
 }
 
+/** Asks for one value in Lumina's own dialog. Resolves null when they cancel; a password is typed unseen. */
+export function askText(q: Omit<Question, "typeName" | "field"> & { field: NonNullable<Question["field"]> }): Promise<string | null> {
+  current?.done(false);
+  return new Promise((resolve) => set({ ...q, id: ++nextId, done: (ok, value) => { set(null); resolve(ok ? value ?? "" : null); } }));
+}
+
 function Asked({ q }: { q: NonNullable<typeof current> }) {
-  const [typed, setTyped] = useState("");
-  const matches = !q.typeName || typed.trim().toLowerCase() === q.typeName.trim().toLowerCase();
-  const submit = (e: FormEvent) => { e.preventDefault(); if (matches) q.done(true); };
+  const [typed, setTyped] = useState(q.field?.value ?? "");
+  const [show, setShow] = useState(false);
+  const f = q.field;
+  const matches = f ? typed.trim().length >= (f.minLength ?? 1) && typed !== f.value : !q.typeName || typed.trim().toLowerCase() === q.typeName.trim().toLowerCase();
+  const submit = (e: FormEvent) => { e.preventDefault(); if (matches) q.done(true, f ? (f.password ? typed : typed.trim()) : undefined); };
   return (
     <Modal label={q.title} role="alertdialog" className="ask" onClose={() => q.done(false)}>
       <form className="dialog stack" onSubmit={submit}>
@@ -80,8 +90,15 @@ function Asked({ q }: { q: NonNullable<typeof current> }) {
             <input className="field" autoFocus autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Type the name to confirm" />
           </label>
         )}
+        {f && (
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="sub">{f.label}</span>
+            <input className="field" autoFocus autoComplete={f.password ? "new-password" : "off"} spellCheck={false} type={f.password && !show ? "password" : "text"} value={typed} onChange={(e) => setTyped(e.target.value)} />
+            {f.password && <span className="row" style={{ gap: 6 }}><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} aria-label="Show what is typed" /><span className="sub">Show{f.minLength ? ` · at least ${f.minLength} characters` : ""}</span></span>}
+          </label>
+        )}
         <div className="row" style={{ justifyContent: "flex-end" }}>
-          <button type="button" className="btn" autoFocus={!q.typeName} onClick={() => q.done(false)}>Cancel</button>
+          <button type="button" className="btn" autoFocus={!q.typeName && !f} onClick={() => q.done(false)}>Cancel</button>
           <button className={`btn ${q.danger ? "danger solid" : "primary"}`} disabled={!matches}>{q.confirm}</button>
         </div>
       </form>

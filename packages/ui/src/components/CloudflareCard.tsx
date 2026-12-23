@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { useLumina } from "../context";
 import { CardShell, type CardProps } from "./CardShell";
+import { askText } from "./Dialog";
+import { BarPlot } from "./plot";
 import { HoldButton } from "./HoldButton";
 
 interface TunnelData {
@@ -85,7 +87,6 @@ export function CloudflareCard(props: CardProps) {
   const hosts = d?.hostnames ?? [];
   const days = d?.analytics ?? [];
   const week = days.reduce((a, x) => ({ requests: a.requests + x.requests, bytes: a.bytes + x.bytes, cached: a.cached + x.cachedRequests, threats: a.threats + x.threats }), { requests: 0, bytes: 0, cached: 0, threats: 0 });
-  const peak = Math.max(1, ...days.map((x) => x.requests));
   const hostState = (h: HostRow) => (h.pending ? "unknown" : !h.dns?.ok || !h.https?.ok ? "disconnected" : (h.https.status ?? 0) >= 500 ? "degraded" : "connected");
 
   return (
@@ -123,9 +124,9 @@ export function CloudflareCard(props: CardProps) {
                             <button
                               className="btn sm"
                               disabled={!!pending}
-                              onClick={() => {
-                                const service = prompt(`New service for ${r.hostname}`, r.service);
-                                if (service && service !== r.service)
+                              onClick={async () => {
+                                const service = await askText({ title: `Where should ${r.hostname} go?`, body: <span>The address on your own network that this hostname reaches through the tunnel.</span>, confirm: "Save", field: { label: "Service", value: r.service } });
+                                if (service)
                                   void run("edit-endpoint", { tunnelId: t.id, hostname: r.hostname!, service }, `Updated ${r.hostname}`);
                               }}
                             >Edit</button>
@@ -170,7 +171,7 @@ export function CloudflareCard(props: CardProps) {
               <tbody>
                 {hosts.map((h) => (
                   <tr key={h.name}>
-                    <td><span className={`dot ${hostState(h)}`} />{h.name}<span className="sub">{h.source === "extra" ? "added by you" : h.source === "tunnel" ? "tunnel" : "proxied record"}</span></td>
+                    <td><span className={`dot ${hostState(h)}`} style={{ marginRight: 9 }} />{h.name} <span className="sub" style={{ marginLeft: 4 }}>{h.source === "extra" ? "added by you" : h.source === "tunnel" ? "tunnel" : "proxied record"}</span></td>
                     <td>{h.pending ? "…" : h.dns?.ok ? "ok" : h.dns?.error ?? "failed"}</td>
                     <td>{h.pending ? "checking…" : h.https?.ok ? `HTTP ${h.https.status}` : h.https?.error ?? "failed"}</td>
                     <td className="num">{h.https?.ms != null ? `${h.https.ms} ms` : ""}</td>
@@ -192,9 +193,10 @@ export function CloudflareCard(props: CardProps) {
             <span>{week.requests ? Math.round((week.cached / week.requests) * 100) : 0}% cached</span>
             <span className={week.threats ? "warn" : ""}>{week.threats} threats blocked</span>
           </div>
-          <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: 56, marginTop: 8 }} aria-label="Requests per day">
-            {days.map((x) => <div key={x.date} title={`${x.date}: ${x.requests} requests`} style={{ flex: 1, minWidth: 6, height: `${Math.max(4, (x.requests / peak) * 100)}%`, background: "var(--accent)", borderRadius: 3, opacity: 0.85 }} />)}
-          </div>
+          <BarPlot height={130} label="Requests per day" format={big} bars={days.map((x) => ({
+            id: x.date, label: new Date(`${x.date}T12:00:00`).toLocaleDateString([], { day: "numeric", month: "short" }), value: x.requests,
+            tip: <><div className="sub">{new Date(`${x.date}T12:00:00`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</div><div className="tip-row"><b>{x.requests.toLocaleString()}</b> requests</div></>,
+          }))} />
         </div>
       )}
 
@@ -202,7 +204,7 @@ export function CloudflareCard(props: CardProps) {
         <div className="subpanel">
           <div className="panel-head"><h2 style={{ fontSize: 15 }}>Dynamic DNS</h2><span className="meta">{d.ddns.ip ? `public IP ${d.ddns.ip}` : "public IP unknown"}</span></div>
           {d.ddns.hosts.map((h) => (
-            <div key={h.name} className="sub"><span className={`dot ${h.status === "ok" || h.status === "updated" ? "connected" : "degraded"}`} />{h.name} · {h.status === "updated" ? "updated just now" : h.status === "ok" ? "up to date" : h.detail}</div>
+            <div key={h.name} className="sub"><span className={`dot ${h.status === "ok" || h.status === "updated" ? "connected" : "degraded"}`} style={{ marginRight: 9 }} />{h.name} · {h.status === "updated" ? "updated just now" : h.status === "ok" ? "up to date" : h.detail}</div>
           ))}
         </div>
       )}
@@ -221,9 +223,9 @@ export function CloudflareCard(props: CardProps) {
                     <td className="sub">{r.content || "hidden"}</td>
                     <td>{r.type === "TXT" || r.type === "MX" ? "" : r.proxied ? "on" : "off"}</td>
                     {can.admin && <td><div className="actions">
-                      <button className="btn sm" disabled={!!pending} onClick={() => {
-                        const content = prompt(`New content for ${r.name} (${r.type})`, r.content);
-                        if (content && content !== r.content) void run("dns-edit", { id: r.id, content }, `Updated ${r.name}`);
+                      <button className="btn sm" disabled={!!pending} onClick={async () => {
+                        const content = await askText({ title: `Change ${r.name}`, body: <span>This {r.type} record is changed at Cloudflare right away.</span>, confirm: "Save", field: { label: "Content", value: r.content } });
+                        if (content) void run("dns-edit", { id: r.id, content }, `Updated ${r.name}`);
                       }}>Edit</button>
                       {(r.type === "A" || r.type === "AAAA" || r.type === "CNAME") && <button className="btn sm" disabled={!!pending} onClick={() => void run("dns-edit", { id: r.id, proxied: !r.proxied }, `${r.name}: proxy ${r.proxied ? "off" : "on"}`)}>{r.proxied ? "Proxy off" : "Proxy on"}</button>}
                       <HoldButton label="Delete" what={`the ${r.type} record ${r.name}`} consequence={r.tunnel ? "It points at a tunnel, so that hostname stops working." : undefined} disabled={!!pending} onConfirm={() => void run("dns-remove", { id: r.id }, `Deleted ${r.name}`)} />

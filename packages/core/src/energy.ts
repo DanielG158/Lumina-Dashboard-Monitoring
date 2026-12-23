@@ -100,12 +100,34 @@ export interface EnergySource {
   last: number;
 }
 
+/** Every server that reports its power, added up. Offered as soon as there are two. */
+export const ALL_SERVERS = "servers:all";
+
 export function listSources(store: Store): EnergySource[] {
-  return store.energy.sources().map((s) => {
+  const own = store.energy.sources().map((s): EnergySource => {
     const [metric, ...rest] = s.source_key.split(":");
     const instanceId = rest.join(":");
     const kind = metric === "watts" ? "ups" : "server";
     return { key: s.source_key, kind, instanceId, label: kind === "ups" ? `${instanceId} (UPS, whole rack)` : `${instanceId} (server only)`, first: s.first, last: s.last };
+  });
+  const servers = own.filter((s) => s.kind === "server");
+  if (servers.length < 2) return own;
+  return [...own, { key: ALL_SERVERS, kind: "server", instanceId: `${servers.length} servers`, label: `All servers together (${servers.map((s) => s.instanceId).join(", ")})`, first: Math.min(...servers.map((s) => s.first)), last: Math.max(...servers.map((s) => s.last)) }];
+}
+
+/** Which power readings belong to which Proxmox hosts, so a server's electricity is only divided among the guests it runs. */
+export interface ServerLink { power: string; proxmox: string[] }
+/**
+ * Finds the Proxmox behind each server that reports its power: by the host name the server's iLO knows, else by the names people gave
+ * them ("Prox-4" and node "prox4"). With one server and one Proxmox there is nothing to find out.
+ */
+export function linkServers(servers: { instanceId: string; hostName: string | null }[], proxmox: { instanceId: string; nodes: string[] }[]): ServerLink[] {
+  const plain = (s: string | null | undefined) => String(s ?? "").toLowerCase().split(".")[0].replace(/[^a-z0-9]/g, "");
+  if (servers.length === 1 && proxmox.length === 1) return [{ power: `power:${servers[0].instanceId}`, proxmox: [proxmox[0].instanceId] }];
+  return servers.map((s) => {
+    const names = [plain(s.hostName), plain(s.instanceId)].filter(Boolean);
+    const hit = names.map((n) => proxmox.filter((p) => p.nodes.some((x) => plain(x) === n) || plain(p.instanceId) === n)).find((l) => l.length) ?? [];
+    return { power: `power:${s.instanceId}`, proxmox: hit.map((p) => p.instanceId) };
   });
 }
 
@@ -113,7 +135,8 @@ export function resolveSource(store: Store, settings: EnergySettings, now = nowS
   const all = listSources(store);
   if (settings.source !== "auto") return all.find((s) => s.key === settings.source) ?? null;
   const fresh = all.filter((s) => s.last > now - 2 * 86400);
-  return fresh.find((s) => s.kind === "ups") ?? fresh.find((s) => s.kind === "server") ?? all[0] ?? null;
+  const servers = fresh.filter((s) => s.kind === "server" && s.key !== ALL_SERVERS);
+  return fresh.find((s) => s.kind === "ups") ?? (servers.length > 1 ? fresh.find((s) => s.key === ALL_SERVERS) : undefined) ?? servers[0] ?? all[0] ?? null;
 }
 
 /** Folds the minute-by-minute samples into 30-minute slots. Safe to repeat. `since` = 0 rebuilds everything that still exists. */
@@ -239,6 +262,8 @@ export interface GuestEnergy {
   /** share of the server's energy for which guest data exists */
   coverage: number;
   list: GuestShare[];
+  /** Proxmox hosts whose guests are left out, because nothing measures their server's power */
+  unmeasured: string[];
 }
 
 export interface EnergyResult {
@@ -270,6 +295,8 @@ export interface EnergyResult {
   /** only for billing-cycle ranges */
   projection: { kwh: number; cost: Money; avgDailyKwh: number; daysLeft: number } | null;
   budget: { amount: number; used: number; projected: number | null; usedPct: number; projectedPct: number | null } | null;
+  /** the same length of time before it; null when too little of it was measured to compare with */
+  previous: { from: number; to: number; kwh: number; cost: number } | null;
   settingsNote: string | null;
 }
 
@@ -301,6 +328,16 @@ function rangeBounds(range: RangeName, tz: string, billingDay: number, now: numb
     case "cycle": { const a = cycleStart(tz, now, billingDay); return { from: a, to: nextCycleStart(tz, a, billingDay) }; }
     case "lastcycle": { const b = cycleStart(tz, now, billingDay); return { from: cycleStart(tz, b - 3600, billingDay), to: b }; }
   }
+}
+
+/**
+ * The stretch to compare with: just as long as what has passed so far, so half a day is not held against a whole one. The same part
+ * of the previous billing cycle, yesterday until this time, or the days right before.
+ */
+function previousBounds(range: RangeName, tz: string, billingDay: number, from: number, to: number, now: number): { from: number; to: number } {
+  const elapsed = Math.max(0, Math.min(to, now) - from);
+  const start = range === "today" || range === "yesterday" ? startOfDay(tz, from - 3600) : range === "cycle" || range === "lastcycle" ? cycleStart(tz, from - 3600, billingDay) : from - (to - from);
+  return { from: start, to: Math.min(start + elapsed, from) };
 }
 
 interface Priced {
@@ -363,11 +400,24 @@ function withGaps(store: Store, s: EnergySettings, sourceKey: string, real: RawB
   return [...real, ...filled].sort((a, b) => a.ts - b.ts);
 }
 
+/** The readings of a source with its gaps filled in; for all servers together, each one's gaps are filled before they are added up. */
+function readings(store: Store, s: EnergySettings, sourceKey: string, from: number, to: number, now: number): RawBucket[] {
+  if (sourceKey !== ALL_SERVERS) return withGaps(store, s, sourceKey, store.energy.buckets(sourceKey, from, to), from, to, now);
+  const sum = new Map<number, RawBucket>();
+  for (const src of listSources(store).filter((x) => x.kind === "server" && x.key !== ALL_SERVERS)) {
+    for (const b of withGaps(store, s, src.key, store.energy.buckets(src.key, from, to), from, to, now)) {
+      const a = sum.get(b.ts);
+      sum.set(b.ts, a ? { ts: b.ts, avg: a.avg + b.avg, peak: a.peak + b.peak, min: a.min + b.min, samples: a.samples + b.samples, estimated: a.estimated && b.estimated } : { ...b, estimated: b.estimated === true });
+    }
+  }
+  return [...sum.values()].sort((a, b) => a.ts - b.ts);
+}
+
 function price(store: Store, s: EnergySettings, sourceKey: string, loadFrom: number, to: number, now: number): Priced[] {
   const out: Priced[] = [];
   const tz = s.timezone ?? "UTC";
   let cycle = -1, cum = 0;
-  for (const b of withGaps(store, s, sourceKey, store.energy.buckets(sourceKey, loadFrom, to), loadFrom, to, now)) {
+  for (const b of readings(store, s, sourceKey, loadFrom, to, now)) {
     const seconds = Math.max(0, Math.min(BUCKET, now - b.ts));
     const avg = b.avg * s.calibration + s.extraWatts;
     const kwh = (avg * seconds) / 3600 / 1000;
@@ -391,7 +441,7 @@ const withTax = (energy: number, fixed: number, taxPercent: number): Money => {
   return { energy, fixed, tax, total: energy + fixed + tax };
 };
 
-export function computeEnergy(store: Store, settings: EnergySettings, range: RangeName, tzOverride: string | null, now = nowS(), custom?: CustomPeriod): EnergyResult {
+export function computeEnergy(store: Store, settings: EnergySettings, range: RangeName, tzOverride: string | null, now = nowS(), custom?: CustomPeriod, links?: ServerLink[]): EnergyResult {
   const s: EnergySettings = { ...settings, timezone: settings.timezone ?? tzOverride ?? "UTC" };
   const tz = s.timezone as string;
   const sources = listSources(store);
@@ -402,7 +452,7 @@ export function computeEnergy(store: Store, settings: EnergySettings, range: Ran
     range, from, to, timezone: tz, source, sources, currency: s.currency, tariffType: s.tariff.type, kwh: 0,
     cost: withTax(0, isCycle ? s.fixedMonthly : 0, s.taxPercent), avgW: null, peakW: null, minW: null, coverage: 0,
     estimatedKwh: 0, breakdown: null, adjustments: { calibration: s.calibration, extraWatts: s.extraWatts, gapFill: s.gapFill },
-    granularity: range === "today" || range === "yesterday" || (range === "custom" && to - from <= 2 * 86400 + 3600) ? "hour" : "day", series: [], byHour: [], guests: null, projection: null, budget: null, settingsNote: null,
+    granularity: range === "today" || range === "yesterday" || (range === "custom" && to - from <= 2 * 86400 + 3600) ? "hour" : "day", series: [], byHour: [], guests: null, projection: null, budget: null, previous: null, settingsNote: null,
   };
   if (!source) return { ...base, settingsNote: "No power readings yet. They appear after the UPS or iLO has reported for a few minutes." };
 
@@ -414,7 +464,8 @@ export function computeEnergy(store: Store, settings: EnergySettings, range: Ran
   const step = base.granularity === "hour" ? 3600 : 86400;
   const slots = new Map<number, SeriesPoint & { w: number; n: number }>();
   const slotStart = (ts: number) => (base.granularity === "hour" ? Math.floor((ts - zoned(tz, ts).mi * 60 - (ts % 60)) / 1) : startOfDay(tz, ts));
-  for (let t = from; t < Math.min(to, now + step); t += step) {
+  // up to the hour or day it is now: one that has not begun has nothing to show
+  for (let t = from; t < to && t <= now; t += step) {
     const key = base.granularity === "hour" ? t : startOfDay(tz, t);
     if (!slots.has(key)) {
       const z = zoned(tz, key + 1);
@@ -450,14 +501,41 @@ export function computeEnergy(store: Store, settings: EnergySettings, range: Ran
     byHour: [...byHour.entries()].sort((a, b) => a[0] - b[0]).map(([hour, v]) => ({ hour, avgW: v.w / v.n })),
   };
 
-  const server = sources.find((x) => x.kind === "server" && x.last > now - 2 * 86400);
-  if (source.kind === "ups" && server && kwh > 0) {
-    const sRows = price(store, { ...s, calibration: 1, extraWatts: 0, tariff: { ...s.tariff, type: "flat" } }, server.key, from, to, now).filter((p) => p.ts >= from);
-    const serverKwh = Math.min(kwh, sRows.reduce((a, p) => a + p.kwh, 0));
-    result.breakdown = { serverKwh, otherKwh: kwh - serverKwh, serverLabel: server.instanceId, otherLabel: "Everything else on the UPS", serverShare: serverKwh / kwh };
+  const before = previousBounds(range, tz, s.billingDay, from, to, now);
+  if (before.to - before.from >= BUCKET && kwh > 0) {
+    const load = s.tariff.type === "tiered" ? Math.min(before.from, cycleStart(tz, before.from, s.billingDay)) : before.from;
+    const rows = price(store, s, source.key, load, before.to, now).filter((p) => p.ts >= before.from && p.ts < before.to);
+    const known = rows.filter((p) => !p.estimated).length * BUCKET;
+    if (known >= (before.to - before.from) * 0.6) result.previous = { ...before, kwh: rows.reduce((a, p) => a + p.kwh, 0), cost: withTax(rows.reduce((a, p) => a + p.cost, 0), 0, s.taxPercent).total };
   }
 
-  if (server && kwh > 0) result.guests = splitAmongGuests(store, s, server.key, source, priced, from, to, now);
+  const servers = sources.filter((x) => x.kind === "server" && x.key !== ALL_SERVERS && x.last > now - 2 * 86400);
+  if (source.kind === "ups" && servers.length && kwh > 0) {
+    const key = servers.length > 1 ? ALL_SERVERS : servers[0].key;
+    const sRows = price(store, { ...s, calibration: 1, extraWatts: 0, tariff: { ...s.tariff, type: "flat" } }, key, from, to, now).filter((p) => p.ts >= from);
+    const serverKwh = Math.min(kwh, sRows.reduce((a, p) => a + p.kwh, 0));
+    result.breakdown = { serverKwh, otherKwh: kwh - serverKwh, serverLabel: servers.length > 1 ? servers.map((x) => x.instanceId).join(", ") : servers[0].instanceId, otherLabel: "Everything else on the UPS", serverShare: serverKwh / kwh };
+  }
+
+  // Each server's electricity is divided among the guests it runs, and only those.
+  const chosen = source.kind === "server" && source.key !== ALL_SERVERS ? servers.filter((x) => x.key === source.key) : servers;
+  if (chosen.length && kwh > 0) {
+    const all = store.energy.guestBuckets(from, to);
+    const hosts = [...new Set(all.map((g) => g.instanceId))];
+    const linkOf = (key: string) => links?.find((l) => l.power === key)?.proxmox ?? (servers.length === 1 && hosts.length <= 1 ? hosts : []);
+    const parts = chosen.map((x) => ({ x, mine: new Set(linkOf(x.key)) })).filter((p) => p.mine.size)
+      .map((p) => splitAmongGuests(store, s, p.x.key, source, priced, from, to, now, all.filter((g) => p.mine.has(g.instanceId)))).filter((g): g is GuestEnergy => g !== null);
+    const covered = new Set(chosen.flatMap((x) => linkOf(x.key)));
+    if (parts.length) {
+      const sum = (f: (g: GuestEnergy) => number) => parts.reduce((a, g) => a + f(g), 0);
+      const serverKwh = sum((g) => g.serverKwh);
+      result.guests = {
+        serverKwh, serverCost: sum((g) => g.serverCost), hostKwh: sum((g) => g.hostKwh), unattributedKwh: sum((g) => g.unattributedKwh),
+        coverage: serverKwh > 0 ? sum((g) => g.coverage * g.serverKwh) / serverKwh : 0, list: parts.flatMap((g) => g.list).sort((a, b) => b.kwh - a.kwh),
+        unmeasured: hosts.filter((h) => !covered.has(h)),
+      };
+    }
+  }
 
   if (range === "cycle") {
     // Estimate the rest of the cycle from the average of the last (up to) 7 full days.
@@ -481,10 +559,10 @@ export function computeEnergy(store: Store, settings: EnergySettings, range: Ran
 }
 
 /** Divides the server's measured electricity between the guests that were running in each 30-minute slot. */
-function splitAmongGuests(store: Store, s: EnergySettings, serverKey: string, main: EnergySource, mainPriced: Priced[], from: number, to: number, now: number): GuestEnergy | null {
+function splitAmongGuests(store: Store, s: EnergySettings, serverKey: string, main: EnergySource, mainPriced: Priced[], from: number, to: number, now: number, guests: { instanceId: string; vmid: number; ts: number; cores: number }[]): GuestEnergy | null {
   // The server's own readings; when the server is the chosen source its calibration applies, otherwise the raw reading is used.
-  const own = main.key === serverKey;
-  const rows = price(store, { ...s, calibration: own ? s.calibration : 1, extraWatts: own ? s.extraWatts : 0, tariff: { ...s.tariff, type: "flat" } }, serverKey, from, to, now).filter((p) => p.ts >= from && !p.estimated);
+  const own = main.key === serverKey || main.key === ALL_SERVERS;
+  const rows = price(store, { ...s, calibration: own ? s.calibration : 1, extraWatts: main.key === serverKey ? s.extraWatts : 0, tariff: { ...s.tariff, type: "flat" } }, serverKey, from, to, now).filter((p) => p.ts >= from && !p.estimated);
   if (rows.length === 0) return null;
   // Price per kWh in each slot (so time-of-day and progressive tariffs carry over), including tax.
   const perKwh = new Map<number, number>();
@@ -494,7 +572,7 @@ function splitAmongGuests(store: Store, s: EnergySettings, serverKey: string, ma
   const taxK = 1 + s.taxPercent / 100;
 
   const byTs = new Map<number, { vmid: number; instanceId: string; cores: number }[]>();
-  for (const g of store.energy.guestBuckets(from, to)) {
+  for (const g of guests) {
     const list = byTs.get(g.ts) ?? [];
     list.push(g);
     byTs.set(g.ts, list);
@@ -521,7 +599,7 @@ function splitAmongGuests(store: Store, s: EnergySettings, serverKey: string, ma
     }
   }
   const list = [...acc.values()].map(({ slots, avgCores, ...g }) => ({ ...g, avgCores: slots ? avgCores / slots : 0 })).sort((a, b) => b.kwh - a.kwh);
-  return { serverKwh, serverCost, hostKwh, unattributedKwh: unattributed, coverage: serverKwh > 0 ? attributed / serverKwh : 0, list };
+  return { serverKwh, serverCost, hostKwh, unattributedKwh: unattributed, coverage: serverKwh > 0 ? attributed / serverKwh : 0, list, unmeasured: [] };
 }
 
 export function formatMoney(c: EnergySettings["currency"], amount: number): string {

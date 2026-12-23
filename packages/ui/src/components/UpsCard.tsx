@@ -37,6 +37,13 @@ function batteryAge(date: string | null | undefined): { text: string; old: boole
   return { text: `fitted ${when} · ${age}`, old: months >= 36 };
 }
 
+/** "2026-12-20 14:50:02 +0700" as apcupsd writes it, in this browser's own time */
+function when(raw: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2}):?(\d{2})/.exec(raw);
+  const d = m ? new Date(`${m[1]}T${m[2]}${m[3]}:${m[4]}`) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : raw;
+}
+
 const fmt = (n: number | null, unit = "", digits = 0) => (n === null ? "—" : `${n.toFixed(digits)}${unit}`);
 
 export function UpsCard(props: CardProps) {
@@ -77,9 +84,9 @@ export function UpsCard(props: CardProps) {
             <div className="label">Last self-test</div>
             <div className="value">{d.selfTest ? SELF_TEST[d.selfTest] ?? d.selfTest : "—"}</div>
             <div className="sub" title={d.testFields ? Object.entries(d.testFields).map(([k, v]) => `${k}: ${v}`).join("\n") : undefined}>
-              {d.lastSelfTest ? `${d.lastSelfTest}` : "date not reported by apcupsd"}{d.selfTestIntervalH ? ` · runs every ${d.selfTestIntervalH >= 48 ? `${Math.round(d.selfTestIntervalH / 24)} days` : `${d.selfTestIntervalH} h`}` : ""}
+              {d.lastSelfTest ? when(d.lastSelfTest) : "date not reported by apcupsd"}{d.selfTestIntervalH ? ` · runs every ${d.selfTestIntervalH >= 48 ? `${Math.round(d.selfTestIntervalH / 24)} days` : `${d.selfTestIntervalH} h`}` : ""}
             </div>
-            <div className="sub">{d.transfers ?? 0} transfers{d.lastTransfer ? ` · last: ${d.lastTransfer}` : ""}</div>
+            <div className="sub">{d.transfers ?? 0} transfer{d.transfers === 1 ? "" : "s"} to battery{d.lastTransfer ? ` · last: ${d.lastTransfer}` : ""}</div>
           </div>
         </div>
       )}

@@ -275,3 +275,18 @@ export function buildSummary(opts: {
   for (const d of list) d.readings.sort((a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label, undefined, { numeric: true }));
   return { from, to, tz, firstDay: store.daily.firstDay(), devices: list };
 }
+
+export interface UptimeRow { instanceId: string; name: string; /** share of checks that were answered, 0 to 100 */ pct: number; days: { day: string; pct: number }[] }
+/** How often each network check was answered, per day and over the whole stretch (from the daily averages, which outlive the minute history). */
+export function buildUptime(store: Store, from: string, to: string, instances: Set<string>): UptimeRow[] {
+  const acc = new Map<string, UptimeRow & { sum: number; count: number }>();
+  for (const r of store.daily.range(from, to)) {
+    if (!r.key.startsWith("loss:") || !instances.has(r.instanceId)) continue;
+    const id = `${r.instanceId}\u0000${r.key}`;
+    const a = acc.get(id) ?? { instanceId: r.instanceId, name: r.key.slice(5), pct: 100, days: [], sum: 0, count: 0 };
+    a.sum += r.sum; a.count += r.count;
+    a.days.push({ day: r.day, pct: 100 - r.sum / Math.max(1, r.count) });
+    acc.set(id, a);
+  }
+  return [...acc.values()].map(({ sum, count, ...a }) => ({ ...a, pct: 100 - sum / Math.max(1, count) }));
+}

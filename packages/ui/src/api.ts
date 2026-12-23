@@ -79,6 +79,9 @@ export interface ActiveAlert {
 /** One of the alerts that come up most often. */
 export interface NoisyAlert { instanceId: string; key: string; title: string; severity: Severity; times: number; last: number; typicalSec: number | null }
 
+/** How often a network check was answered, in percent. */
+export interface UptimeRow { instanceId: string; name: string; pct: number; days: { day: string; pct: number }[] }
+
 export interface SpeedResult { id: number; instanceId: string; ts: number; downMbps: number | null; upMbps: number | null; latencyMs: number | null; error: string | null }
 
 export interface EventRow {
@@ -254,7 +257,7 @@ export interface EnergySource { key: string; kind: "ups" | "server"; instanceId:
 export interface Period { from: string; to: string }
 export interface Money { energy: number; fixed: number; tax: number; total: number }
 export interface GuestShare { instanceId: string; vmid: number; kwh: number; cost: number; avgCores: number; hoursRunning: number }
-export interface GuestEnergy { serverKwh: number; serverCost: number; hostKwh: number; unattributedKwh: number; coverage: number; list: GuestShare[] }
+export interface GuestEnergy { serverKwh: number; serverCost: number; hostKwh: number; unattributedKwh: number; coverage: number; list: GuestShare[]; unmeasured?: string[] }
 export interface EnergyResult {
   guests: GuestEnergy | null;
   guestNames: Record<string, { name: string; type: string; node: string }>;
@@ -280,6 +283,8 @@ export interface EnergyResult {
   breakdown: { serverKwh: number; otherKwh: number; serverLabel: string; otherLabel: string; serverShare: number } | null;
   projection: { kwh: number; cost: Money; avgDailyKwh: number; daysLeft: number } | null;
   budget: { amount: number; used: number; projected: number | null; usedPct: number; projectedPct: number | null } | null;
+  /** the same length of time before it, when enough of it was measured */
+  previous?: { from: number; to: number; kwh: number; cost: number } | null;
   settingsNote: string | null;
 }
 
@@ -425,6 +430,7 @@ export const api = {
   runScheduleNow: (id: number) => req(`/schedules/${id}/run-now`, { method: "POST" }),
   deleteSchedule: (id: number) => req(`/schedules/${id}`, { method: "DELETE" }),
 
+  uptime: (days = 30) => req<{ from: string; to: string; checks: UptimeRow[] }>(`/uptime?days=${days}`),
   summary: (from?: string, to?: string) => req<SummaryResult>(`/summary${from ? `?from=${from}&to=${to ?? from}` : ""}`),
   energy: (range: string, tz: string, p?: Period) => req<EnergyResult>(`/energy?range=${range}&tz=${enc(tz)}${p && range === "custom" ? `&from=${p.from}&to=${p.to}` : ""}`),
   energySettings: () => req<{ settings: EnergySettings; sources: EnergySource[] }>("/energy/settings"),

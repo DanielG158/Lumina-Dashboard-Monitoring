@@ -461,7 +461,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
             const live = current(monitors);
             const upN = live.filter((m) => m.status === "up").length;
             const trouble = live.filter((m) => m.status !== "up");
-            const slow = live.filter((m) => m.status === "up" && m.responseMs != null).sort((a, b) => (b.responseMs as number) - (a.responseMs as number)).slice(0, 3);
+            const slow = live.filter((m) => m.status === "up" && m.type !== "push" && m.responseMs != null).sort((a, b) => (b.responseMs as number) - (a.responseMs as number)).slice(0, 3);
             return (
               <section className="wpanel" style={{ order: oL("monitors") }}>
                 <h2>Monitors <span className="meta">{upN}/{live.length} up</span></h2>
@@ -485,7 +485,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
             <section className="wpanel" style={{ order: oL("monitors") }}>
               <h2>Monitors <span className="meta">{current(monitors).filter((m) => m.status === "up").length}/{current(monitors).length} up</span></h2>
               <div className="pbody">
-                <div className="chipgrid wide">{monitors.slice(0, chipRows).map((m) => monitorChip(m, m.responseMs != null ? `${m.responseMs} ms` : m.status))}</div>
+                <div className="chipgrid wide">{monitors.slice(0, chipRows).map((m) => monitorChip(m, m.responseMs != null && m.type !== "push" ? `${m.responseMs} ms` : m.status))}</div>
                 {more(monitors.length - chipRows, "monitors", () => L.go("instances"))}
               </div>
             </section>

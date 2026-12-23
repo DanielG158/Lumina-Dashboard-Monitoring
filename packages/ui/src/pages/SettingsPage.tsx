@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import qrcode from "qrcode-generator";
 import { api, type AlertRules, type AppSettings, type Channel, type ChannelRoute, type ChannelType, type ServerInfo, type UserInfo } from "../api";
 import { readJsonFile, waitForServer } from "../components/AuthDialogs";
-import { ask } from "../components/Dialog";
+import { ask, askText } from "../components/Dialog";
 import { okToLeave } from "../unsaved";
 import { HoldButton } from "../components/HoldButton";
 import { useLumina } from "../context";
@@ -384,7 +384,7 @@ function Users() {
                 </td>
                 <td className="sub">{u.lastLogin ? new Date(u.lastLogin * 1000).toLocaleString([], { hourCycle: "h23" }) : "never"}{u.twoFactor && <span className="tag" style={{ marginLeft: 6 }} title="Signs in with an authenticator code as well">2-step</span>}</td>
                 <td><div className="actions">
-                  <button className="btn sm" onClick={async () => { const p = prompt(`New password for ${u.username} (min 8 characters):`); if (p) { try { await api.updateUser(u.id, { password: p }); notify("Password reset"); } catch (x) { notify(err(x), true); } } }}>Reset password</button>
+                  <button className="btn sm" onClick={async () => { const p = await askText({ title: `New password for ${u.username}`, body: <span>They are signed out everywhere and use the new one from now on.</span>, confirm: "Set password", field: { label: "New password", password: true, minLength: 8 } }); if (p) { try { await api.updateUser(u.id, { password: p }); notify("Password reset"); } catch (x) { notify(err(x), true); } } }}>Reset password</button>
                   {u.twoFactor && <button className="btn sm" title="For someone who lost their phone and recovery codes: turns the second step off for them and signs them out everywhere" onClick={async () => { if (await ask({ title: `Turn off two-step sign-in for ${u.username}?`, body: <span>They are signed out everywhere and can set it up again.</span>, confirm: "Turn off" })) { try { await api.updateUser(u.id, { resetTwoFactor: true }); await load(); notify("Two-factor sign-in turned off"); } catch (x) { notify(err(x), true); } } }}>Reset 2-step</button>}
                   <button className="btn sm danger" disabled={u.id === auth?.user?.id} onClick={async () => { if (await ask({ title: `Delete the account ${u.username}?`, body: <span>They can no longer sign in. Their entries in the audit log stay.</span>, confirm: "Delete", danger: true, typeName: u.username })) { try { await api.deleteUser(u.id); await load(); } catch (x) { notify(err(x), true); } } }}>Delete</button>
                 </div></td>

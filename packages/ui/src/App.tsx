@@ -9,6 +9,7 @@ import { ThemeMenu } from "./components/ThemeMenu";
 import { LuminaContext, canOf, roleOf, type Load, type Lumina } from "./context";
 import { DialogHost } from "./components/Dialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { Finder } from "./components/Finder";
 import { HelpDialog } from "./components/Help";
 import { hasUnsaved, okToLeave } from "./unsaved";
 import { AlertsPage } from "./pages/AlertsPage";
@@ -47,6 +48,7 @@ export function App() {
   const [toast, setToast] = useState<{ msg: string; bad?: boolean; action?: { label: string; run: () => void } } | null>(null);
   const [loaded, setLoaded] = useState<{ instances: Load; alerts: Load }>({ instances: "loading", alerts: "loading" });
   const [help, setHelp] = useState(false);
+  const [finding, setFinding] = useState(false);
   const [tab, setTab] = useState<Tab>(readTab());
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -222,9 +224,14 @@ export function App() {
     if (tab === "tv") return;
     const key = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
+      // the search box opens from anywhere, also while typing in a field; not on top of another dialog
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        if (document.querySelector(".overlay:not(.finder-over)")) return;
+        e.preventDefault(); setFinding((f) => !f); return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || document.querySelector(".overlay")) return;
       if (e.key === "?") setHelp(true);
-      else if (e.key === "/") { const s = document.querySelector<HTMLInputElement>('input[type="search"]'); if (s) { e.preventDefault(); s.focus(); } }
+      else if (e.key === "/") { const s = document.querySelector<HTMLInputElement>('input[type="search"]'); e.preventDefault(); if (s) s.focus(); else setFinding(true); }
       else if (e.key.toLowerCase() === "t") void enterTv();
       else if (/^[1-8]$/.test(e.key)) { const b = document.querySelectorAll<HTMLButtonElement>(".nav button")[Number(e.key) - 1]; b?.click(); }
     };
@@ -270,9 +277,10 @@ export function App() {
             <div className="right">
               <span className="live" role="status" title={connected ? "Receiving live updates" : "Reconnecting…"}><span className={`dot ${connected ? "up" : "down"}`} /><span className="live-text">{connected ? "live" : "offline"}</span></span>
               <span className="clock">{new Date(clock).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</span>
+              <button className="btn sm find" onClick={() => setFinding(true)} title="Find any device, VM, disk, page or action (Ctrl K)" aria-label="Find anything"><Icon name="search" size={14} /><span className="find-label">Find</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd></button>
               <ThemeMenu />
               <button className="btn sm" onClick={() => setHelp(true)} title="What this page shows, and keyboard shortcuts">Help</button>
-              <button className="btn sm" onClick={() => void enterTv()} title="Full-screen wall display that stays awake">TV mode</button>
+              <button className="btn sm tv-enter" onClick={() => void enterTv()} title="Full-screen wall display that stays awake">TV mode</button>
               {auth.user ? (
                 <button className="btn sm" onClick={() => go("settings")} title="Account and settings">{auth.user.username} · {auth.user.role}</button>
               ) : (
@@ -314,6 +322,7 @@ export function App() {
           </span>
         </div>
       )}
+      {finding && <Finder onClose={() => setFinding(false)} onTv={() => void enterTv()} onHelp={() => setHelp(true)} />}
       {help && <HelpDialog page={tab} onClose={() => setHelp(false)} />}
       <DialogHost />
       {toast && <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">{toast.msg}{toast.action && <button className="btn sm" style={{ marginLeft: 10 }} onClick={() => { const a = toast.action!; setToast(null); a.run(); }}>{toast.action.label}</button>}</div>}

@@ -2,6 +2,32 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.32.0 — 2026-12-23
+**Find anything**
+- Press Ctrl K (⌘K on a Mac), or *Find* in the top bar, and type part of a name: devices, VMs and containers (also by number or address), storage, disks and drive bays (also by serial number), monitors, links, hostnames, pages, settings, themes. Signed-in operators can also type "start" and a name, or "console". Stopping something is not offered there: that still asks for the name on its own card.
+
+**Network**
+- Every check has a strip that shows when it answered over the last 24 hours, 7 or 14 days, how much of that it answered in percent, how long it was gone, and the same for 30 days. Click a check for its latency over time, with your limit drawn in.
+- New: traffic over time for each link, in and out in one chart, with how much was moved and the peaks.
+- Tiles and panels that have nothing to show are left out. The speed test takes one line while it is switched off.
+
+**Energy: several servers**
+- Fixed: with two servers and no UPS reading, only the first server's electricity was counted. All servers together is a source of its own now, and the automatic choice.
+- Fixed: a server's electricity was divided among the guests of every Proxmox, also ones running on other servers. Each server's power now goes to the guests it runs. Hosts whose power nobody measures are named instead of getting a share.
+- Fixed: the chart always had one empty bar for an hour or day that had not begun.
+- The billing cycle is drawn in full length: what is still to come is outlined at the average of the last days. Each period says how it compares with the one before.
+
+**Charts**
+- Charts are drawn in real pixels, so text and lines have the same size on a phone and on a wide screen; on a large monitor the numbers used to grow with the window. Axes have round numbers and times, a line stops where readings are missing, and the arrow keys read out values.
+- Small lines on tiles no longer blow up tiny movements: a room between 24 and 25 °C looks steady.
+- History choices are grouped, in and out of a link are one chart, and guests are listed by name. 14 days can be shown.
+
+**Device cards**
+- Proxmox: guests that have been off for more than two days are folded away behind one button. Storage rows no longer change places at every refresh.
+- Uptime Kuma: the number a push monitor sends is no longer shown as milliseconds, nor listed among the slowest monitors.
+- iLO: in HBA mode the two columns that only say "OK" and "Unassigned" are gone. Memory modules show their part number.
+- Changing a DNS record, a tunnel address or someone's password now happens in Lumina's own dialog. The password used to be typed in plain sight in a browser box.
+
 ## 1.31.0 — 2026-12-23
 **Fewer, better alerts**
 - Packet loss is judged over five minutes instead of one check of four pings, where a single lost ping already counted as 25%. Replayed on two weeks of real measurements, 155 alerts become 13. Web, port and DNS checks that fail now and then are now reported as that.

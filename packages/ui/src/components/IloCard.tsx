@@ -40,7 +40,7 @@ interface IloData {
   cpu: { count: number | null; model: string | null; health: string | null;
     processors: { socket: string | null; model: string | null; cores: number | null; threads: number | null; maxMHz: number | null; ratedMHz?: number | null; l3KB?: number | null; health: string | null }[] | null };
   memory: { totalGiB: number | null; health: string | null;
-    dimms: { slot: string; sizeGB: number | null; type: string | null; technology: string | null; mhz: number | null; rank: number | null; ecc: string | null; status: string | null }[] | null; mode?: string | null };
+    dimms: { slot: string; sizeGB: number | null; type: string | null; technology: string | null; mhz: number | null; rank: number | null; ecc: string | null; status: string | null; part?: string | null }[] | null; mode?: string | null };
   power: { nowW: number | null; avgW: number | null; minW: number | null; maxW: number | null; capacityW: number | null; intervalMin?: number | null; autoOn?: string | null; redundancy?: string | null };
   supplies: { name: string; model: string | null; serial: string | null; firmware: string | null; inputV: number | null; outputW: number | null; avgW?: number | null; mismatched?: boolean; maxW: number | null; capacityW: number | null; health: string | null; state: string | null }[];
   temperatures: { name: string; celsius: number; criticalC: number | null; context: string | null; health: string | null }[];
@@ -115,7 +115,7 @@ function IloChecklist({ id, s, clock }: { id: string; s: IloSettings; clock: { o
   );
 }
 
-const lifeText = (h: number | null) => (h === null ? "—" : h < 24 * 60 ? `${Math.max(1, Math.round(h / 24))} days` : `${(h / 8766).toFixed(1)} years`);
+const lifeText = (h: number | null) => (h === null ? "—" : h < 24 * 60 ? `${Math.max(1, Math.round(h / 24))} days` : h < 8766 ? `${Math.round(h / 730.5)} months` : `${(h / 8766).toFixed(1)} years`);
 const tbText = (x: number | null) => (x === null ? "—" : x >= 1000 ? `${(x / 1000).toFixed(1)} PB` : `${x.toLocaleString()} TB`);
 const agoText = (t: number) => { const m = Math.round((Date.now() - t) / 60_000); return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
 /** worst first: the drive says it is failing, then many bad sectors or unrecoverable reads, then a few */
@@ -197,7 +197,11 @@ export function IloCard(props: CardProps) {
   const track = useConfirmed(props.instance);
   const locked = props.instance.protected === true;
   /** without the iLO's web pages a drive's state is only known when the iLO gives a reason */
-  const showState = !!d?.storage && (d.storage.webDetail === true || d.storage.drives.some((x) => x.state));
+  // in HBA mode every drive is "OK" and "Unassigned", because the controller only passes them on: two columns that say nothing
+  const passThrough = !!d?.storage && !(d.storage.logical ?? []).length && d.storage.controllers.some((c) => /hba/i.test(c.mode ?? "")) && d.storage.drives.every((x) => !x.state || x.state === "OK");
+  const showState = !!d?.storage && !passThrough && (d.storage.webDetail === true || d.storage.drives.some((x) => x.state));
+  // visitors do not get serial numbers: no column of dashes for them
+  const driveSerials = !!d?.storage?.drives.some((x) => x.serial), supplySerials = !!d?.supplies.some((x) => x.serial);
   const [busy, setBusy] = useState<string | null>(null);
   const notify = useLumina().notify;
 
@@ -394,14 +398,14 @@ export function IloCard(props: CardProps) {
               );
             })()}
             <table>
-              <thead><tr><th></th><th>Bay</th><th>Model</th><th>Serial</th><th>Firmware</th><th className="num">Input</th><th className="num">Output</th><th className="num">Capacity</th></tr></thead>
+              <thead><tr><th></th><th>Bay</th><th>Model</th>{supplySerials && <th>Serial</th>}<th>Firmware</th><th className="num">Input</th><th className="num">Output</th><th className="num">Capacity</th></tr></thead>
               <tbody>
                 {d.supplies.map((s, i) => (
                   <tr key={`${s.name}-${i}`}>
                     <td><span className={`dot ${healthDot(s.health)}`} title={s.state ?? ""} /></td>
                     <td>{s.name}</td>
                     <td>{s.model ?? "—"}</td>
-                    <td className="sub">{s.serial ?? "—"}</td>
+                    {supplySerials && <td className="sub">{s.serial ?? "—"}</td>}
                     <td className="sub">{s.firmware ?? "—"}</td>
                     <td className="num">{s.inputV !== null ? `${s.inputV} V` : "—"}</td>
                     <td className="num">{s.outputW !== null ? `${s.outputW} W` : "—"}{d.supplies.length > 1 && s.outputW !== null && s.outputW <= 10 && Math.max(...d.supplies.map((x) => x.outputW ?? 0)) > 30 ? <span className="sub"> standby</span> : null}</td>
@@ -438,7 +442,7 @@ export function IloCard(props: CardProps) {
                 </table>
               )}
               <table>
-                <thead><tr><th></th><th>Bay</th>{showState && <th>State</th>}{showState && <th>Used as</th>}<th>Model</th><th>Serial</th><th>Type</th><th className="num">Size</th><th className="num">Temp</th><th className="num">Speed</th><th>Firmware</th></tr></thead>
+                <thead><tr><th></th><th>Bay</th>{showState && <th>State</th>}{showState && <th>Used as</th>}<th>Model</th>{driveSerials && <th>Serial</th>}<th>Type</th><th className="num">Size</th><th className="num">Temp</th><th className="num">Speed</th><th>Firmware</th></tr></thead>
                 <tbody>
                   {d.storage.drives.map((x, i) => (
                     <tr key={`${x.serial}-${i}`}>
@@ -447,7 +451,7 @@ export function IloCard(props: CardProps) {
                       {showState && <td style={{ color: x.state === "Failed" ? "var(--bad)" : x.state && x.state !== "OK" ? "var(--warn)" : undefined }}>{x.state ?? "—"}</td>}
                       {showState && <td className="sub">{x.volume ? x.volume : x.role ?? "—"}</td>}
                       <td>{x.model ?? "—"}</td>
-                      <td className="sub">{x.serial ?? "—"}</td>
+                      {driveSerials && <td className="sub">{x.serial ?? "—"}</td>}
                       <td><span className="tag">{[x.media, x.protocol].filter(Boolean).join(" ")}</span></td>
                       <td className="num">{x.capacityGB !== null ? `${x.capacityGB} GB` : "—"}</td>
                       <td className="num">{x.tempC !== null ? `${x.tempC}°C` : "—"}</td>
@@ -494,7 +498,7 @@ export function IloCard(props: CardProps) {
                   {d.memory.dimms.map((m) => (
                     <tr key={m.slot}>
                       <td><span className={`dot ${m.status === "GoodInUse" ? "up" : "pending"}`} /></td>
-                      <td>{m.slot}</td>
+                      <td>{m.slot}{m.part ? <div className="sub">{m.part}</div> : null}</td>
                       <td className="num">{m.sizeGB !== null ? `${m.sizeGB} GB` : "—"}</td>
                       <td>{[m.type, m.technology].filter(Boolean).join(" ")}</td>
                       <td className="num">{m.mhz ? `${m.mhz} MHz` : "—"}</td>

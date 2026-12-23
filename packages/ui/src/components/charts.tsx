@@ -1,31 +1,39 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { api } from "../api";
-import { RemoteView } from "../context";
+import { RemoteView, useLumina } from "../context";
 import { bitrate, mbps } from "../format";
+import { TimePlot, type Line, type Point } from "./plot";
 import { Section } from "./Section";
 import { UnitToggle, useSpeedUnit } from "./UnitToggle";
 
-type Point = [number, number, number, number];
-export const RANGES = ["1h", "6h", "24h", "7d"] as const;
+export const RANGES = ["1h", "6h", "24h", "7d", "14d"] as const;
 export type Range = (typeof RANGES)[number];
+/** how long each range is, and how much time one point of it covers (the server's own steps) */
+export const RANGE_S: Record<Range, { seconds: number; step: number }> = {
+  "1h": { seconds: 3600, step: 60 }, "6h": { seconds: 6 * 3600, step: 300 }, "24h": { seconds: 86400, step: 600 }, "7d": { seconds: 7 * 86400, step: 3600 }, "14d": { seconds: 14 * 86400, step: 7200 },
+};
+export const RANGE_NAME: Record<Range, string> = { "1h": "1 hour", "6h": "6 hours", "24h": "24 hours", "7d": "7 days", "14d": "14 days" };
 
+/** `ready` is false while what is shown still belongs to the previous choice: charts keep their frame and fade instead of jumping. */
 export function useMetrics(instanceId: string, keys: string[], range: Range, refreshMs = 60_000) {
   const [series, setSeries] = useState<Record<string, Point[]>>({});
   const [error, setError] = useState<string | null>(null);
+  const [got, setGot] = useState("");
   const k = keys.join(",");
+  const want = `${instanceId}|${k}|${range}`;
   const remote = useContext(RemoteView);
   useEffect(() => {
     if (!k || remote) return;
     let alive = true;
     const load = () =>
       api.metrics(instanceId, k.split(","), range)
-        .then((r) => alive && (setSeries(r.series), setError(null)))
+        .then((r) => alive && (setSeries(r.series), setGot(want), setError(null)))
         .catch((e) => alive && setError(e instanceof Error ? e.message : String(e)));
     void load();
     const t = setInterval(load, refreshMs);
     return () => { alive = false; clearInterval(t); };
   }, [instanceId, k, range, refreshMs, remote]);
-  return { series, error };
+  return { series, error, ready: got === want };
 }
 
 /** "@bps" values are bits per second and "@mbps" megabits per second; both follow the Mbit/s | MB/s switch. */
@@ -35,7 +43,7 @@ const FIXED: Record<string, Described> = {
   load: { label: "Load", unit: "%" }, battery: { label: "Battery charge", unit: "%" }, runtime: { label: "Runtime remaining", unit: " min" },
   inputV: { label: "Input voltage", unit: " V" }, watts: { label: "Estimated draw", unit: " W" },
   power: { label: "Power draw", unit: " W" }, "temp:max": { label: "Hottest sensor", unit: "°C" }, "temp:inlet": { label: "Inlet temperature", unit: "°C" },
-  "fan:avg": { label: "Average fan speed", unit: "%" }, "drive-temp:max": { label: "Hottest drive", unit: "°C" },
+  "fan:avg": { label: "Average fan speed", unit: "%" }, "fan:max": { label: "Fastest fan", unit: "%" }, "fan:rpm": { label: "Average fan speed", unit: " rpm" }, "drive-temp:max": { label: "Hottest drive", unit: "°C" },
   "guests:running": { label: "Running guests", unit: "" }, "guests:total": { label: "Total guests", unit: "" },
   "monitors:up": { label: "Monitors up", unit: "" }, "monitors:down": { label: "Monitors down", unit: "" }, "response:avg": { label: "Average response", unit: " ms" },
   "tunnels:healthy": { label: "Healthy tunnels", unit: "" }, "tunnels:total": { label: "Total tunnels", unit: "" },
@@ -43,11 +51,13 @@ const FIXED: Record<string, Described> = {
   "speed:down": { label: "Internet download", unit: "@mbps" }, "speed:up": { label: "Internet upload", unit: "@mbps" }, "speed:latency": { label: "Speed test response", unit: " ms" },
   "rtt:avg": { label: "Average latency", unit: " ms" }, "net:up": { label: "Checks up", unit: "" }, "net:down": { label: "Checks down", unit: "" },
   mem: { label: "Memory used", unit: "%" }, cpu: { label: "CPU", unit: "%" },
+  "hostnames:up": { label: "Hostnames up", unit: "" }, "hostnames:total": { label: "Hostnames", unit: "" }, "cert:min-days": { label: "First certificate runs out in", unit: " days" }, "access:denied1h": { label: "Refused logins in an hour", unit: "" }, "devices:online": { label: "Devices online", unit: "" }, "devices:total": { label: "Devices", unit: "" }, "alerts:critical": { label: "Critical alerts", unit: "" }, "alerts:total": { label: "All alerts", unit: "" },
   "clients:wifi": { label: "Wi-Fi clients", unit: "" }, "clients:wired": { label: "Wired clients", unit: "" }, "clients:guest": { label: "Guest clients", unit: "" }, "clients:total": { label: "Clients", unit: "" }, "wan:up": { label: "Internet up (1 = yes)", unit: "" },
 };
 const PREFIXED: [string, string, string][] = [
+  ["gcpu:", "Processor use", " cores"],
   ["cpu:", "CPU", "%"], ["mem:", "Memory", "%"], ["rootfs:", "Root disk", "%"], ["storage:", "Storage", "%"],
-  ["resp:", "Response", " ms"], ["connections:", "Connections", ""],
+  ["resp:", "Response", " ms"], ["connections:", "Connections", ""], ["clients:", "Wi-Fi clients", ""],
 ];
 
 export function describeMetric(key: string): Described {
@@ -67,12 +77,11 @@ export function describeMetric(key: string): Described {
 export function fmt(v: number, unit: string) {
   if (unit === "@bps") return bitrate(v);
   if (unit === "@mbps") return mbps(v);
-  const digits = Math.abs(v) >= 100 || Number.isInteger(v) ? 0 : 1;
+  const a = Math.abs(v), whole = Math.abs(v - Math.round(v)) < 1e-6;
+  // enough digits to tell neighbouring axis values apart (0.25, 1.25), no more
+  const digits = whole || a >= 100 ? 0 : a >= 10 || Math.abs(v * 10 - Math.round(v * 10)) < 1e-6 ? 1 : 2;
   return `${v.toFixed(digits)}${unit}`;
 }
-
-const clock = (t: number, range: Range) =>
-  new Date(t * 1000).toLocaleString([], range === "7d" ? { month: "short", day: "numeric", hour: "2-digit", hourCycle: "h23" } : range === "24h" ? { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** Tiny trend line for a tile. */
 export function Spark({ instanceId, metric, range = "1h", unit = "" }: { instanceId: string; metric: string; range?: Range; unit?: string }) {
@@ -81,10 +90,12 @@ export function Spark({ instanceId, metric, range = "1h", unit = "" }: { instanc
   if (pts.length < 2) return <div className="spark empty" aria-hidden />;
   const vals = pts.map((p) => p[1]);
   const lo = Math.min(...vals), hi = Math.max(...vals);
-  const span = hi - lo || 1;
+  // A room that goes from 24 to 25 °C is steady, and has to look steady: small movements are not blown up to the full height.
+  const calm = { "°C": 6, "%": 10 }[unit] ?? Math.max(Math.abs(hi) * 0.12, 1e-9);
+  const span = Math.max(hi - lo, calm);
   const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1;
   const x = (t: number) => ((t - t0) / (t1 - t0 || 1)) * 100;
-  const y = (v: number) => 28 - ((v - lo) / span) * 24;
+  const y = (v: number) => 28 - ((v - lo + (span - (hi - lo)) / 2) / span) * 24;
   const line = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
   return (
     <svg className="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label={`${describeMetric(metric).label} over the last ${range}`}>
@@ -95,65 +106,20 @@ export function Spark({ instanceId, metric, range = "1h", unit = "" }: { instanc
   );
 }
 
-/** Full chart with axes and a hover read-out. */
-export function MetricChart({ points, unit, range }: { points: Point[]; unit: string; range: Range }) {
-  const ref = useRef<SVGSVGElement>(null);
-  const [hover, setHover] = useState<number | null>(null);
+/** One reading over time, with its lowest and highest as a band. */
+export function MetricChart({ points, unit, range, name = "History", dim }: { points: Point[]; unit: string; range: Range; name?: string; dim?: boolean }) {
   useSpeedUnit();
-  const W = 640, H = 190, L = 78, R = 10, T = 10, B = 24;
+  const now = Math.floor(Date.now() / 1000);
+  const { seconds, step } = RANGE_S[range];
+  // what there is decides the width when it is much younger than the period asked for
+  const first = points[0]?.[0] ?? now;
+  return <TimePlot lines={[{ id: "v", label: name, points }]} format={(v) => fmt(v, unit)} step={step} from={first - (now - seconds) > seconds * 0.5 ? undefined : now - seconds} to={now} dim={dim} label={`${name}, last ${RANGE_NAME[range]}`} />;
+}
 
-  const model = useMemo(() => {
-    if (points.length < 2) return null;
-    const lo = Math.min(...points.map((p) => p[2])), hi = Math.max(...points.map((p) => p[3]));
-    const pad = (hi - lo || 1) * 0.1;
-    // Things that can never be negative (speeds, percentages, counts) should not get an axis that dips below zero.
-    const y0 = lo >= 0 ? Math.max(0, lo - pad) : lo - pad, y1 = hi + pad;
-    const t0 = points[0][0], t1 = points[points.length - 1][0];
-    const x = (t: number) => L + ((t - t0) / (t1 - t0 || 1)) * (W - L - R);
-    const y = (v: number) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
-    return { y0, y1, t0, t1, x, y };
-  }, [points]);
-
-  if (!model) return <div className="empty" style={{ padding: "28px 0" }}>Not enough history yet — a point is recorded every minute.</div>;
-  const { y0, y1, t0, t1, x, y } = model;
-  const line = points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
-  const band = [...points.map((p) => `${x(p[0]).toFixed(1)},${y(p[3]).toFixed(1)}`), ...[...points].reverse().map((p) => `${x(p[0]).toFixed(1)},${y(p[2]).toFixed(1)}`)].join(" ");
-  const ticks = [0, 0.5, 1].map((f) => y0 + (y1 - y0) * f);
-  const h = hover !== null ? points[hover] : null;
-
-  function onMove(e: React.PointerEvent<SVGSVGElement>) {
-    const box = ref.current!.getBoundingClientRect();
-    const t = t0 + (((e.clientX - box.left) / box.width) * W - L) / (W - L - R) * (t1 - t0);
-    let best = 0;
-    for (let i = 1; i < points.length; i++) if (Math.abs(points[i][0] - t) < Math.abs(points[best][0] - t)) best = i;
-    setHover(best);
-  }
-
-  return (
-    <div className="chart">
-      <svg ref={ref} viewBox={`0 0 ${W} ${H}`} onPointerMove={onMove} onPointerLeave={() => setHover(null)} role="img" aria-label="History chart">
-        {ticks.map((v, i) => (
-          <g key={i}>
-            <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="grid-line" />
-            <text x={L - 6} y={y(v) + 3} textAnchor="end" className="axis">{fmt(v, unit)}</text>
-          </g>
-        ))}
-        <text x={L} y={H - 6} className="axis">{clock(t0, range)}</text>
-        <text x={W - R} y={H - 6} textAnchor="end" className="axis">{clock(t1, range)}</text>
-        <polygon points={band} className="chart-band" />
-        <path d={line} className="chart-line" />
-        {h && (
-          <g>
-            <line x1={x(h[0])} x2={x(h[0])} y1={T} y2={H - B} className="chart-cursor" />
-            <circle cx={x(h[0])} cy={y(h[1])} r={4} className="chart-dot" />
-          </g>
-        )}
-      </svg>
-      <div className="chart-readout">
-        {h ? <><b>{fmt(h[1], unit)}</b> <span className="sub">at {clock(h[0], range)} · range {fmt(h[2], unit)} – {fmt(h[3], unit)}</span></> : <span className="sub">Hover the chart for exact values</span>}
-      </div>
-    </div>
-  );
+function PairChart({ lines, unit, range, dim, name }: { lines: Line[]; unit: string; range: Range; dim: boolean; name: string }) {
+  useSpeedUnit();
+  const now = Math.floor(Date.now() / 1000), { seconds, step } = RANGE_S[range], first = lines[0].points[0]?.[0] ?? now;
+  return <TimePlot lines={lines} format={(v) => fmt(v, unit)} step={step} from={first - (now - seconds) > seconds * 0.5 ? undefined : now - seconds} to={now} dim={dim} label={`${name}, last ${RANGE_NAME[range]}`} />;
 }
 
 /** Collapsible per-instance history: pick a metric and a time range. */
@@ -169,6 +135,12 @@ export function HistorySection({ instanceId, prefer }: { instanceId: string; pre
   );
 }
 
+/** The names of a Proxmox's guests: their readings are kept by number. */
+function useGuestNames(instanceId: string): Map<number, string> {
+  const inst = useLumina().instances.find((i) => i.instanceId === instanceId);
+  return new Map((((inst?.data as { guests?: { vmid: number; name: string }[] } | null)?.guests) ?? []).map((g) => [g.vmid, g.name]));
+}
+
 interface BodyProps {
   instanceId: string;
   prefer?: string[];
@@ -178,6 +150,25 @@ interface BodyProps {
   setKey: (k: string) => void;
   range: Range;
   setRange: (r: Range) => void;
+}
+
+/** One thing to look at over time. Two readings that belong together (in and out, down and up) are one choice with two lines. */
+interface Choice { id: string; label: string; group: string; keys: string[]; names?: [string, string] }
+const PAIRS: [RegExp, (m: RegExpExecArray) => Omit<Choice, "keys"> & { names: [string, string] }][] = [
+  [/^if:(.+):(in|out)$/, (m) => ({ id: `if:${m[1]}`, label: m[1], group: "Links", names: ["In", "Out"] })],
+  [/^traffic:(in|out)$/, () => ({ id: "traffic", label: "All links together", group: "Links", names: ["In", "Out"] })],
+  [/^speed:(down|up)$/, () => ({ id: "speed", label: "Internet speed", group: "Overall", names: ["Download", "Upload"] })],
+];
+const GROUPS: [RegExp, string][] = [[/^gcpu:/, "Processor use of guests"], [/^storage:/, "Storage"], [/^(cpu|mem|rootfs):/, "Hosts"], [/^resp:/, "Response time"], [/^rtt:(?!avg)/, "Latency"], [/^loss:/, "Packet loss"], [/^push:/, "Pushed values"], [/^clients:/, "Clients"], [/^connections:/, "Connections"]];
+function choicesOf(keys: string[], nameOf: (k: string) => string): Choice[] {
+  const out = new Map<string, Choice>();
+  for (const k of keys) {
+    const pair = PAIRS.map(([re, make]) => { const m = re.exec(k); return m && make(m); }).find(Boolean);
+    if (pair) { const c = out.get(pair.id) ?? { ...pair, keys: [] }; c.keys = [...c.keys, k].sort((a, b) => Number(/:(out|up)$/.test(a)) - Number(/:(out|up)$/.test(b))); out.set(pair.id, c); continue; }
+    const group = GROUPS.find(([re]) => re.test(k))?.[1] ?? "Overall";
+    out.set(k, { id: k, label: group === "Overall" || group === "Hosts" ? nameOf(k) : nameOf(k).replace(/^[^·]*· /, ""), group, keys: [k] });
+  }
+  return [...out.values()].sort((a, b) => Number(b.group === "Overall") - Number(a.group === "Overall") || a.group.localeCompare(b.group) || a.label.localeCompare(b.label, undefined, { numeric: true }));
 }
 
 function HistoryBody({ instanceId, prefer, keys, setKeys, keyName, setKey, range, setRange }: BodyProps) {
@@ -193,9 +184,15 @@ function HistoryBody({ instanceId, prefer, keys, setKeys, keyName, setKey, range
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instanceId]);
 
-  const { series } = useMetrics(instanceId, keyName ? [keyName] : [], range);
-  const pts = keyName ? series[keyName] ?? [] : [];
-  const unit = keyName ? describeMetric(keyName).unit : "";
+  const guests = useGuestNames(instanceId);
+  const nameOf = (k: string) => { const g = /^gcpu:(\d+)$/.exec(k); return g ? `Processor use · ${guests.get(Number(g[1])) ?? `guest ${g[1]}`}` : describeMetric(k).label; };
+  const choices = choicesOf(keys ?? [], nameOf);
+  const chosen = choices.find((c) => c.id === keyName || c.keys.includes(keyName ?? "")) ?? null;
+  const { series, ready } = useMetrics(instanceId, chosen?.keys ?? [], range);
+  // until the new choice has arrived, the chart that is there stays and fades a little
+  const shown = chosen && chosen.keys.every((k) => series[k]) ? chosen.keys : Object.keys(series);
+  const pts = shown.length ? series[shown[0]] ?? [] : [];
+  const unit = shown.length ? describeMetric(shown[0]).unit : "";
   const vals = pts.map((p) => p[1]);
 
   if (keys === null) return <div className="empty">Loading…</div>;
@@ -203,17 +200,23 @@ function HistoryBody({ instanceId, prefer, keys, setKeys, keyName, setKey, range
 
   return (
     <div style={{ padding: "8px 2px" }}>
-      <div className="chips">
-        {keys.map((k) => (
-          <button key={k} className={`chip ${k === keyName ? "on" : ""}`} onClick={() => setKey(k)}>{describeMetric(k).label}</button>
-        ))}
-      </div>
+      <div className="row" style={{ marginBottom: 10 }}>
+        {choices.length > 8 ? (
+          <select className="field" aria-label="What to show" value={chosen?.id ?? ""} onChange={(e) => setKey(e.target.value)}>
+            {[...new Set(choices.map((c) => c.group))].map((g) => <optgroup key={g} label={g}>{choices.filter((c) => c.group === g).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</optgroup>)}
+          </select>
+        ) : (
+          <div className="chips" style={{ margin: 0 }}>{choices.map((c) => <button key={c.id} className={`chip ${c === chosen ? "on" : ""}`} onClick={() => setKey(c.id)}>{c.label}</button>)}</div>
+        )}
       <div className="seg" role="group" aria-label="Time range">
-        {RANGES.map((r) => <button key={r} className={r === range ? "on" : ""} onClick={() => setRange(r)}>{r}</button>)}
+        {RANGES.map((r) => <button key={r} className={r === range ? "on" : ""} title={`Last ${RANGE_NAME[r]}`} onClick={() => setRange(r)}>{r}</button>)}
       </div>
-      {SPEED_UNITS.has(unit) && <div style={{ display: "flex", justifyContent: "flex-end", margin: "6px 0" }}><UnitToggle /></div>}
-      <MetricChart points={pts} unit={unit} range={range} />
-      {vals.length > 0 && (
+        {SPEED_UNITS.has(unit) && <><span style={{ flex: 1 }} /><UnitToggle /></>}
+      </div>
+      {shown.length === 2 && chosen?.names
+        ? <PairChart lines={shown.map((k, i) => ({ id: k, label: chosen.names![i], points: series[k] ?? [], ...(i ? { tone: "second" as const } : {}) }))} unit={unit} range={range} dim={!ready} name={chosen.label} />
+        : <MetricChart points={pts} unit={unit} range={range} name={shown[0] ? nameOf(shown[0]) : undefined} dim={!ready} />}
+      {vals.length > 0 && shown.length === 1 && (
         <div className="sub" style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 4 }}>
           <span>Now <b>{fmt(vals[vals.length - 1], unit)}</b></span>
           <span>Min <b>{fmt(Math.min(...pts.map((p) => p[2])), unit)}</b></span>

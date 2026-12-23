@@ -182,6 +182,10 @@ The Energy tab turns the power readings Lumina already records into kWh and mone
 
 Periods: today, yesterday, 7 days, 30 days, this billing cycle (with a month-end projection) and last cycle. The monthly fee and tax appear only in billing-cycle views.
 
+**Several servers.** When two or more servers report their power and there is no UPS reading, the automatic source is all of them together ("All servers together" can also be chosen). Each server's electricity is divided among the guests of the Proxmox that runs on it. Which one that is follows from the host name the iLO knows, or else from the names in Lumina: an iLO called "Prox-4" belongs to the node `prox4`. With one server and one Proxmox no names are needed. Guests on a host whose power nobody measures are left out, and the page names that host.
+
+**Comparison.** Each period is compared with the same length of time before it: today with yesterday up to the same hour, a billing cycle with the last one up to the same day. When less than 60% of that earlier time was measured, no comparison is shown.
+
 ## 4d. Watching another Lumina (two sites)
 
 If you run Lumina in more than one place (say, home and an office), one of them can show the other, so you do not need a VPN session just to see whether things are healthy.
@@ -227,6 +231,8 @@ Switching SNMP on (menu names vary by version):
 - **OPNsense:** System → Firmware → Plugins, install `os-net-snmp`; then Services → Net-SNMP: enable, set the community, listen on LAN.
 - **OpenWrt:** `opkg update && opkg install snmpd`, then set the community in `/etc/config/snmpd` (or the LuCI SNMP page) and restart `snmpd`.
 - **Unmanaged switches** have no SNMP. Use ping checks for them, and read the router port they connect to.
+
+**History strip.** The Network page draws each check as a row of ticks, one per 10 minutes (24 hours), hour (7 days) or 2 hours (14 days): short and grey is answered, amber and taller is partly lost, red and full height is mostly lost. *Answered* is 100% minus the average loss; for web, port and DNS checks that is the share of checks that worked, and the time without an answer is written under it. The *30 days* column comes from the daily averages (`GET /api/uptime?days=30`), which are kept for 400 days.
 
 ## 4f. TP-Link Omada
 
@@ -305,7 +311,8 @@ each instance card has a **History** section with a metric picker and 1 h / 6 h 
 - **The Overview** shows at most six tiles (more only if more have a problem). Click a guest, monitor, device or alert to open it. Columns size their text separately, and show "+N more" rather than shrinking below a readable size.
 - **Alerts** can be acknowledged or muted (1 hour, 24 hours, 7 days, or until unmuted), also several at once.
 - **Safety:** stopping a guest, powering a server off and removing a device ask in a dialog that wants the name typed, and the result is followed until the device confirms it. Pausing can be undone from the message it shows.
-- **Keys:** 1-8 switch pages, `/` search, `T` TV mode, `?` help, Esc closes. In TV mode the Exit button appears when the mouse or screen is touched.
+- **Find anything** (Ctrl K or ⌘K, or *Find* in the top bar): devices, guests by name, number, address or tag, storage, disks and drive bays by serial number, memory modules, monitors, checks, links, hostnames, open problems, pages, parts of Settings and themes. Actions appear only when you type their name: `start <guest>` and `console <guest>` for operators. What a visitor cannot see is not found either.
+- **Keys:** Ctrl K finds anything, 1-8 switch pages, `/` searches the page, `T` TV mode, `?` help, Esc closes. In TV mode the Exit button appears when the mouse or screen is touched.
 - Works on phones: the layout stacks and scrolls normally on narrow screens.
 
 ### Several hosts and servers

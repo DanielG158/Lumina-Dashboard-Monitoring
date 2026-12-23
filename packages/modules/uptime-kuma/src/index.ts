@@ -191,9 +191,11 @@ export default defineModule<Config>({
       },
       metrics(d: { monitors: Monitor[]; summary: Record<string, number> }) {
         const m: Record<string, number> = { "monitors:up": d.summary.up, "monitors:down": d.summary.down };
-        const times = d.monitors.filter((x) => x.responseMs !== null && x.status === "up").map((x) => x.responseMs as number);
+        // a push monitor sends whatever number it likes in that field (a temperature, a percentage): that is not a response time
+        const timed = d.monitors.filter((x) => x.type !== "push");
+        const times = timed.filter((x) => x.responseMs !== null && x.status === "up").map((x) => x.responseMs as number);
         if (times.length) m["response:avg"] = times.reduce((a, b) => a + b, 0) / times.length;
-        for (const x of d.monitors.slice(0, 40)) if (x.responseMs !== null) m[`resp:${x.name}`] = x.responseMs;
+        for (const x of timed.slice(0, 40)) if (x.responseMs !== null) m[`resp:${x.name}`] = x.responseMs;
         for (const x of d.monitors.filter((y) => y.type === "push" && y.value !== null).slice(0, 20)) m[`push:${x.name}`] = x.value as number;
         return m;
       },

@@ -51,4 +51,5 @@ export const RANGES: Record<string, { seconds: number; bucket: number }> = {
   "6h": { seconds: 6 * 3600, bucket: 300 },
   "24h": { seconds: 24 * 3600, bucket: 600 },
   "7d": { seconds: 7 * 86400, bucket: 3600 },
+  "14d": { seconds: 14 * 86400, bucket: 7200 },
 };
