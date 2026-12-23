@@ -22,6 +22,7 @@ const pve = await fakePve({
 const PORT = 3971, PW = "correct horse battery";
 const dir = mkdtempSync(join(tmpdir(), "lumina-find-"));
 const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(PORT), LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "error", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_DOWN_AFTER_SECONDS: "0", LUMINA_UI_DIR: ROOT + "/packages/ui/dist" }, stdio: ["ignore", "ignore", "inherit"] });
+process.on("exit", () => child.kill()); // also when a check throws
 const base = `http://127.0.0.1:${PORT}`;
 await until(async () => { try { return (await fetch(`${base}/health`)).ok; } catch { return false; } });
 let cookie = "";

@@ -4,10 +4,10 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import { Server as SocketServer } from "socket.io";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { X509Certificate, createPrivateKey, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import proxmox from "@lumina/module-proxmox";
 import apcupsd from "@lumina/module-apcupsd";
@@ -23,7 +23,7 @@ import uptimeKuma from "@lumina/module-uptime-kuma";
 import { openDb } from "./db.js";
 import { ModuleRegistry } from "./registry.js";
 import { AlertEngine, HABIT_DAYS, muteEntry } from "./alerts.js";
-import { MetricsRecorder, RANGES } from "./metrics.js";
+import { MetricsRecorder, RANGES, clockOffset } from "./metrics.js";
 import { DailyStats, addDays, buildSummary, buildUptime, dayOf } from "./daily.js";
 import { CHANNEL_TYPES, deliver } from "./notify.js";
 import { createNotifier } from "./notifier.js";
@@ -38,9 +38,10 @@ import { EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, form
 import { forecastConditions, forecastStorage, type StorageForecast } from "./forecast.js";
 import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } from "./setup-code.js";
 import { connect as tlsConnect } from "node:tls";
-import { ensureSshKey, parseSshTarget, smartSetup, sourceAddressFor } from "@lumina/sdk";
+import { ensureSshKey, parseSshTarget, smartSetup, sourceAddressFor, type AlertCondition } from "@lumina/sdk";
 import { DEFAULT_CONFIG, applyPendingRestore, dataDir, dbPath, ensureDataDir, envOverrides, loadServerConfig, quarantineConfig, readFileConfig, restartSupported, saveFileConfig } from "./config.js";
 import { createBackup, openBackup, stageRestore, type BackupBundle } from "./backup.js";
+import { DEFAULT_COPIES, beat, copyDue, exposition, listCopies, lookForUpdate, makeCopy, newer, room, selfConditions, stageCopy, vitals, type Beat, type CopySettings, type UpdateInfo } from "./selfcare.js";
 import { EscalationBody, QuietHoursBody, createEscalation, createQuietGate, escalation, quietHours } from "./rules.js";
 import { PUBLIC_PATHS, clientIp, createAuth, parseCookies, registerAuthRoutes, requireRole } from "./auth.js";
 
@@ -50,7 +51,7 @@ const restoredFrom = applyPendingRestore();
 const DB_PATH = dbPath();
 const serverConfig = loadServerConfig();
 const PORT = serverConfig.port;
-const VERSION = process.env.npm_package_version ?? "0.1.0";
+const VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const UI_DIR = resolve(process.env.LUMINA_UI_DIR ?? fileURLToPath(new URL("../../ui/dist", import.meta.url)));
 
 let tls: ReturnType<typeof loadTls> = null;
@@ -66,6 +67,14 @@ const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" }, forceC
 await app.register(rateLimit, { max: 600, timeWindow: "1 minute" });
 
 const store = openDb(DB_PATH);
+{
+  // a nightly copy has no chart history; it is taken along from the database that was in use before
+  const mark = join(dataDir(), "restore", "keep-history");
+  if (existsSync(mark)) {
+    try { if (restoredFrom) store.adoptHistory(join(restoredFrom, "lumina.db")); } catch (err) { console.error("The chart history could not be taken along:", err instanceof Error ? err.message : err); }
+    rmSync(mark, { force: true });
+  }
+}
 
 const muteUntil = () => store.settings.get<Record<string, number>>("muteUntil", {});
 /** `until` is in seconds; null means until someone unmutes it. */
@@ -77,7 +86,7 @@ function setMuteUntil(entry: string, until: number | null) {
 const settings = () => ({
   sessionIdleMinutes: store.settings.get("sessionIdleMinutes", 480),
   alertConfirmPolls: store.settings.get("alertConfirmPolls", 2),
-  metricsRetentionDays: store.settings.get("metricsRetentionDays", 14),
+  metricsRetentionDays: store.settings.get("metricsRetentionDays", 31),
   forecastWarnDays: store.settings.get("forecastWarnDays", 14),
   eventRetentionDays: store.settings.get("eventRetentionDays", 365),
   siteName: store.settings.get<string>("siteName", ""),
@@ -180,6 +189,8 @@ const SITE = "This Lumina";
 const RESERVED_NAMES = new Set(["lumina", "this lumina"]);
 const unreachableNow = new Set<string>();
 let outage = false;
+/** what is wrong with Lumina itself: its disk, its nightly copy, its certificate (looked at once a minute, see careFor) */
+let aboutLumina: AlertCondition[] = [];
 function massOutage(down: number, total: number): boolean {
   return total >= 3 && down >= 3 && down * 2 >= total;
 }
@@ -191,7 +202,7 @@ registry.onPoll = (info) => {
   outage = Date.now() - startedAt >= startupGraceMs && massOutage(unreachableNow.size, enabledIds.length);
   if (outage || engine.forInstance(SITE).length > 0) {
     void engine.evaluate(SITE, {
-      conditions: outage ? [{ key: "network-down", severity: "critical", title: `${unreachableNow.size} of ${enabledIds.length} devices stopped answering at once`, detail: "This Lumina's own network connection is the likely cause (router, switch, cable or VPN). Devices are reported one by one again when it is back." }] : [],
+      conditions: outage ? [...aboutLumina, { key: "network-down", severity: "critical", title: `${unreachableNow.size} of ${enabledIds.length} devices stopped answering at once`, detail: "This Lumina's own network connection is the likely cause (router, switch, cable or VPN). Devices are reported one by one again when it is back." }] : aboutLumina,
       down: false, error: null,
     });
   }
@@ -228,7 +239,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; issues?: { path: (strin
 // Read-only data that anonymous visitors may fetch while public viewing is on. Everything else needs a signed-in account.
 /** requests made with an access token that was created with "full detail" */
 const fullDetail = new WeakSet<FastifyRequest>();
-const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
+const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/metrics$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
 
 app.addHook("onRequest", async (req, reply) => {
   if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
@@ -455,6 +466,7 @@ app.post("/api/instances/:id/actions/:action", { preHandler: operator }, async (
   return { ok: true, result };
 });
 
+let rolledAt = 0;
 app.get("/api/instances/:id/metrics", async (req, reply) => {
   const { id } = req.params as { id: string };
   const q = req.query as { keys?: string; range?: string };
@@ -463,7 +475,9 @@ app.get("/api/instances/:id/metrics", async (req, reply) => {
   const keys = q.keys ? q.keys.split(",").filter(Boolean).slice(0, 40) : store.metrics.keys(id);
   const since = Math.floor(Date.now() / 1000) - range.seconds;
   const series: Record<string, [number, number, number, number][]> = {};
-  for (const k of keys) series[k] = store.metrics.query(id, k, since, range.bucket).map((r) => [r.t, r.v, r.lo, r.hi]);
+  const perDay = range.bucket === 86_400;
+  if (perDay && Date.now() - rolledAt > 10 * 60_000) { rolledAt = Date.now(); store.metrics.rollDays(Math.floor(rolledAt / 1000), clockOffset(siteTz())); } // today so far
+  for (const k of keys) series[k] = (perDay ? store.metrics.days(id, k, since, clockOffset(siteTz())) : store.metrics.query(id, k, since, range.bucket)).map((r) => [r.t, r.v, r.lo, r.hi]);
   return { range: q.range ?? "1h", since, series };
 });
 
@@ -867,6 +881,82 @@ app.post("/api/server/restart", { preHandler: admin }, async (req, reply) => {
 
 const BackupBody = z.object({ passphrase: z.string().min(8).max(200), includeHistory: z.boolean().default(false) });
 
+// ---- Lumina looking after itself -------------------------------------------------------------------------------
+
+const copySettings = (): CopySettings => ({ ...DEFAULT_COPIES, ...store.settings.get<Partial<CopySettings>>("copies", {}) });
+let copyError: string | null = null, copying = false;
+let lastBeat: Beat = { at: null, error: null };
+const updateInfo = () => store.settings.get<UpdateInfo>("updateInfo", { checkedAt: null, latest: null, news: [], error: null });
+
+async function copyNow() {
+  if (copying) return null;
+  copying = true;
+  try { const c = await makeCopy(store, copySettings().keep); copyError = null; return c; }
+  catch (err) { copyError = err instanceof Error ? err.message : String(err); app.log.error({ err }, "copying the database failed"); throw err; }
+  finally { copying = false; }
+}
+async function checkUpdate() { const u = await lookForUpdate(VERSION); store.settings.set("updateInfo", u.error ? { ...updateInfo(), checkedAt: u.checkedAt, error: u.error } : u); return updateInfo(); }
+
+async function careFor() {
+  const s = copySettings(), last = listCopies()[0]?.at ?? null;
+  if (s.enabled && copyDue(last, new Date(), siteTz(), Date.now() - startedAt)) await copyNow().catch(() => undefined);
+  const cert = tls && !tls.generated ? { validTo: Date.parse(new X509Certificate(tls.cert).validTo) } : null;
+  aboutLumina = selfConditions({ disk: room(), copies: { settings: s, last: listCopies()[0]?.at ?? null, error: copyError }, certificate: cert });
+  if (!outage && (aboutLumina.length || engine.forInstance(SITE).length)) await engine.evaluate(SITE, { conditions: aboutLumina, down: false, error: null });
+  // only while the work gets done: devices are being asked, whatever they answer
+  const polled = registry.polled(), working = !polled.length || registry.snapshot().some((i) => i.enabled && i.at !== null && Date.now() - i.at < 15 * 60_000);
+  const url = store.secrets.get<string>("heartbeat");
+  if (url && working) lastBeat = await beat(url);
+  if (store.settings.get("updateCheck", false) && Date.now() - (updateInfo().checkedAt ?? 0) > 86_400_000) await checkUpdate();
+}
+let caring = false;
+const careTimer = setInterval(() => {
+  if (caring) return;
+  caring = true;
+  careFor().catch((err) => app.log.error({ err }, "looking after Lumina itself failed")).finally(() => { caring = false; });
+}, 60_000);
+
+const updateNews = () => { const u = updateInfo(), on = store.settings.get("updateCheck", false); return { enabled: on, checkedAt: u.checkedAt, error: u.error, latest: on && u.latest && newer(u.latest, VERSION) ? u.latest : null, news: on && u.latest && newer(u.latest, VERSION) ? u.news : [] }; };
+app.get("/api/server/care", { preHandler: admin }, async () => {
+  const url = store.secrets.get<string>("heartbeat");
+  return {
+    version: VERSION, startedAt, ...vitals(DB_PATH), copies: { ...copySettings(), list: listCopies(), error: copyError },
+    devices: registry.polled().map(({ readings, ...d }) => ({ ...d, readings: Object.keys(readings).length })),
+    // the address holds a key, so only where it goes is shown
+    heartbeat: { host: url ? new URL(url).host : null, ...lastBeat }, update: updateNews(), waiting: store.outbox.targets().reduce((n, t) => n + store.outbox.waiting(t), 0),
+  };
+});
+app.get("/api/server/update", { preHandler: admin }, async () => updateNews());
+app.put("/api/server/care", { preHandler: admin }, async (req) => {
+  const b = z.object({
+    copies: z.object({ enabled: z.boolean(), keep: z.number().int().min(1).max(60) }).optional(),
+    updateCheck: z.boolean().optional(),
+    /** null: switched off */
+    heartbeat: z.string().trim().url().max(500).regex(/^https?:\/\//, "The address starts with http:// or https://").nullable().optional(),
+  }).parse(req.body);
+  if (b.copies) store.settings.set("copies", b.copies);
+  if (b.updateCheck !== undefined) store.settings.set("updateCheck", b.updateCheck);
+  if (b.heartbeat !== undefined) { store.secrets.set("heartbeat", b.heartbeat); lastBeat = b.heartbeat ? await beat(b.heartbeat) : { at: null, error: null }; }
+  if (b.updateCheck) await checkUpdate();
+  audit(req, "self-care-changed", null, JSON.stringify({ ...b, ...(b.heartbeat ? { heartbeat: new URL(b.heartbeat).host } : {}) }));
+  return { ok: true, heartbeat: lastBeat, update: updateNews() };
+});
+app.post("/api/server/copies", { preHandler: admin }, async (req, reply) => {
+  const c = await copyNow();
+  if (!c) return reply.code(409).send({ error: "A copy is being made already" });
+  audit(req, "safety-copy-made", c.name);
+  return c;
+});
+app.post("/api/server/copies/:name/restore", { preHandler: admin }, async (req) => {
+  const { name } = req.params as { name: string };
+  await stageCopy(name, store.keyHex());
+  audit(req, "restore-staged", name, "a nightly copy; takes effect on restart");
+  return { ok: true, restartRequired: true };
+});
+
+// For Prometheus and Grafana: the latest value of every reading. The same figures as in the charts, so the same people may see it.
+app.get("/api/metrics", async (_req, reply) => reply.type("text/plain; version=0.0.4; charset=utf-8").send(exposition(VERSION, registry.polled(), engine.active())));
+
 app.post("/api/backup", { preHandler: admin }, async (req, reply) => {
   const body = BackupBody.parse(req.body);
   const bundle = await createBackup(store, body.passphrase, body.includeHistory);
@@ -1176,7 +1266,8 @@ const housekeeping = setInterval(() => {
   const now = Math.floor(Date.now() / 1000);
   store.daily.purge(addDays(dayOf(Date.now(), siteTz()), -400));
   store.sessions.purge();
-  store.metrics.purge(now - settings().metricsRetentionDays * day);
+  store.metrics.rollDays(now - 2 * day, clockOffset(siteTz()));
+  store.metrics.purge(now - settings().metricsRetentionDays * day, now - 3 * 365 * day);
   store.audit.purge(now - 365 * day);
   store.events.purge(now - settings().eventRetentionDays * day);
   store.maintenance.purgeOld(now - 30 * day);
@@ -1199,6 +1290,7 @@ async function shutdown() {
   clearInterval(reminderTimer);
   clearInterval(rulesTimer);
   clearInterval(dailyTimer);
+  clearInterval(careTimer);
   if (energyTimer) clearInterval(energyTimer);
   scheduler.stop();
   metrics.flush();
@@ -1235,6 +1327,8 @@ if (tls) {
   app.log.info({ port: PORT, selfSigned: tls.generated }, "serving HTTPS");
 }
 
+// The same for the long charts: days that have not been summarised yet, however long Lumina was off.
+store.metrics.rollDays(store.metrics.hasDays() ? Math.floor(Date.now() / 1000) - 7 * day : 0, clockOffset(siteTz()));
 // Fold the stored power readings into 30-minute slots now (this also backfills history), then keep doing it.
 rollupEnergy(store, 0);
 energyTimer = setInterval(() => {

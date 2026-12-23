@@ -24,6 +24,7 @@ const pve = await fakePve({ guests: [{ vmid: 101, name: "web", status: "running"
 const PORT = 3993, PW = "correct horse battery";
 const dir = mkdtempSync(join(tmpdir(), "lumina-pushui-"));
 const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(PORT), LUMINA_DATA: dir, LUMINA_TLS: "off", LOG_LEVEL: "silent", LUMINA_STARTUP_GRACE_SECONDS: "0", LUMINA_PUSH_HOSTS: svc, LUMINA_UI_DIR: ROOT + "/packages/ui/dist" }, stdio: ["ignore", "ignore", "inherit"] });
+process.on("exit", () => child.kill()); // also when a check throws
 const base = `http://127.0.0.1:${PORT}`;
 await until(async () => { try { return (await fetch(`${base}/health`)).ok; } catch { return false; } });
 const jar = () => ({ cookie: "" });

@@ -650,12 +650,10 @@ body.kiosk .stale-banner .sub { font-size: 0.6em; margin-top: 0.4em; }
 /* =====================================================================================================================
    Narrower screens
    ===================================================================================================================== */
-/* the tabs take their own row when the bar runs out of room */
-@media (max-width: 1320px) {
-  .topbar { row-gap: 0; padding-bottom: 0; }
-  .nav { order: 3; flex: 1 0 100%; margin: 4px -11px 0; }
-  .topbar .right { margin-left: auto; }
-}
+/* the tabs take their own row when the bar runs out of room (measured in App.tsx) */
+.topbar.two { row-gap: 0; padding-bottom: 0; }
+.topbar.two .nav { order: 3; flex: 1 0 100%; margin: 4px -11px 0; }
+.topbar.two .right { margin-left: auto; }
 @media (max-width: 1000px) {
   .cols, .cols.swap { grid-template-columns: minmax(0, 1fr); }
   .app.fit { height: auto; display: block; overflow: visible; padding-bottom: 48px; }
@@ -671,7 +669,7 @@ body.kiosk .stale-banner .sub { font-size: 0.6em; margin-top: 0.4em; }
   .brand small, .clock, .live .live-text { display: none; }
   .topbar { gap: 8px; margin-bottom: 16px; }
   .topbar .right { flex-wrap: wrap; justify-content: flex-end; }
-  .nav { flex-wrap: wrap; overflow: visible; margin: 2px -8px 0; }
+  .nav, .topbar.two .nav { flex-wrap: wrap; overflow: visible; margin: 2px -8px 0; }
   .topbar .right { gap: 6px; }
   .topbar .right .btn { padding: 6px 8px; }
   .nav button { padding: 8px; }
@@ -856,3 +854,14 @@ details[open] > summary::before { transform: rotate(45deg); }
   .subpanel.row > .row-actions { flex: 1 1 100%; }
   .subpanel.row > .row-actions > select { flex: 1 1 100%; }
 }
+
+/* what is new in a later version, as in the changelog */
+.news { border-top: 1px solid var(--border); max-height: 420px; overflow: auto; }
+.news h4 { margin: 14px 0 6px; font-size: 15px; }
+.news p { margin: 0 0 6px; font-size: 13.5px; line-height: 1.5; }
+.news p.item { padding-left: 14px; text-indent: -10px; }
+.news p.item::before { content: "·"; display: inline-block; width: 10px; text-indent: 0; }
+.news code, code.cmd { font-size: 12.5px; }
+code.cmd { padding: 8px 10px; border: 1px solid var(--border); overflow-wrap: anywhere; user-select: all; }
+.field.inline { width: auto; display: inline-block; padding-block: 3px; }
+.tag.new { text-decoration: none; color: var(--accent); border-color: currentColor; margin-left: 6px; }

@@ -318,7 +318,7 @@ function SpeedSettings({ id }: { id: string }) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 
-const RANGE_CHOICE: Range[] = ["1h", "24h", "7d", "14d"];
+const RANGE_CHOICE: Range[] = ["1h", "24h", "7d", "30d", "1y"];
 function RangePick({ value, onPick, ranges = RANGE_CHOICE }: { value: Range; onPick: (r: Range) => void; ranges?: Range[] }) {
   return <div className="seg" role="group" aria-label="Period">{ranges.map((r) => <button key={r} className={r === value ? "on" : ""} onClick={() => onPick(r)}>{RANGE_NAME[r]}</button>)}</div>;
 }
@@ -375,7 +375,7 @@ function AnsweredPanel({ nets }: { nets: InstanceUpdate[] }) {
   useEffect(() => { let alive = true; api.uptime(30).then((r) => alive && setMonth(r.checks)).catch(() => undefined); return () => { alive = false; }; }, []);
   return (
     <section className="panel">
-      <div className="panel-head"><h2>Checks</h2><span className="meta"><RangePick value={range} onPick={setRange} ranges={["24h", "7d", "14d"]} /></span></div>
+      <div className="panel-head"><h2>Checks</h2><span className="meta"><RangePick value={range} onPick={setRange} ranges={["24h", "7d", "30d"]} /></span></div>
       {nets.map((i) => <CheckTable key={i.instanceId} inst={i} range={range} month={month.filter((m) => m.instanceId === i.instanceId)} named={nets.length > 1} />)}
       <div className="strip-legend sub"><span><i className="ok" />answered</span><span><i className="part" />some lost</span><span><i className="gone" />mostly lost</span><span><i className="none" />not checked</span></div>
     </section>

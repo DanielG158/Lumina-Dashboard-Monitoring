@@ -6,13 +6,14 @@ import { TimePlot, type Line, type Point } from "./plot";
 import { Section } from "./Section";
 import { UnitToggle, useSpeedUnit } from "./UnitToggle";
 
-export const RANGES = ["1h", "6h", "24h", "7d", "14d"] as const;
+export const RANGES = ["1h", "6h", "24h", "7d", "30d", "90d", "1y"] as const;
 export type Range = (typeof RANGES)[number];
 /** how long each range is, and how much time one point of it covers (the server's own steps) */
 export const RANGE_S: Record<Range, { seconds: number; step: number }> = {
-  "1h": { seconds: 3600, step: 60 }, "6h": { seconds: 6 * 3600, step: 300 }, "24h": { seconds: 86400, step: 600 }, "7d": { seconds: 7 * 86400, step: 3600 }, "14d": { seconds: 14 * 86400, step: 7200 },
+  "1h": { seconds: 3600, step: 60 }, "6h": { seconds: 6 * 3600, step: 300 }, "24h": { seconds: 86400, step: 600 }, "7d": { seconds: 7 * 86400, step: 3600 }, "30d": { seconds: 30 * 86400, step: 14_400 },
+  "90d": { seconds: 90 * 86400, step: 86_400 }, "1y": { seconds: 365 * 86400, step: 86_400 },
 };
-export const RANGE_NAME: Record<Range, string> = { "1h": "1 hour", "6h": "6 hours", "24h": "24 hours", "7d": "7 days", "14d": "14 days" };
+export const RANGE_NAME: Record<Range, string> = { "1h": "1 hour", "6h": "6 hours", "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", "1y": "year" };
 
 /** `ready` is false while what is shown still belongs to the previous choice: charts keep their frame and fade instead of jumping. */
 export function useMetrics(instanceId: string, keys: string[], range: Range, refreshMs = 60_000) {

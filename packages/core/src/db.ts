@@ -1,3 +1,5 @@
+import { statSync, statfsSync } from "node:fs";
+import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { decrypt, encrypt, isEncrypted, loadKey } from "./crypto.js";
 import type { Notification } from "./notify.js";
@@ -189,13 +191,11 @@ export function openDb(path: string) {
       last_error   TEXT,
       last_sent_at INTEGER
     );
-    CREATE TABLE IF NOT EXISTS metrics (
-      instance_id TEXT NOT NULL,
-      key         TEXT NOT NULL,
-      ts          INTEGER NOT NULL,
-      value       REAL NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS metrics_lookup ON metrics(instance_id, key, ts);
+    -- Chart history: one row per reading and minute. The names are kept once, in "series"; that makes this a quarter of the size it had
+    -- when every row repeated them (table "metrics", moved over by moveHistory below). Finished days are kept much longer, as one row.
+    CREATE TABLE IF NOT EXISTS series (id INTEGER PRIMARY KEY, instance_id TEXT NOT NULL, key TEXT NOT NULL, UNIQUE (instance_id, key));
+    CREATE TABLE IF NOT EXISTS samples (series INTEGER NOT NULL, ts INTEGER NOT NULL, value REAL NOT NULL, PRIMARY KEY (series, ts)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS sample_days (series INTEGER NOT NULL, day INTEGER NOT NULL, avg REAL NOT NULL, min REAL NOT NULL, max REAL NOT NULL, PRIMARY KEY (series, day)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS daily_stats (
       instance_id TEXT NOT NULL,
       key         TEXT NOT NULL,
@@ -281,6 +281,8 @@ export function openDb(path: string) {
     );
   `);
 
+  moveHistory(db, path);
+  shrink(db, path);
   const userCols = (db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name);
   if (!userCols.includes("totp_secret")) db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT");
   if (!userCols.includes("totp_pending")) db.exec("ALTER TABLE users ADD COLUMN totp_pending TEXT");
@@ -351,8 +353,47 @@ export function openDb(path: string) {
 
   const now = () => Math.floor(Date.now() / 1000);
 
+  /** the number a reading's history is kept under */
+  const seriesIds = new Map<string, number>();
+  const known = (instanceId: string, k: string): number => {
+    const name = `${instanceId}\u0000${k}`;
+    let id = seriesIds.get(name);
+    if (id === undefined) {
+      id = (db.prepare("SELECT id FROM series WHERE instance_id = ? AND key = ?").get(instanceId, k) as { id: number } | undefined)?.id;
+      if (id === undefined) return -1;
+      seriesIds.set(name, id);
+    }
+    return id;
+  };
+  const seriesOf = (instanceId: string, k: string): number => {
+    const id = known(instanceId, k);
+    return id >= 0 ? id : Number(db.prepare("INSERT INTO series (instance_id, key) VALUES (?, ?)").run(instanceId, k).lastInsertRowid);
+  };
+  const dropSeries = (instanceId: string) => {
+    for (const { id } of db.prepare("SELECT id FROM series WHERE instance_id = ?").all(instanceId) as { id: number }[]) {
+      db.prepare("DELETE FROM samples WHERE series = ?").run(id);
+      db.prepare("DELETE FROM sample_days WHERE series = ?").run(id);
+    }
+    db.prepare("DELETE FROM series WHERE instance_id = ?").run(instanceId);
+    seriesIds.clear();
+  };
+
   return {
     backup: (dest: string) => db.backup(dest),
+    /** A copy without the minute-by-minute chart history and without sign-ins: a few MB, made in a moment. */
+    smallCopy: (dest: string) => smallCopy(path, dest),
+    /** After a small copy was put back: takes the chart history along from the database that was in use until then. */
+    adoptHistory(from: string) {
+      db.prepare("ATTACH ? AS was").run(from);
+      try {
+        if (!db.prepare("SELECT 1 FROM was.sqlite_master WHERE name = 'samples'").get()) return;
+        db.transaction(() => db.exec(`
+          INSERT OR IGNORE INTO main.series (instance_id, key) SELECT instance_id, key FROM was.series;
+          INSERT OR IGNORE INTO main.samples (series, ts, value) SELECT s.id, o.ts, o.value FROM was.series w JOIN main.series s ON s.instance_id = w.instance_id AND s.key = w.key JOIN was.samples o ON o.series = w.id ORDER BY s.id, o.ts;
+          INSERT OR IGNORE INTO main.sample_days (series, day, avg, min, max) SELECT s.id, o.day, o.avg, o.min, o.max FROM was.series w JOIN main.series s ON s.instance_id = w.instance_id AND s.key = w.key JOIN was.sample_days o ON o.series = w.id;
+        `))();
+      } finally { db.exec("DETACH was"); }
+    },
     keyHex: () => key.toString("hex"),
 
     instances: {
@@ -374,7 +415,7 @@ export function openDb(path: string) {
       list: () => (db.prepare("SELECT * FROM module_instances ORDER BY position, instance_id").all() as RawInstance[]).map(toInstance),
       delete: (id: string) => {
         db.prepare("DELETE FROM module_instances WHERE instance_id = ?").run(id);
-        db.prepare("DELETE FROM metrics WHERE instance_id = ?").run(id);
+        dropSeries(id);
         db.prepare("DELETE FROM daily_stats WHERE instance_id = ?").run(id);
         db.prepare("DELETE FROM module_memory WHERE instance_id = ?").run(id);
       },
@@ -382,7 +423,10 @@ export function openDb(path: string) {
       rename: (from: string, to: string) =>
         db.transaction(() => {
           db.prepare("UPDATE module_instances SET instance_id = ? WHERE instance_id = ?").run(to, from);
-          for (const table of ["metrics", "daily_stats", "module_memory", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
+          dropSeries(to);
+          db.prepare("UPDATE series SET instance_id = ? WHERE instance_id = ?").run(to, from);
+          seriesIds.clear();
+          for (const table of ["daily_stats", "module_memory", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
           for (const metric of ["watts", "power"]) db.prepare("UPDATE energy_buckets SET source_key = ? WHERE source_key = ?").run(`${metric}:${to}`, `${metric}:${from}`);
           for (const m of db.prepare("SELECT id, scope FROM maintenance").all() as { id: number; scope: string }[]) {
             const scope = JSON.parse(m.scope) as string[];
@@ -619,29 +663,47 @@ export function openDb(path: string) {
 
     metrics: {
       insertMany: (rows: { instanceId: string; key: string; ts: number; value: number }[]) => {
-        const ins = db.prepare("INSERT INTO metrics (instance_id, key, ts, value) VALUES (?, ?, ?, ?)");
-        db.transaction(() => rows.forEach((r) => ins.run(r.instanceId, r.key, r.ts, r.value)))();
+        // the same minute twice (Lumina was restarted within it): the two halves are averaged
+        const ins = db.prepare("INSERT INTO samples (series, ts, value) VALUES (?, ?, ?) ON CONFLICT (series, ts) DO UPDATE SET value = (value + excluded.value) / 2");
+        db.transaction(() => rows.forEach((r) => ins.run(seriesOf(r.instanceId, r.key), r.ts, r.value)))();
       },
-      keys: (instanceId: string) =>
-        (db.prepare("SELECT DISTINCT key FROM metrics WHERE instance_id = ? ORDER BY key").all(instanceId) as { key: string }[]).map((r) => r.key),
+      keys: (instanceId: string) => (db.prepare("SELECT key FROM series WHERE instance_id = ? ORDER BY key").all(instanceId) as { key: string }[]).map((r) => r.key),
       query: (instanceId: string, k: string, since: number, bucketSec: number) =>
         db.prepare(
-          `SELECT (CAST(ts AS INTEGER) / CAST(? AS INTEGER)) * CAST(? AS INTEGER) AS t, AVG(value) AS v, MIN(value) AS lo, MAX(value) AS hi
-             FROM metrics WHERE instance_id = ? AND key = ? AND ts >= ? GROUP BY t ORDER BY t`,
-        ).all(bucketSec, bucketSec, instanceId, k, since) as { t: number; v: number; lo: number; hi: number }[],
+          `SELECT (ts / CAST(? AS INTEGER)) * CAST(? AS INTEGER) AS t, AVG(value) AS v, MIN(value) AS lo, MAX(value) AS hi
+             FROM samples WHERE series = ? AND ts >= ? GROUP BY t ORDER BY t`,
+        ).all(bucketSec, bucketSec, known(instanceId, k), Math.floor(since)) as { t: number; v: number; lo: number; hi: number }[],
+      /** one point per day, for long periods; `t` is noon of that day at the place Lumina watches */
+      days: (instanceId: string, k: string, since: number, offsetSec: number) =>
+        db.prepare("SELECT day * 86400 + 43200 - ? AS t, avg AS v, min AS lo, max AS hi FROM sample_days WHERE series = ? AND day >= ? ORDER BY day")
+          .all(offsetSec, known(instanceId, k), Math.floor((since + offsetSec) / 86400)) as { t: number; v: number; lo: number; hi: number }[],
+      /** Folds the samples since a time into one row per day (`offsetSec`: how far the place's clock is ahead of UTC). Safe to repeat. */
+      rollDays: (since: number, offsetSec: number) => {
+        const from = Math.floor((since + offsetSec) / 86400) * 86400 - offsetSec; // whole days only, so a repeated day is not cut short
+        const up = db.prepare("INSERT OR REPLACE INTO sample_days (series, day, avg, min, max) SELECT series, (ts + CAST(? AS INTEGER)) / 86400 AS d, AVG(value), MIN(value), MAX(value) FROM samples WHERE series = ? AND ts >= ? GROUP BY d");
+        db.transaction(() => { for (const { id } of db.prepare("SELECT id FROM series").all() as { id: number }[]) up.run(offsetSec, id, from); })();
+      },
+      hasDays: () => db.prepare("SELECT 1 FROM sample_days LIMIT 1").get() !== undefined,
       aggregate: (instanceId: string, k: string, since: number, bucketSec: number) =>
         db.prepare(
-          `SELECT (CAST(ts AS INTEGER) / CAST(? AS INTEGER)) * CAST(? AS INTEGER) AS t, AVG(value) AS avg, MIN(value) AS min, MAX(value) AS max, COUNT(*) AS n
-             FROM metrics WHERE instance_id = ? AND key = ? AND ts >= ? GROUP BY t ORDER BY t`,
-        ).all(bucketSec, bucketSec, instanceId, k, since) as { t: number; avg: number; min: number; max: number; n: number }[],
-      instancesWithKeyLike: (pattern: string) => (db.prepare("SELECT DISTINCT instance_id FROM metrics WHERE key LIKE ?").all(pattern) as { instance_id: string }[]).map((r) => r.instance_id),
-      instancesWithKey: (k: string) => (db.prepare("SELECT DISTINCT instance_id FROM metrics WHERE key = ?").all(k) as { instance_id: string }[]).map((r) => r.instance_id),
+          `SELECT (ts / CAST(? AS INTEGER)) * CAST(? AS INTEGER) AS t, AVG(value) AS avg, MIN(value) AS min, MAX(value) AS max, COUNT(*) AS n
+             FROM samples WHERE series = ? AND ts >= ? GROUP BY t ORDER BY t`,
+        ).all(bucketSec, bucketSec, known(instanceId, k), Math.floor(since)) as { t: number; avg: number; min: number; max: number; n: number }[],
+      instancesWithKeyLike: (pattern: string) => (db.prepare("SELECT DISTINCT instance_id FROM series WHERE key LIKE ?").all(pattern) as { instance_id: string }[]).map((r) => r.instance_id),
+      instancesWithKey: (k: string) => (db.prepare("SELECT DISTINCT instance_id FROM series WHERE key = ?").all(k) as { instance_id: string }[]).map((r) => r.instance_id),
       keysLike: (instanceId: string, pattern: string) =>
-        (db.prepare("SELECT DISTINCT key FROM metrics WHERE instance_id = ? AND key LIKE ? ORDER BY key").all(instanceId, pattern) as { key: string }[]).map((r) => r.key),
-      purge: (before: number) => db.prepare("DELETE FROM metrics WHERE ts < ?").run(before),
+        (db.prepare("SELECT key FROM series WHERE instance_id = ? AND key LIKE ? ORDER BY key").all(instanceId, pattern) as { key: string }[]).map((r) => r.key),
+      /** removes samples from before one time and day rows from before another, and the names of what is gone altogether */
+      purge: (before: number, daysBefore = 0) => {
+        const old = db.prepare("DELETE FROM samples WHERE series = ? AND ts < ?"), oldDays = db.prepare("DELETE FROM sample_days WHERE series = ? AND day < ?");
+        db.transaction(() => {
+          for (const { id } of db.prepare("SELECT id FROM series").all() as { id: number }[]) { old.run(id, Math.floor(before)); oldDays.run(id, Math.floor(daysBefore / 86400)); }
+          if (db.prepare("DELETE FROM series WHERE NOT EXISTS (SELECT 1 FROM samples WHERE series = series.id) AND NOT EXISTS (SELECT 1 FROM sample_days WHERE series = series.id)").run().changes) seriesIds.clear();
+        })();
+      },
       /** Every stored minute of one metric since a time, oldest first (to build daily summaries from earlier history). */
       since: (instanceId: string, k: string, since: number) =>
-        db.prepare("SELECT ts, value FROM metrics WHERE instance_id = ? AND key = ? AND ts >= ? ORDER BY ts").all(instanceId, k, since) as { ts: number; value: number }[],
+        db.prepare("SELECT ts, value FROM samples WHERE series = ? AND ts >= ? ORDER BY ts").all(known(instanceId, k), Math.floor(since)) as { ts: number; value: number }[],
     },
 
     /** Lowest, average and highest of each reading per day. Rows are merged, so partial days can be added more than once. */
@@ -735,4 +797,60 @@ export function openDb(path: string) {
         db.prepare("SELECT instance_id AS instanceId, vmid, ts, cores FROM energy_guest_buckets WHERE ts >= ? AND ts < ? ORDER BY ts").all(from, to) as { instanceId: string; vmid: number; ts: number; cores: number }[],
     },
   };
+}
+
+/**
+ * Up to 1.33 every sample repeated the names of its device and reading. Moves those rows to the compact tables, once; for a year of
+ * samples that takes some seconds. What was summarised per day before is taken over for the long charts.
+ */
+function moveHistory(db: Database.Database, path: string) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metrics'").get()) return;
+  // Moving needs room for the new tables next to the old one. Without it only the last days are taken along: a shorter chart is better
+  // than a Lumina that does not start.
+  try {
+    const fs = statfsSync(dirname(path));
+    if (fs.bavail * fs.bsize < statSync(path).size) db.prepare("DELETE FROM metrics WHERE ts < ?").run(Math.floor(Date.now() / 1000) - 2 * 86400);
+  } catch { /* in memory, or the system does not say */ }
+  db.transaction(() => {
+    db.exec(`
+      INSERT OR IGNORE INTO series (instance_id, key) SELECT DISTINCT instance_id, key FROM metrics;
+      INSERT OR IGNORE INTO samples (series, ts, value) SELECT s.id, CAST(m.ts AS INTEGER), m.value FROM series s JOIN metrics m ON m.instance_id = s.instance_id AND m.key = s.key ORDER BY s.id, m.ts;
+      INSERT OR IGNORE INTO sample_days (series, day, avg, min, max)
+        SELECT s.id, CAST(julianday(d.day) - julianday('1970-01-01') AS INTEGER), d.sum / d.count, d.min, d.max FROM daily_stats d JOIN series s ON s.instance_id = d.instance_id AND s.key = d.key WHERE d.count > 0;
+      DROP TABLE metrics;
+    `);
+  })();
+}
+
+/** SQLite keeps the room of deleted rows for itself. When most of a large file is such room (after a move or a shorter history), it is given back. */
+function shrink(db: Database.Database, path: string) {
+  const page = db.pragma("page_size", { simple: true }) as number, all = (db.pragma("page_count", { simple: true }) as number) * page, unused = (db.pragma("freelist_count", { simple: true }) as number) * page;
+  if (unused < 10e6 || unused < all / 2) return;
+  try {
+    const fs = statfsSync(dirname(path));
+    if (fs.bavail * fs.bsize < (all - unused) * 3) return;
+    db.exec("VACUUM");
+    db.pragma("wal_checkpoint(TRUNCATE)");
+  } catch { /* it works as it is, only larger */ }
+}
+
+/** Everything except these: they are large, or of no use in a copy. */
+const NOT_COPIED = new Set(["samples", "metrics", "sessions"]);
+function smallCopy(from: string, to: string) {
+  const out = new Database(to);
+  try {
+    out.pragma("journal_mode = DELETE");
+    out.prepare("ATTACH ? AS src").run(from);
+    const parts = out.prepare("SELECT type, name, sql FROM src.sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type = 'index'").all() as { type: string; name: string; sql: string }[];
+    out.transaction(() => {
+      for (const p of parts) {
+        out.exec(p.sql);
+        if (p.type === "table" && !NOT_COPIED.has(p.name)) out.exec(`INSERT INTO main."${p.name}" SELECT * FROM src."${p.name}"`);
+      }
+      if (out.prepare("SELECT 1 FROM src.sqlite_master WHERE name = 'sqlite_sequence'").get()) out.exec("DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM src.sqlite_sequence");
+    })();
+    out.exec("DETACH src");
+    const said = out.pragma("quick_check", { simple: true });
+    if (said !== "ok") throw new Error(`the copy is damaged: ${String(said)}`);
+  } finally { out.close(); }
 }

@@ -192,7 +192,7 @@ check("channel secrets are encrypted at rest", chCfg.startsWith("enc:v1:") && !c
 const pw = db.prepare("select password_hash from users where username='boss'").get().password_hash;
 check("passwords are stored as scrypt hashes", pw.startsWith("scrypt$") && !pw.includes("correct"));
 check("encryption key file has owner-only permissions", (statSync(join(dir, "lumina.key")).mode & 0o777) === 0o600);
-const rows = db.prepare("select count(*) n from metrics where instance_id='UPS'").get().n;
+const rows = db.prepare("select count(*) n from samples join series on series.id = samples.series where instance_id='UPS'").get().n;
 check("metrics were flushed to disk on shutdown", rows > 0, `${rows} rows`);
 const ev = db.prepare("select state, count(*) n from events group by state").all();
 console.log("events:", JSON.stringify(ev));

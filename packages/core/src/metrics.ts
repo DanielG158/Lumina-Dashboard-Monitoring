@@ -52,4 +52,17 @@ export const RANGES: Record<string, { seconds: number; bucket: number }> = {
   "24h": { seconds: 24 * 3600, bucket: 600 },
   "7d": { seconds: 7 * 86400, bucket: 3600 },
   "14d": { seconds: 14 * 86400, bucket: 7200 },
+  "30d": { seconds: 30 * 86400, bucket: 14_400 },
+  // one point per day, from the rows that are kept after the minutes are gone
+  "90d": { seconds: 90 * 86400, bucket: 86_400 },
+  "1y": { seconds: 365 * 86400, bucket: 86_400 },
 };
+
+/** How far the clock at a place is ahead of UTC right now, in seconds. */
+export function clockOffset(tz: string | null, nowMs = Date.now()): number {
+  if (!tz) return -new Date(nowMs).getTimezoneOffset() * 60;
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(nowMs).map((x) => [x.type, Number(x.value)]));
+    return Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(nowMs / 1000) * 1000) / 1000);
+  } catch { return -new Date(nowMs).getTimezoneOffset() * 60; }
+}

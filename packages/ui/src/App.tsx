@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { useSpeedUnit } from "./components/UnitToggle";
 import { api, type AlertsPayload, type AuthStatus, type InstanceUpdate, type MaintenanceStatus, type ModuleInfo } from "./api";
@@ -177,6 +177,9 @@ export function App() {
     return () => { document.body.classList.remove("kiosk"); void lock?.release().catch(() => undefined); };
   }, [tab]);
   useEffect(() => { const n = sortOut(alerts.active).problem.length; document.title = n ? `(${n}) Lumina` : "Lumina"; if (loaded.alerts === "ok") badge(n); }, [alerts.active, loaded.alerts]);
+  // for admins, and only when they switched the daily look on
+  const [newer, setNewer] = useState<string | null>(null);
+  useEffect(() => { if (!can.admin) { setNewer(null); return; } const look = () => void api.update().then((u) => setNewer(u.latest)).catch(() => undefined); look(); const t = setInterval(look, 3 * 3_600_000); return () => clearInterval(t); }, [can.admin]);
   useEffect(() => { if (identity) void keepUp().catch(() => undefined); }, [identity]);
 
   const go = useCallback((t: string, keepScroll = false) => {
@@ -242,6 +245,24 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
+  // The menu gets a row of its own when it does not fit next to the rest. How much there is differs per person (an admin has more
+  // pages) and per site (a name, a count, a newer version), so it is measured instead of guessed from the width of the screen.
+  const bar = useRef<HTMLElement>(null);
+  const [twoRows, setTwoRows] = useState(false);
+  const measure = useCallback(() => {
+    const el = bar.current;
+    if (!el || el.children.length < 3) return;
+    const [brand, nav, right] = [...el.children] as HTMLElement[];
+    const menu = [...nav.children].reduce((w, c) => w + (c as HTMLElement).offsetWidth + 2, 0);
+    setTwoRows(brand.offsetWidth + menu + right.offsetWidth + 60 > el.clientWidth);
+  }, []);
+  useLayoutEffect(measure); // after every change of what is in it
+  useEffect(() => {
+    window.addEventListener("resize", measure);
+    void document.fonts?.ready.then(measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [measure]);
+
   if (!auth) return <div className="authscreen"><div className="sub">Loading…</div></div>;
   if (auth.setupRequired && !auth.openAccess) return <><SetupScreen codeRequired={auth.setupCodeRequired} onDone={async () => { await reloadAuth(); }} /><DialogHost /></>;
   if (!auth.publicView && !auth.user && !auth.openAccess) {
@@ -263,8 +284,8 @@ export function App() {
         <ErrorBoundary what="The wall display"><Overview kiosk onExit={() => void exitTv()} /></ErrorBoundary>
       ) : (
         <div className={`app ${tab === "overview" ? "fit" : ""}`}>
-          <header className="topbar">
-            <div className="brand"><LuminaMark size={28} />Lumina<span className="version" title={`Lumina version ${__LUMINA_VERSION__}`}>v{__LUMINA_VERSION__}</span>{auth.siteName ? <small>{auth.siteName}</small> : null}</div>
+          <header className={twoRows ? "topbar two" : "topbar"} ref={bar}>
+            <div className="brand"><LuminaMark size={28} />Lumina<span className="version" title={`Lumina version ${__LUMINA_VERSION__}`}>v{__LUMINA_VERSION__}</span>{newer && <a className="tag new" href="#/settings/care" title="See what is new and how to update">{newer} available</a>}{auth.siteName ? <small>{auth.siteName}</small> : null}</div>
             <nav className="nav" aria-label="Sections">
               {tabs.map(([id, label]) => (
                 <button key={id} className={tab === id ? "on" : ""} onClick={() => go(id)}>

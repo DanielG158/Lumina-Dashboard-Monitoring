@@ -2,6 +2,25 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.34.0 — 2026-12-23
+**Lumina looks after itself**
+- **Nightly copies.** Lumina copies its own database every night (settings, devices, accounts, alerts, energy; a few MB) and keeps the last 14. Settings → Backup and restore has *Go back to this* for when something was changed or deleted by mistake; the charts keep their history.
+- **Sign of life.** When the machine Lumina runs on is off, Lumina cannot say so. Under Settings → Lumina itself it can call an address every minute, and a push monitor of Uptime Kuma or healthchecks.io tells you when the calls stop.
+- **How it is doing.** The same page shows memory, processor, database and disk, and how long each device takes to answer. Lumina warns when its disk fills up, when its copies fail, and before its own certificate expires.
+- **New versions.** Optional and off by default: a look once a day at the project page, with what is new and the command to update.
+
+**A year of charts**
+- History can be shown for 30 days, 90 days and a year. The minutes are kept for 31 days instead of 14, one point per day for three years.
+- The database is about a quarter of its former size, and charts load up to five times faster. The history is converted once at the first start, which takes a few seconds.
+
+**For Prometheus and Grafana**
+- `/api/metrics` gives the latest value of every reading, with an access token when public viewing is off.
+
+**Fixed**
+- Between about 1320 and 1650 pixels wide, the menu of a signed-in admin hid its last pages without a sign. It gets a row of its own now whenever it does not fit.
+- Settings → Server and HTTPS always said version 0.1.0.
+- Making a backup without chart history no longer holds up Lumina for some seconds.
+
 ## 1.33.0 — 2026-12-23
 **Alerts on your phone, without another app**
 - Settings → Notifications has *On this phone or browser*: one button, and alerts arrive on that device like those of any other app, also when Lumina is closed. *I know* on the notification acknowledges the problem. Everyone with an account can do it for their own devices and choose what they get.

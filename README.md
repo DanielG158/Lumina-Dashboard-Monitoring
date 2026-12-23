@@ -266,13 +266,30 @@ If you lose the admin password, run `sudo -u lumina LUMINA_DATA=/var/lib/lumina 
 
 **Settings → Backup and restore**: choose a passphrase and download the file. It holds your instances, credentials, users, notification channels, settings and the encryption key, encrypted with that passphrase. On a new installation choose **Restore from backup** on the first screen. Everything lives in `/var/lib/lumina`; the only thing you need to keep safe besides the backup file is the passphrase.
 
+**Nightly copies.** Lumina also copies its own database every night (without the minute-by-minute chart history) and keeps the last 14 on the same machine. *Go back to this* puts one back, for when something was changed or deleted by mistake; the charts keep their history. This does not replace a backup file somewhere else.
+
+## Who watches Lumina?
+
+**Settings → Lumina itself** shows how Lumina is doing (memory, database, disk, how long each device takes to answer). It cannot tell you that its own machine is off, so give it an address to call every minute under *Sign of life*: a **push monitor** in Uptime Kuma, best on another machine, or a free check at healthchecks.io. That service tells you when the calls stop. Two Luminas that watch each other do the same.
+
+**Grafana and Prometheus.** `https://<lumina>/api/metrics` gives the latest value of every reading. With public viewing off, make an access token (Settings → Access tokens) and use it as the bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: lumina
+    metrics_path: /api/metrics
+    scheme: https
+    authorization: { credentials: lum_... }
+    static_configs: [{ targets: ["lumina.example.com"] }]
+```
+
 ## HTTPS and certificates
 
 The installer creates a self-signed certificate, so the browser warns on the first visit. Under **Settings → Server and HTTPS** you can paste your own certificate and key, change the ports, or switch to plain HTTP. If you use Cloudflare Tunnel or a reverse proxy, point it at Lumina and let it provide the trusted certificate.
 
 ## Updating
 
-Run the install command again. Your data stays. To update from a copy of the repository: `sudo ./install.sh`.
+Run the install command again. Your data stays. Settings → Lumina itself can look once a day whether there is a newer version (off by default) and shows what is new. To update from a copy of the repository: `sudo ./install.sh`.
 
 ## If something does not work
 
@@ -303,7 +320,7 @@ Lumina is a TypeScript monorepo: `packages/core` (Fastify, Socket.io, SQLite), `
 
 Lumina is young, and was written for and tested on a homelab and a small office. Proxmox, iLO 4 and iLO 5, apcupsd, Uptime Kuma, an OpenWrt router over SNMP and watching another Lumina run daily against real hardware, and drive health behind RAID has been read from real HPE Smart Array P440ar and P408i-a controllers. These have only been tested against automated fakes or briefly: **the Network checks, other SNMP routers and switches, HPE iLO (SNMP), TP-Link Omada and TP-Link Archer modules, drive health behind Dell PERC or LSI MegaRAID controllers, the Cloudflare module (only its tunnel part has run against a real account) and the Docker image**, and the scheduled actions and power buttons have never been run against real devices. Please read [the security notes](docs/security-assessment.md) before exposing it beyond your home network, and open an issue if something does not work.
 
-Not built yet: NUT support, LDAP sign-in, a mobile app, auto-update, device discovery.
+Not built yet: NUT support, LDAP sign-in, automatic updates, device discovery.
 
 ## License
 

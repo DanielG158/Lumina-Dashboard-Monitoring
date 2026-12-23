@@ -241,7 +241,7 @@ Switching SNMP on (menu names vary by version):
 - **OpenWrt:** `opkg update && opkg install snmpd`, then set the community in `/etc/config/snmpd` (or the LuCI SNMP page) and restart `snmpd`.
 - **Unmanaged switches** have no SNMP. Use ping checks for them, and read the router port they connect to.
 
-**History strip.** The Network page draws each check as a row of ticks, one per 10 minutes (24 hours), hour (7 days) or 2 hours (14 days): short and grey is answered, amber and taller is partly lost, red and full height is mostly lost. *Answered* is 100% minus the average loss; for web, port and DNS checks that is the share of checks that worked, and the time without an answer is written under it. The *30 days* column comes from the daily averages (`GET /api/uptime?days=30`), which are kept for 400 days.
+**History strip.** The Network page draws each check as a row of ticks, one per 10 minutes (24 hours), hour (7 days) or 4 hours (30 days): short and grey is answered, amber and taller is partly lost, red and full height is mostly lost. *Answered* is 100% minus the average loss; for web, port and DNS checks that is the share of checks that worked, and the time without an answer is written under it. The *30 days* column comes from the daily averages (`GET /api/uptime?days=30`), which are kept for 400 days.
 
 ## 4f. TP-Link Omada
 
@@ -279,8 +279,10 @@ The `cloudflare` module talks to the Cloudflare API with one API token. Each par
 
 ## 5. History (charts)
 
-One averaged sample per minute per metric is stored in SQLite and kept for 14 days (adjustable). Overview tiles show a trend line;
-each instance card has a **History** section with a metric picker and 1 h / 6 h / 24 h / 7 d ranges, a hover read-out, and min / average / max.
+One averaged sample per minute per metric is stored in SQLite and kept for 31 days (adjustable). Every hour the days are also folded into one row each (average, lowest, highest, by the clock of the time zone on the Energy page), and these are kept for three years. Overview tiles show a trend line;
+each instance card has a **History** section with a metric picker and 1 h / 6 h / 24 h / 7 d / 30 d / 90 d / 1 y ranges (the last two draw one point per day), a hover read-out, and min / average / max.
+
+Storage: the table `series` has one row per reading with its device and name, `samples` holds series, minute and value, `sample_days` the days. Versions up to 1.33 repeated the names in every row (`metrics`); the first start of 1.34 converts that once (about 6 seconds for 1.8 million samples, 161 MB to 37 MB). If the disk has no room for the conversion, only the last two days are taken along.
 
 ## 6. Access and security model
 
@@ -384,6 +386,18 @@ systemctl restart lumina
 sudo -u lumina LUMINA_DATA=/var/lib/lumina node /opt/lumina/scripts/reset-password.mjs admin   # lost password
 ```
 
+### Lumina itself
+
+Settings, Lumina itself (admins):
+
+- **Vitals.** Memory, processor use since the last look, database size, room on the disk of the data folder, and per device how long the last check took and usually takes.
+- **Own alerts**, on the pseudo-device "This Lumina": `self-disk` (less than 10% and 1.5 GB left: warning; less than 3% or 300 MB: critical), `self-copy` (no good nightly copy for 40 hours), `self-certificate` (an uploaded certificate that expires within 14 days; 3 days: critical). They go out like any other alert.
+- **Nightly copies.** From 03:00 in the site's time zone, once a day; after a night that Lumina was off, ten minutes after it is back. Files are `<data>/backups/nightly/lumina-<time>.db.gz`, readable by Lumina's user only. Left out are chart samples and sign-ins; passwords and tokens stay encrypted with the key next to the live database, so a copy is of use on this machine only. *Go back to this* stages the copy, restarts, keeps the database of now under `<data>/backups/before-restore-<time>/` and takes the chart history along from it.
+- **Sign of life.** A GET to the given address every minute, as long as devices are being asked (whatever they answer). The address is stored encrypted and only its host is shown.
+- **New versions.** Off by default. Once a day Lumina reads `package.json` and, when the version there is newer, `CHANGELOG.md` from the project page (`LUMINA_UPDATE_URL` points it elsewhere). Nothing about the installation is sent. Updating stays a command you run.
+
+`GET /api/metrics` is the text format of Prometheus: `lumina_device_up`, `lumina_poll_seconds`, `lumina_alerts{severity}` and `lumina_reading{device,module,reading}`. It shows what the charts show, so the same people may read it.
+
 ## 9. Configuration reference
 
 Most settings are in the UI. Environment variables (e.g. in a systemd drop-in) override the file and lock that field in the UI.
@@ -403,9 +417,12 @@ Most settings are in the UI. Environment variables (e.g. in a systemd drop-in) o
 | `LUMINA_TRUST_PROXY` | `1` to trust forwarded client addresses (behind a reverse proxy or tunnel) | off |
 | `LUMINA_RESTART` | `1` if something restarts Lumina when it exits (enables the Restart button) | set by systemd |
 | `LUMINA_STARTUP_GRACE_SECONDS` | After a boot, how long nothing is called "unreachable" (the network may not be up yet). 0 switches it off | 120 when the machine booted less than 10 minutes ago, otherwise 0 |
+| `LUMINA_DOWN_AFTER_SECONDS` | A device counts as unreachable after 3 failed polls that together span this long | 60 |
+| `LUMINA_RETRY_SECONDS` | First wait before a message that could not be delivered is tried again | 30 |
+| `LUMINA_PUSH_HOSTS` | Extra push services for browser notifications, separated by commas | none |
 | `LOG_LEVEL` | `info`, `warn`, `debug` | `info` |
 
-Settings stored in the database (Settings, General): public viewing (on), sign-in timeout (480 min), alert confirmation (2 polls), history length (14 days), storage-forecast warning (14 days). Electricity settings are stored separately (Energy, Prices and settings).
+Settings stored in the database (Settings, General): public viewing (on), sign-in timeout (480 min), alert confirmation (2 polls), history length (31 days), storage-forecast warning (14 days). Electricity settings are stored separately (Energy, Prices and settings).
 
 ## 10. API reference
 
@@ -443,6 +460,10 @@ State-changing requests must be same-origin JSON.
 | `GET`/`PUT /api/settings` | admin | General settings |
 | `GET`/`PUT /api/server`, `POST /api/server/certificate`, `/restart` | admin | Ports, HTTPS, certificate, restart |
 | `POST /api/backup`, `/api/restore` | admin | Backup and restore |
+| `GET`/`PUT /api/server/care`, `POST /api/server/copies`, `POST /api/server/copies/:name/restore`, `GET /api/server/update` | admin | Lumina itself: vitals, nightly copies, sign of life, new versions |
+| `GET /api/metrics` | anon | Latest value of every reading, for Prometheus |
+| `GET /api/uptime?days=` | anon | How often each network check answered, per day |
+| `GET /api/alerts/noisy?days=` | anon | The alerts that come up most often |
 | `POST /api/probe-fingerprint` | admin | Read a device's certificate fingerprint |
 | `GET /api/audit` | admin | Audit log |
 
@@ -474,6 +495,7 @@ The tests live in `tests/` and run with `pnpm test` (everything, needs Chromium)
 - **api.test.mjs:** sign-in and roles, instance add/edit/remove, poll-rate limits, notifications arriving at a webhook, alerts firing and resolving, unreachable detection, metrics, lockout, public-viewing switch, audit log, encryption at rest.
 - **push.test.mjs, push-ui.test.mjs:** encryption against the example in RFC 8291, who may see and change which device, only real push services, and in a real browser: turning it on, a delivered notification, acknowledging from it, the offline page.
 - **outbox.test.mjs:** messages during an outage, across a restart and in quiet hours. **http.test.mjs:** kept-open connections that were closed meanwhile.
+- **history.test.mjs:** the compact chart storage, converting the old one, days by the local clock. **selfcare.test.mjs, selfcare-ui.test.mjs:** nightly copies and going back to one, own alerts, sign of life, new versions, Prometheus.
 - **features.test.mjs:** maintenance windows, scheduled actions, backup freshness, storage forecast, and the energy engine (tariffs, gap filling, billing cycles, calibration, custom date ranges).
 - **guest-cost.test.mjs:** how the server's electricity is split between guests, with hand-calculated answers.
 - **security.test.mjs:** setup code, a permission matrix over every API route, cross-site posts, injection payloads, size limits, error leakage, headers, redaction over HTTP and WebSocket, an XSS payload rendered in a real browser, file permissions, no secrets in logs.

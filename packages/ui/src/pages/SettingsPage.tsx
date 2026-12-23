@@ -7,8 +7,9 @@ import { okToLeave } from "../unsaved";
 import { HoldButton } from "../components/HoldButton";
 import { PushDevices } from "../components/PushDevices";
 import { useLumina } from "../context";
+import { CarePanel, NightlyCopies } from "./CarePanel";
 
-type Section = "general" | "server" | "notifications" | "users" | "tokens" | "backup" | "account";
+type Section = "general" | "server" | "care" | "notifications" | "users" | "tokens" | "backup" | "account";
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function Field({ label, help, children }: { label: string; help?: string; children: React.ReactNode }) {
@@ -40,7 +41,7 @@ function General() {
       <Field label="Alert confirmation (polls)" help="A problem must be seen this many times in a row before an alert is raised. Higher means fewer false alarms but slower alerts.">
         <input className="field" type="number" min={1} max={10} value={s.alertConfirmPolls} onChange={num("alertConfirmPolls")} />
       </Field>
-      <Field label="Keep history for (days)" help="Charts use this history. Longer uses more disk.">
+      <Field label="Keep history for (days)" help="Minute by minute, for the charts up to 30 days. For longer views one point per day is kept for three years, whatever you choose here.">
         <input className="field" type="number" min={1} max={365} value={s.metricsRetentionDays} onChange={num("metricsRetentionDays")} />
       </Field>
       <Field label="Name shown next to the logo (optional)" help="For example the name of the site this Lumina watches (Office, Home). Leave it empty to show just Lumina.">
@@ -438,6 +439,7 @@ function Backup() {
   return (
     <div className="stack" style={{ maxWidth: 640 }}>
       <div className="hint">A backup is one file holding your devices, credentials, users, notification channels and settings, encrypted with a passphrase you choose. To move Lumina to another machine: install it there, open the page, choose “Restore from backup”, and pick this file.</div>
+      <NightlyCopies />
       <div className="panel stack">
         <h3 style={{ margin: 0 }}>Download a backup</h3>
         <Field label="Passphrase" help="At least 8 characters. You need it to restore, and it can't be recovered."><input className="field" type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} /></Field>
@@ -553,7 +555,7 @@ function Account() {
 export function SettingsPage() {
   const L = useLumina();
   const sections: [Section, string][] = L.can.admin
-    ? [["general", "General"], ["server", "Server & HTTPS"], ["notifications", "Notifications"], ["users", "Users"], ["tokens", "Access tokens"], ["backup", "Backup & restore"], ["account", "My account"]]
+    ? [["general", "General"], ["server", "Server & HTTPS"], ["care", "Lumina itself"], ["notifications", "Notifications"], ["users", "Users"], ["tokens", "Access tokens"], ["backup", "Backup & restore"], ["account", "My account"]]
     : [["notifications", "Notifications"], ["account", "My account"]];
   const fromUrl = () => sections.find(([id]) => id === location.hash.split("/")[2])?.[0] ?? sections[0][0];
   const [section, setSectionState] = useState<Section>(fromUrl);
@@ -569,6 +571,7 @@ export function SettingsPage() {
       <section className="panel">
         {section === "general" && <General />}
         {section === "server" && <Server />}
+        {section === "care" && <CarePanel />}
         {section === "notifications" && <div className="stack" style={{ maxWidth: 760, gap: 28 }}><PushDevices />{L.can.admin && <Notifications />}</div>}
         {section === "users" && <Users />}
         {section === "tokens" && <Tokens />}

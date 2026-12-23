@@ -43,9 +43,17 @@ export function niceTicks(lo: number, hi: number, count = 4): number[] {
 const tickText = (format: (v: number) => string) => (v: number) => (v === 0 ? "0" : format(v).replace(/(\.\d*?)0+(?=\D|$)/, "$1").replace(/\.(?=\D|$)/, ""));
 
 const STEPS = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 2 * 86400, 7 * 86400, 14 * 86400, 30 * 86400];
-/** Times worth printing under the axis: whole hours or days in local time, as many as fit. */
+/** Times worth printing under the axis: whole hours or days in local time, or the start of months, as many as fit. */
 export function timeTicks(t0: number, t1: number, width: number): { t: number; label: string }[] {
   const span = Math.max(1, t1 - t0);
+  if (span > 100 * 86400) {
+    const every = [1, 2, 3, 6].find((m) => (width / span) * m * 30 * 86400 >= 62) ?? 6;
+    const d = new Date(t0 * 1000), months: { t: number; label: string }[] = [];
+    for (let m = new Date(d.getFullYear(), d.getMonth() + 1, 1); m.getTime() / 1000 <= t1; m = new Date(m.getFullYear(), m.getMonth() + every, 1)) {
+      months.push({ t: m.getTime() / 1000, label: m.toLocaleDateString([], m.getMonth() === 0 || !months.length ? { month: "short", year: "numeric" } : { month: "short" }) });
+    }
+    return months;
+  }
   const step = STEPS.find((s) => (width / span) * s >= 78) ?? STEPS[STEPS.length - 1];
   const zone = (t: number) => -new Date(t * 1000).getTimezoneOffset() * 60;
   const out: { t: number; label: string }[] = [];
@@ -67,7 +75,8 @@ function segments(points: Point[], gap: number): Point[][] {
   return out;
 }
 
-const when = (t: number, long: boolean) => new Date(t * 1000).toLocaleString([], { ...(long ? { weekday: "short", day: "numeric", month: "short" } : {}), hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/** a point that stands for a whole day is named by its day, not by a time in the middle of it */
+const when = (t: number, long: boolean, step: number) => step >= 86_400 ? new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : new Date(t * 1000).toLocaleString([], { ...(long ? { weekday: "short", day: "numeric", month: "short" } : {}), hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 interface TimePlotProps {
   lines: Line[];
@@ -121,7 +130,7 @@ export function TimePlot({ lines, format, step, height = 210, limit, label, from
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines, W, H, limit?.value, from, to, max, format]);
 
-  if (all.length < 2) return <div ref={box} className="empty" style={{ padding: "28px 0" }}>Not enough history yet. A point is recorded every minute.</div>;
+  if (all.length < 2) return <div ref={box} className="empty" style={{ padding: "28px 0" }}>{step >= 86_400 ? "Not enough history yet. This view gets one point a day." : "Not enough history yet. A point is recorded every minute."}</div>;
 
   const pick = (e: PointerEvent<SVGSVGElement>) => {
     if (!m) return;
@@ -165,7 +174,7 @@ export function TimePlot({ lines, format, step, height = 210, limit, label, from
       <span id={hint} className="sr-only">Use the left and right arrow keys to read single values.</span>
       {m && t !== null && (
         <Tip x={tx} width={W} top={lines.length > 1 ? 26 : 0}>
-          <div className="sub">{when(t, long)}</div>
+          <div className="sub">{when(t, long, step)}</div>
           {rows.map(({ l, p }) => <div key={l.id} className="tip-row">{lines.length > 1 && <i className={`key ${tone(l)}`} />}<b>{p ? format(p[1]) : "no reading"}</b>{lines.length > 1 && <span className="sub">{l.label}</span>}</div>)}
           {lines.length === 1 && rows[0]?.p && rows[0].p[3] > rows[0].p[2] && <div className="sub">{format(rows[0].p[2])} to {format(rows[0].p[3])}</div>}
         </Tip>

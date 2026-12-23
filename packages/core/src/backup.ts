@@ -22,12 +22,7 @@ const kdf = (pass: string, salt: Buffer) =>
 export async function createBackup(store: Store, passphrase: string, includeHistory: boolean): Promise<BackupBundle> {
   const tmp = join(tmpdir(), `lumina-backup-${randomBytes(6).toString("hex")}.db`);
   try {
-    await store.backup(tmp);
-    if (!includeHistory) {
-      const copy = new Database(tmp);
-      copy.exec("DELETE FROM metrics; DELETE FROM sessions; VACUUM;");
-      copy.close();
-    }
+    if (includeHistory) await store.backup(tmp); else store.smallCopy(tmp);
     const plain = JSON.stringify({ db: readFileSync(tmp).toString("base64"), key: store.keyHex() });
     const salt = randomBytes(16);
     const iv = randomBytes(12);

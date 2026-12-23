@@ -60,6 +60,10 @@ interface RunningInstance {
   failingSince: number | null;
   at: number | null;
   okAt: number | null;
+  /** how long the last check took, and usually takes (ms) */
+  tookMs: number | null;
+  usualMs: number | null;
+  latest: Record<string, number>;
 }
 
 interface Meta {
@@ -173,6 +177,9 @@ export class ModuleRegistry {
       failingSince: null,
       at: null,
       okAt: null,
+      tookMs: null,
+      usualMs: null,
+      latest: {},
     };
     this.running.set(instanceId, entry);
     await this.tick(entry);
@@ -228,6 +235,9 @@ export class ModuleRegistry {
       this.log.warn({ err, instance: entry.instanceId }, "poll failed");
     }
     entry.at = Date.now();
+    entry.tookMs = entry.at - began;
+    entry.usualMs = entry.usualMs === null ? entry.tookMs : entry.usualMs * 0.9 + entry.tookMs * 0.1;
+    if (conditions !== null) entry.latest = metrics;
     try {
       this.onPoll({
         instanceId: entry.instanceId,
@@ -259,6 +269,12 @@ export class ModuleRegistry {
     const e = this.running.get(instanceId);
     if (!e || this.meta.get(instanceId)?.enabled === false) return null;
     return { failing: e.failures > 0, intervalMs: e.intervalMs };
+  }
+
+  /** Every running device: whether it answered, how long that took, and its latest figures. */
+  polled(): { instanceId: string; moduleId: string; up: boolean; tookMs: number | null; usualMs: number | null; intervalMs: number; readings: Record<string, number> }[] {
+    return [...this.running.values()].filter((e) => this.meta.get(e.instanceId)?.enabled !== false)
+      .map((e) => ({ instanceId: e.instanceId, moduleId: e.moduleId, up: e.failures === 0 && e.at !== null, tookMs: e.tookMs, usualMs: e.usualMs, intervalMs: e.intervalMs, readings: e.latest }));
   }
 
   async refresh(instanceId: string) {

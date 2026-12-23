@@ -144,6 +144,16 @@ export interface Channel {
   secretsSet: string[];
 }
 
+export interface Release { version: string; date: string | null; lines: string[] }
+export interface UpdateNews { enabled: boolean; checkedAt: number | null; error: string | null; latest: string | null; news: Release[] }
+/** how Lumina itself is doing */
+export interface Care {
+  version: string; startedAt: number; memoryBytes: number; cpuPct: number; lagMs: number; dbBytes: number; disk: { free: number; total: number } | null;
+  copies: { enabled: boolean; keep: number; list: { name: string; at: number; bytes: number }[]; error: string | null };
+  devices: { instanceId: string; moduleId: string; up: boolean; tookMs: number | null; usualMs: number | null; intervalMs: number; readings: number }[];
+  heartbeat: { host: string | null; at: number | null; error: string | null }; update: UpdateNews; waiting: number;
+}
+
 /** a phone or browser that gets notifications directly */
 export interface PushDevice { id: number; name: string; username: string; minSeverity: Severity; createdAt: number; lastOk: number | null; lastError: string | null; waiting: number; hash: string }
 
@@ -411,6 +421,11 @@ export const api = {
   saveAlertRules: (r: { quietHours: QuietHours; escalation: EscalationRule }) => req<{ ok: true; quietNow: boolean }>("/alert-rules", json("PUT", r)),
   settings: () => req<AppSettings>("/settings"),
   saveSettings: (s: Omit<AppSettings, "muted">) => req("/settings", json("PUT", s)),
+  care: () => req<Care>("/server/care"),
+  update: () => req<UpdateNews>("/server/update"),
+  saveCare: (b: { copies?: { enabled: boolean; keep: number }; updateCheck?: boolean; heartbeat?: string | null }) => req<{ ok: true; heartbeat: { at: number | null; error: string | null }; update: UpdateNews }>("/server/care", json("PUT", b)),
+  makeCopy: () => req("/server/copies", { method: "POST" }),
+  restoreCopy: (name: string) => req(`/server/copies/${enc(name)}/restore`, { method: "POST" }),
   server: () => req<ServerInfo>("/server"),
   saveServer: (c: ServerInfo["config"]) => req<{ restartRequired: boolean; url: string }>("/server", json("PUT", c)),
   uploadCertificate: (cert: string, key: string) => req<{ ok: boolean; certificate: NonNullable<ServerInfo["certificate"]> }>("/server/certificate", json("POST", { cert, key })),
