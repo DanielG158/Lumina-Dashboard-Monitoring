@@ -37,8 +37,9 @@ export function renderEmail(n: Notification, link?: string): Mail {
   const open = items.filter((i) => !i.fixed);
   if (n.kind === "digest") {
     const fixedN = items.length - open.length;
-    subject = `[Lumina] Quiet hours summary: ${open.length} still not fixed, ${fixedN} fixed`;
-    heading = open.length ? `While quiet hours were on: ${open.length} still not fixed` : "While quiet hours were on: everything was fixed";
+    const when = n.late ? "While mail could not be sent" : "While quiet hours were on";
+    subject = `[Lumina] ${n.late ? when : "Quiet hours summary"}: ${open.length} still not fixed, ${fixedN} fixed`;
+    heading = open.length ? `${when}: ${open.length} still not fixed` : `${when}: everything was fixed`;
   } else if (n.kind === "escalation") {
     subject = items.length === 1 ? `[Lumina] Not acknowledged: ${items[0].title}${at(items[0].instanceId ?? n.instanceId, items[0].title)}` : `[Lumina] Not acknowledged: ${items.length} problems (${count(items)})`;
     heading = items.length === 1 ? "Nobody has acknowledged this problem yet" : "Nobody has acknowledged these problems yet";
@@ -67,6 +68,7 @@ export function renderEmail(n: Notification, link?: string): Mail {
     "",
     ...items.map((i) => `${done(i) ? "[fixed]" : `[${i.severity.toUpperCase()}]`} ${i.title}${where(i) ? ` - ${where(i)}` : ""}${i.detail ? ` (${i.detail})` : ""}${age(i.since)}${i.note ? `\n  ${i.note}` : ""}`),
     ...(n.kind === "escalation" ? ["", "Acknowledge it in Lumina to show someone is on it."] : []),
+    ...(n.late ? ["", n.late] : []),
     ...(link ? ["", `Open Lumina: ${link}`] : []),
   ].join("\n");
 
@@ -85,6 +87,7 @@ export function renderEmail(n: Notification, link?: string): Mail {
     + `<tr><td style="background:${accent};padding:14px 16px;color:#fff;font-size:16px;font-weight:600">${esc(heading)}</td></tr>`
     + `<tr><td><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}</table></td></tr>`
     + (n.kind === "escalation" ? `<tr><td style="padding:12px 16px;border-top:1px solid #e5e7eb;font-size:13px;color:#111827">Acknowledge it in Lumina to show someone is on it.</td></tr>` : "")
+    + (n.late ? `<tr><td style="padding:12px 16px;border-top:1px solid #e5e7eb;font-size:13px;color:#111827">${esc(n.late)}</td></tr>` : "")
     + `<tr><td style="padding:12px 16px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280">${link ? `<a href="${esc(link)}" style="color:#2563eb">Open Lumina</a> &middot; ` : ""}Sent by Lumina</td></tr>`
     + `</table></td></tr></table></body></html>`;
   return { subject, text, html };
@@ -155,7 +158,7 @@ export function persisting(active: ActiveAlert[], minSeverity: Severity, nowMs: 
 }
 
 /** Once a day (at the time set on each email channel) mails whatever is still not fixed. */
-export function createReminders(store: Store, active: () => ActiveAlert[], log: { warn: (o: object, m: string) => void }) {
+export function createReminders(store: Store, active: () => ActiveAlert[], send: (ch: ChannelRow, n: Notification) => Promise<void>) {
   return async function run(now = new Date()) {
     for (const ch of store.channels.list() as ChannelRow[]) {
       if (ch.type !== "email" || !ch.enabled) continue;
@@ -170,17 +173,11 @@ export function createReminders(store: Store, active: () => ActiveAlert[], log: 
       const items = persisting(active(), ch.minSeverity, now.getTime());
       if (!items.length) continue;
       const critical = worst(items);
-      try {
-        await sendEmail(ch.config, {
-          severity: critical, resolved: false, kind: "reminder", instanceId: "lumina", title: `${items.length} problems still not fixed`, lines: [],
-          items: items.sort((a, b) => RANK[b.severity] - RANK[a.severity] || a.since - b.since).map((a) => ({ severity: a.severity, title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId })),
-        });
-        store.channels.recordResult(ch.id, null);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        store.channels.recordResult(ch.id, message);
-        log.warn({ channel: ch.name, err: message }, "daily reminder failed");
-      }
+      // a mail server that does not answer gets it later, from the outbox
+      await send(ch, {
+        severity: critical, resolved: false, kind: "reminder", instanceId: "lumina", title: `${items.length} problems still not fixed`, lines: [],
+        items: items.sort((a, b) => RANK[b.severity] - RANK[a.severity] || a.since - b.since).map((a) => ({ key: a.key, severity: a.severity, title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId })),
+      });
     }
   };
 }

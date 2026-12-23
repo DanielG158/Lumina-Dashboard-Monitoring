@@ -81,7 +81,7 @@ export function AlertsPage() {
 
   return (
     <div className="stack">
-      <div className="page-title"><h1>Alerts</h1><span className="grow" /><span className="sub">A problem is raised once it lasts, not at the first bad reading.</span></div>
+      <div className="page-title"><h1>Alerts</h1><span className="grow" /><span className="sub">A problem is raised once it lasts, not at the first bad reading.</span>{L.can.operate && <a className="btn sm" href="#/settings/notifications">Get them on your phone</a>}</div>
 
       <section className="panel">
         <div className="panel-head"><h2>Open <span className="tag">{open.length}</span></h2>{open.length > 0 && L.can.operate && <span className="meta">Acknowledge what you know about: it moves to Known and stops turning the Overview red</span>}</div>

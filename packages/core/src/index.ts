@@ -25,8 +25,10 @@ import { ModuleRegistry } from "./registry.js";
 import { AlertEngine, HABIT_DAYS, muteEntry } from "./alerts.js";
 import { MetricsRecorder, RANGES } from "./metrics.js";
 import { DailyStats, addDays, buildSummary, buildUptime, dayOf } from "./daily.js";
-import { CHANNEL_TYPES, createNotifier, deliver } from "./notify.js";
+import { CHANNEL_TYPES, deliver } from "./notify.js";
+import { createNotifier } from "./notifier.js";
 import { createReminders } from "./email.js";
+import { PushGone, allowedEndpoint, sendPush, vapidKeys } from "./push.js";
 import { loadTls, startHttpRedirect } from "./tls.js";
 import { redactState, forViewer } from "./redact.js";
 import { sha256 } from "./crypto.js";
@@ -128,7 +130,7 @@ registry.memoryOf = (id) => ({ get: (key) => store.memory.get(id, key), set: (ke
 for (const mod of [proxmox, apcupsd, ilo4, cloudflare, uptimeKuma, luminaRemote, netcheck, snmpModule, omada, tplinkRouter, iloSnmp]) registry.register(mod);
 registry.redact = redactState;
 
-const notifier = createNotifier(store, app.log);
+const notifier = createNotifier(store, app.log, { active: () => engine.active(), blocks: (s) => gate.blocks(s), timezone: () => siteTz() });
 const maintenance = new Maintenance(store, io);
 /** The time zone people mean when they type a time (reminders, quiet hours) without naming one: the Energy page's, else the server's. */
 const siteTz = () => store.settings.get<{ timezone?: string | null } | null>("energy", null)?.timezone || null;
@@ -613,7 +615,7 @@ app.get("/api/channels", { preHandler: admin }, async () =>
   store.channels.list().map((c) => {
     const secrets = secretKeys(c.type);
     return {
-      id: c.id, name: c.name, type: c.type, enabled: c.enabled, minSeverity: c.minSeverity, route: c.route, lastError: c.lastError, lastSentAt: c.lastSentAt,
+      id: c.id, name: c.name, type: c.type, enabled: c.enabled, minSeverity: c.minSeverity, route: c.route, lastError: c.lastError, lastSentAt: c.lastSentAt, waiting: store.outbox.waiting(`channel:${c.id}`),
       config: Object.fromEntries(Object.entries(c.config).filter(([k]) => !secrets.has(k))),
       secretsSet: Object.keys(c.config).filter((k) => secrets.has(k) && c.config[k]),
     };
@@ -645,6 +647,7 @@ app.put("/api/channels/:id", { preHandler: admin }, async (req, reply) => {
   for (const k of secretKeys(row.type)) if (!config[k]) config[k] = row.config[k];
   checkChannel(row.type, config);
   store.channels.update(id, { name: body.name, config, enabled: body.enabled, minSeverity: body.minSeverity, route: body.route });
+  notifier.retryNow(`channel:${id}`);
   audit(req, "channel-edited", body.name);
   return { ok: true };
 });
@@ -663,10 +666,62 @@ app.post("/api/channels/:id/test", { preHandler: admin }, async (req, reply) => 
   try {
     await deliver(ch, { severity: "warning", resolved: false, instanceId: "lumina", title: "Test notification from Lumina", lines: [`Sent by ${req.user!.username}. If you can read this, the channel works.`] });
     store.channels.recordResult(id, null);
+    notifier.retryNow(`channel:${id}`);
     return { ok: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     store.channels.recordResult(id, message);
+    return { ok: false, error: message };
+  }
+});
+
+// ---- notifications straight to a phone or browser ---------------------------------------------------------------
+
+// Anyone with an account can have them on their own devices; an admin sees and can remove everyone's.
+const pushRow = (d: ReturnType<typeof store.push.list>[number]) => ({ id: d.id, name: d.name, username: d.username, minSeverity: d.minSeverity, createdAt: d.createdAt, lastOk: d.lastOk, lastError: d.lastError, waiting: store.outbox.waiting(`push:${d.id}`), hash: d.endpointHash });
+const MinSeverity = z.enum(["info", "warning", "critical"]);
+/** the device with this id, when this person may change it */
+const myPush = (req: FastifyRequest) => {
+  const id = z.object({ id: z.coerce.number().int() }).parse(req.params).id;
+  const d = store.push.list().find((x) => x.id === id);
+  return d && (d.userId === req.user!.id || req.user!.role === "admin") ? d : null;
+};
+app.get("/api/push", { preHandler: operator }, async (req) => ({ publicKey: vapidKeys(store).publicKey, devices: store.push.list(req.user!.role === "admin" ? undefined : req.user!.id).map(pushRow) }));
+app.post("/api/push", { preHandler: operator }, async (req, reply) => {
+  const b = z.object({
+    name: z.string().trim().min(1).max(60), minSeverity: MinSeverity.default("warning"),
+    subscription: z.object({ endpoint: z.string().url().max(1000), keys: z.object({ p256dh: z.string().regex(/^[A-Za-z0-9_-]{80,100}$/), auth: z.string().regex(/^[A-Za-z0-9_-]{20,30}$/) }) }),
+  }).parse(req.body);
+  if (!req.user!.id) return reply.code(400).send({ error: "Create an account first: notifications belong to one" });
+  if (!allowedEndpoint(b.subscription.endpoint)) return reply.code(400).send({ error: "This browser uses a push service Lumina does not know" });
+  if (store.push.list(req.user!.id).length >= 20) return reply.code(400).send({ error: "That is a lot of devices. Remove one you no longer use first" });
+  const id = store.push.save({ userId: req.user!.id, name: b.name, endpointHash: sha256(b.subscription.endpoint), keys: { endpoint: b.subscription.endpoint, ...b.subscription.keys }, minSeverity: b.minSeverity });
+  audit(req, "push-device-added", b.name);
+  return reply.code(201).send({ id });
+});
+app.put("/api/push/:id", { preHandler: operator }, async (req, reply) => {
+  const d = myPush(req);
+  if (!d) return reply.code(404).send({ error: "No such device" });
+  store.push.setSeverity(d.id, z.object({ minSeverity: MinSeverity }).parse(req.body).minSeverity);
+  return { ok: true };
+});
+app.delete("/api/push/:id", { preHandler: operator }, async (req, reply) => {
+  const d = myPush(req);
+  if (!d) return reply.code(404).send({ error: "No such device" });
+  store.push.delete(d.id);
+  audit(req, "push-device-removed", d.name);
+  return { ok: true };
+});
+app.post("/api/push/:id/test", { preHandler: operator }, async (req, reply) => {
+  const d = myPush(req);
+  if (!d) return reply.code(404).send({ error: "No such device" });
+  try {
+    await sendPush(store, d.keys, { title: "Lumina can reach this device", body: "Alerts will look like this.", severity: "warning", resolved: false, tag: "test", url: "/#/alerts" });
+    store.push.result(d.id, null);
+    return { ok: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof PushGone) store.push.delete(d.id); else store.push.result(d.id, message);
     return { ok: false, error: message };
   }
 });
@@ -1101,7 +1156,7 @@ if (existsSync(UI_DIR)) {
 
 const day = 86400;
 // Once a day each email channel mails whatever is still not fixed (see email.ts).
-const reminders = createReminders(store, () => engine.active(), app.log);
+const reminders = createReminders(store, () => engine.active(), (ch, n) => notifier.sendTo(ch, n));
 const reminderTimer = setInterval(() => void reminders(), 60_000);
 // Held-back alerts, the quiet-hours summary and escalations are looked at every 10 seconds.
 let ruling = false;
@@ -1109,7 +1164,7 @@ const rulesTimer = setInterval(() => {
   if (ruling) return;
   ruling = true;
   void (async () => {
-    try { await engine.tick(); await gate.flush(); await escalate(); }
+    try { await engine.tick(); await gate.flush(); await escalate(); await notifier.flush(); }
     catch (err) { app.log.error({ err }, "alert rules failed"); }
     finally { ruling = false; }
   })();

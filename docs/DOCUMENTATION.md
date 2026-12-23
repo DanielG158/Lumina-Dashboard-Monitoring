@@ -18,7 +18,7 @@ Contents: [1 Status](#1-status-against-the-original-plan) · [2 Architecture](#2
 | Uptime Kuma | Monitor status and response time | Done through Kuma's `/metrics` endpoint with an API key |
 | Cloudflare | Tunnel status, add/remove/edit hostnames | Done: tunnels, hostname and certificate checks, DNS records, traffic, dynamic DNS, Access logins (section 4h). Only the tunnel part has run against a real account |
 | SSH/RDP broker (JumpServer/Guacamole) | Planned | Not started |
-| Notifications | Email, FCM/APNs push, Telegram/Discord/Slack | Email (SMTP), Discord, Slack, Telegram, ntfy (phone push) and generic webhook. No FCM or APNs |
+| Notifications | Email, FCM/APNs push, Telegram/Discord/Slack | Email (SMTP), Discord, Slack, Telegram, ntfy and generic webhook, and Web Push straight to phones and browsers (which reaches Android through FCM and iPhones through APNs without an app of our own) |
 | Authentication | LDAP, email, local, rate limiting, timeout | Local accounts with roles, lockout, idle timeout. No LDAP |
 | Theming | 4 themes, accent, wallpaper, community themes | 4 themes and accent colour. No wallpaper or theme import |
 | Security | Encrypted credentials, audit log, rate limits | All done (see section 6) |
@@ -110,12 +110,21 @@ Every instance also gets an **unreachable** alert after 3 failed polls in a row 
 - **Habit.** `GET /api/alerts` gives each active alert `habit`: how often it was raised in the last 30 days and how long it usually lasted. Messages mention it from the third time on. `GET /api/alerts/noisy` lists the alerts that come up most often.
 - **Problems, known problems and notes.** The headline, the badge on *Alerts*, the browser tab and the colour of a tile follow only critical and warning alerts that nobody has acknowledged and that are there right now. Acknowledged ones are listed as *Known*, info alerts as *Notes*.
 - Alerts that were active survive a restart without re-notifying. Disabling or removing an instance closes its alerts quietly.
+- **Gets worse.** When an alert people were told about becomes more serious for as many polls as a new alert needs, the open entry is closed and raised again at the new level: a new message ("It was a warning before."), a new line in the history, and no acknowledgement. Going up and down around the line is not announced again within an hour.
 - Several alerts from one poll go out as one message. **Mute** (operator or admin) stops raising and notifying a given alert; unmute in the Alerts tab.
 - Active alerts show on the instance card (worst first), the Overview ("Needs attention"), the Alerts tab (with history) and in the browser tab title, e.g. `(2) Lumina`.
 
 Notification channels (Settings, Notifications, admin only): **Email (SMTP)**, **Discord**, **Slack**, **Telegram**, **ntfy** (push to the ntfy phone app,
 iOS and Android), and a **generic webhook** (JSON). Each channel has a minimum severity (everything, warnings and up, critical only),
 a "Send test" button, and shows its last error. Webhook URLs and tokens are stored encrypted and never sent back to the browser.
+
+**Phones and browsers (Web Push).** Settings, Notifications, *On this phone or browser*, for every account. The browser signs up with its own push service and gives Lumina an address and two keys; Lumina encrypts each message for that browser (RFC 8291) and signs the request with a key of its own (RFC 8292, made on first use). Address, keys and signing key are stored encrypted. Messages go only to the known push services (Google, Mozilla, Apple, Microsoft); `LUMINA_PUSH_HOSTS` adds host names, separated by commas, for a browser with another one. Lumina needs to reach these services over HTTPS (port 443), the phone does not need to reach Lumina to get a message. A "fixed" message takes the place of the problem it belongs to and makes no sound. A browser that has signed off is removed by itself; removing an account removes its devices. Notifications keep coming when the session has ended.
+
+What a browser asks for: HTTPS with a certificate it trusts (clicking past a warning is not enough), and on iPhone and iPad (iOS 16.4 or later) Lumina opened from the home screen. The page says which of these is missing.
+
+**The app.** `manifest.webmanifest`, the icons (`scripts/make-icons.mjs` draws them from the mark) and `sw.js`, a service worker that shows notifications and a plain page when Lumina cannot be reached. It keeps no app files and no data, so an update is seen at once.
+
+**Messages that cannot be delivered.** No connection, no answer, HTTP 429 or 5xx, or a mail server that says "later": the message is kept in the table `outbox` and tried again after 30 s, 1, 2, 5 and then every 10 minutes (`LUMINA_RETRY_SECONDS` is the first wait), for at most three days. A new message for the same place is sent together with the waiting ones at once. One waiting message goes out as it was, with a line that it is late; several become one summary with the state of each problem at that moment. During quiet hours the usual rule applies. Escalations and reminders about something that is fixed by then are dropped. A refusal (wrong address, wrong password, HTTP 4xx) is shown and not repeated.
 
 **Drives and RAID on iLO 4.** Redfish gives each drive's model, size, temperature and a health word, and only says "Warning" for a volume that is rebuilding. Every two minutes Lumina also reads the iLO's own web page data (`/json/health_drives` and `/json/health_phy_drives`) with one login session that is reused and closed when the instance stops. From it come: each drive's state (OK, Rebuilding, Failed, Predicted to fail), what it is used as (a named RAID volume, Unassigned, Spare), the drives of each volume, the drive a rebuild is writing onto, and drives Redfish did not list. Alerts name the bay, model, size and serial, the volume a failed drive belongs to and what to do; a drive being rebuilt onto is not reported as broken; a drive that appears while Lumina is running is marked "new" for a day (an info alert). If the pages cannot be read (iLO 5, or the web login is refused) the Redfish view is shown as before and the pages are not tried again for an hour. The web data has no rebuild percentage; the **iLO (SNMP)** module shows one ("recovering, 37% done") when SNMP is enabled on the iLO.
 
@@ -429,6 +438,7 @@ State-changing requests must be same-origin JSON.
 | `GET`/`PUT /api/energy/settings`, `POST /api/energy/preview`, `POST /api/energy/calibrate` | admin | Prices, preview, meter calibration |
 | `GET /api/forecast` | anon | Storage forecasts |
 | `GET`/`POST /api/channels`, `PUT`/`DELETE /api/channels/:id`, `POST .../test`, `GET /api/channel-types` | admin | Notification channels |
+| `GET`/`POST /api/push`, `PUT`/`DELETE /api/push/:id`, `POST .../test` | op (own devices), admin (all) | Phones and browsers that get notifications |
 | `GET`/`POST /api/users`, `PUT`/`DELETE /api/users/:id` | admin | Accounts |
 | `GET`/`PUT /api/settings` | admin | General settings |
 | `GET`/`PUT /api/server`, `POST /api/server/certificate`, `/restart` | admin | Ports, HTTPS, certificate, restart |
@@ -462,6 +472,8 @@ Realtime: Socket.io on the same address sends `snapshot`, `module:update`, `aler
 The tests live in `tests/` and run with `pnpm test` (everything, needs Chromium) or `pnpm test:fast` (no browser). They start a real Lumina against fake devices and a temporary data folder, so they never touch your own data.
 
 - **api.test.mjs:** sign-in and roles, instance add/edit/remove, poll-rate limits, notifications arriving at a webhook, alerts firing and resolving, unreachable detection, metrics, lockout, public-viewing switch, audit log, encryption at rest.
+- **push.test.mjs, push-ui.test.mjs:** encryption against the example in RFC 8291, who may see and change which device, only real push services, and in a real browser: turning it on, a delivered notification, acknowledging from it, the offline page.
+- **outbox.test.mjs:** messages during an outage, across a restart and in quiet hours. **http.test.mjs:** kept-open connections that were closed meanwhile.
 - **features.test.mjs:** maintenance windows, scheduled actions, backup freshness, storage forecast, and the energy engine (tariffs, gap filling, billing cycles, calibration, custom date ranges).
 - **guest-cost.test.mjs:** how the server's electricity is split between guests, with hand-calculated answers.
 - **security.test.mjs:** setup code, a permission matrix over every API route, cross-site posts, injection payloads, size limits, error leakage, headers, redaction over HTTP and WebSocket, an XSS payload rendered in a real browser, file permissions, no secrets in logs.

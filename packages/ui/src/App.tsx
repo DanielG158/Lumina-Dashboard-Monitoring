@@ -22,6 +22,7 @@ import { InstancesPage } from "./pages/InstancesPage";
 import { Overview } from "./pages/Overview";
 import { SettingsPage } from "./pages/SettingsPage";
 import { sortOut } from "./attention";
+import { badge, keepUp } from "./device";
 import { applyTheme } from "./theme";
 import "./styles.css";
 
@@ -175,7 +176,8 @@ export function App() {
     if (tab === "tv") (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<typeof lock> } }).wakeLock?.request("screen").then((l) => { lock = l; }).catch(() => undefined);
     return () => { document.body.classList.remove("kiosk"); void lock?.release().catch(() => undefined); };
   }, [tab]);
-  useEffect(() => { const n = sortOut(alerts.active).problem.length; document.title = n ? `(${n}) Lumina` : "Lumina"; }, [alerts.active]);
+  useEffect(() => { const n = sortOut(alerts.active).problem.length; document.title = n ? `(${n}) Lumina` : "Lumina"; if (loaded.alerts === "ok") badge(n); }, [alerts.active, loaded.alerts]);
+  useEffect(() => { if (identity) void keepUp().catch(() => undefined); }, [identity]);
 
   const go = useCallback((t: string, keepScroll = false) => {
     const apply = () => { location.hash = `#/${t}`; setTab(t.split("/")[0] as Tab); if (!keepScroll) window.scrollTo({ top: 0 }); };

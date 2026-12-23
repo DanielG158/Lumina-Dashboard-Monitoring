@@ -14,6 +14,7 @@
 - **Proxmox.** Nodes, VMs and containers, storage, disks, backup jobs, tasks. Start, stop, reboot, **Snapshot**, **Back up now** and a **Console** link for each guest. A panel per host shows processor, memory (what programs use apart from the ZFS cache), swap, disks with their SMART health, the running kernel, waiting updates, a restart needed for a new kernel and when the web certificate runs out. Click a guest for its addresses, filesystems, snapshots and traffic. Warns when a guest has no recent backup, and forecasts when a storage volume will fill up. Shows **ZFS pools** like `zpool status` (health, disks with error counts, scrub and resilver progress) and alerts when a pool is degraded, faulted or resilvering.
 - **HPE iLO 4 and iLO 5.** Power, temperatures, fans (with 24-hour charts), power supplies, RAID volumes and drives (including "rebuilding"), memory, logs, and power on/off buttons. **Drive health behind a hardware RAID controller**: hours powered on, bad sectors and unrecoverable errors of every drive. An iLO 5 reports the unrecoverable errors itself; the rest is read over SSH with a key that can only run one read-only script. Older ProLiants can be read over SNMP instead.
 - **Network monitoring.** Ping, TCP, DNS and web checks with a history strip that shows when each one was down and how often it answered (24 hours to 30 days), latency charts, traffic over time for every link of pfSense, OPNsense, OpenWrt and managed switches (SNMP), and an optional internet speed test.
+- **An app on your phone.** Add Lumina to the home screen and get alerts straight from it, without another app or account.
 - **Find anything.** Ctrl K, then part of a name: a device, a VM by name, number or address, a drive bay, a monitor, a page or a setting.
 - **Safe by default.** Stopping or restarting anything needs the machine's name typed; **Protect** switches those actions off for an instance entirely; when most devices go quiet at once you get one "network is down" alert, not one per device.
 - **Several sites.** Add **Another Lumina** to see a second site's devices and alerts here, using a read-only access token, with no VPN session needed.
@@ -214,7 +215,9 @@ You see its devices and alerts here, and its alerts are raised here too, so your
 
 ## Notifications
 
-**Settings → Notifications → Add**, then **Send test** to check it works. Each channel has a minimum severity so you can send only critical problems to your phone.
+**On your phone or computer, without another app.** Open Lumina on the device, go to **Settings → Notifications** and press **Turn on notifications here**. Alerts then arrive like those of any other app, also when Lumina is closed, and *I know* on the notification acknowledges the problem. Everyone with an account can do this for their own devices and choose how serious a problem has to be. It needs an address with a certificate the device trusts (for example your own domain through a tunnel or a reverse proxy). On an iPhone or iPad, first add Lumina to the home screen (Share → Add to Home Screen) and open it from there. The text is encrypted for that one browser, so Google, Apple, Mozilla or Microsoft, whose service passes it on, cannot read it.
+
+**To a channel.** **Settings → Notifications → Add channel**, then **Send test** to check it works. Each channel has a minimum severity so you can send only critical problems to one of them.
 
 | Channel | What to do |
 |---|---|
@@ -228,6 +231,8 @@ You see its devices and alerts here, and its alerts are raised here too, so your
 Lumina tries to tell you about each problem once, and only when it is one:
 
 - **It has to last.** A problem is raised when it is seen on a couple of polls in a row (adjustable under Settings → General). A device counts as unreachable after three failed polls that also span a minute. Packet loss is judged over five minutes, so one lost ping is not an alert.
+- **Gets worse.** A warning that turns critical is told again, and says that it was a warning before. An earlier *Acknowledge* does not cover it.
+- **Nothing gets lost.** When the internet, the mail server or a chat service is down, messages wait (up to three days, also across a restart). One goes out as it was, several become one summary of what is still broken and what was fixed in the meantime.
 - **Comes and goes.** The fourth time the same alert comes up within an hour, you are told that it keeps coming and going. After that there are no more messages until it has been quiet for 15 minutes.
 - **One cause, one alert.** When an iLO reports a bad memory module, its "memory" and "server health" summaries are not raised as well. When both the iLO and Proxmox see the same bad disk, the iLO tells it, because it knows the bay.
 - **How often.** An alert says when it is, for example, the 7th time in 30 days and how long it usually lasts. The Alerts page lists what comes up most often, which is the first place to look for quiet.

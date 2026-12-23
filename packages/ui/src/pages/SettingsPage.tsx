@@ -5,6 +5,7 @@ import { readJsonFile, waitForServer } from "../components/AuthDialogs";
 import { ask, askText } from "../components/Dialog";
 import { okToLeave } from "../unsaved";
 import { HoldButton } from "../components/HoldButton";
+import { PushDevices } from "../components/PushDevices";
 import { useLumina } from "../context";
 
 type Section = "general" | "server" | "notifications" | "users" | "tokens" | "backup" | "account";
@@ -255,7 +256,7 @@ function Notifications() {
     <div className="stack" style={{ maxWidth: 760 }}>
       <AlertRulesForm channels={channels} />
       <h3 style={{ margin: "8px 0 0" }}>Channels</h3>
-      <div className="hint">When an alert is raised or resolved, Lumina sends a message to every enabled channel whose minimum severity it meets. Channels kept for escalations only get just those. Use <b>ntfy</b> for push notifications to an iOS or Android phone.</div>
+      <div className="hint">When an alert is raised or resolved, Lumina sends a message to every enabled channel whose minimum severity it meets. Channels kept for escalations only get just those. When a channel cannot be reached, its messages wait and are sent as soon as it works again.</div>
       {channels?.length === 0 && <div className="empty">No channels yet.</div>}
       {channels?.map((c) => (
         <div key={c.id} className="subpanel row" style={{ marginTop: 0 }}>
@@ -265,11 +266,13 @@ function Notifications() {
             {c.route === "both" && <span className="tag">+ escalations</span>}
             {c.route === "escalation" && <span className="tag">escalations only</span>}
             {!c.enabled && <span className="tag">off</span>}
-            {c.lastError && <div className="error" style={{ marginTop: 2 }}>Last send failed: {c.lastError}</div>}
+            {c.lastError && <div className="error" style={{ marginTop: 2 }}>Last send failed: {c.lastError}{c.waiting ? `. ${c.waiting === 1 ? "One message waits" : `${c.waiting} messages wait`} and will be sent when it works again.` : ""}</div>}
           </div>
-          <button className="btn sm" onClick={() => void test(c)}>Send test</button>
-          <button className="btn sm" onClick={() => setForm({ id: c.id, type: c.type, name: c.name, minSeverity: c.minSeverity, route: c.route ?? "normal", enabled: c.enabled, config: { ...c.config }, secretsSet: c.secretsSet })}>Edit</button>
-          <HoldButton label="Delete" what={`the notification channel "${c.name}"`} consequence="Alerts are no longer sent through it." onConfirm={async () => { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); }} />
+          <div className="row row-actions">
+            <button className="btn sm" onClick={() => void test(c)}>Send test</button>
+            <button className="btn sm" onClick={() => setForm({ id: c.id, type: c.type, name: c.name, minSeverity: c.minSeverity, route: c.route ?? "normal", enabled: c.enabled, config: { ...c.config }, secretsSet: c.secretsSet })}>Edit</button>
+            <HoldButton label="Delete" what={`the notification channel "${c.name}"`} consequence="Alerts are no longer sent through it." onConfirm={async () => { await api.deleteChannel(c.id).catch((x) => notify(err(x), true)); await load(); }} />
+          </div>
         </div>
       ))}
       {!form && <div><button className="btn primary" onClick={() => setForm({ type: types[0]?.id ?? "discord", name: "", minSeverity: "warning", route: "normal", enabled: true, config: {}, secretsSet: [] })}>+ Add channel</button></div>}
@@ -551,7 +554,7 @@ export function SettingsPage() {
   const L = useLumina();
   const sections: [Section, string][] = L.can.admin
     ? [["general", "General"], ["server", "Server & HTTPS"], ["notifications", "Notifications"], ["users", "Users"], ["tokens", "Access tokens"], ["backup", "Backup & restore"], ["account", "My account"]]
-    : [["account", "My account"]];
+    : [["notifications", "Notifications"], ["account", "My account"]];
   const fromUrl = () => sections.find(([id]) => id === location.hash.split("/")[2])?.[0] ?? sections[0][0];
   const [section, setSectionState] = useState<Section>(fromUrl);
   // the open part is kept in the address, so a reload (or a link) comes back to it
@@ -566,7 +569,7 @@ export function SettingsPage() {
       <section className="panel">
         {section === "general" && <General />}
         {section === "server" && <Server />}
-        {section === "notifications" && <Notifications />}
+        {section === "notifications" && <div className="stack" style={{ maxWidth: 760, gap: 28 }}><PushDevices />{L.can.admin && <Notifications />}</div>}
         {section === "users" && <Users />}
         {section === "tokens" && <Tokens />}
         {section === "backup" && <Backup />}

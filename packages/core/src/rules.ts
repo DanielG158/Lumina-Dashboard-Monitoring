@@ -1,8 +1,8 @@
 import { z } from "zod";
-import type { ActiveAlert } from "./alerts.js";
+import { needsSomeone, type ActiveAlert } from "./alerts.js";
 import type { Store } from "./db.js";
 import { parseRemindAt, wallClock } from "./email.js";
-import { worstOf, type Notification, type NotificationItem, type Severity } from "./notify.js";
+import { combine, worstOf, type Notification, type NotificationItem, type Severity } from "./notify.js";
 
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
 const HHMM = z.string().trim().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, "Use a 24-hour time like 22:00");
@@ -82,18 +82,7 @@ export function createQuietGate(store: Store, send: (n: Notification) => Promise
       const list = queue();
       if (!list.length) return;
       store.settings.set(QUEUE, []);
-      const open = new Set(active().map((a) => `${a.instanceId}\u0000${a.key}`));
-      const seen = new Map<string, NotificationItem>();
-      const others: Notification[] = [];
-      for (const { n } of list) {
-        if ((n.kind !== "new" && n.kind !== "resolved") || !n.items?.length) { others.push(n); continue; }
-        for (const i of n.items) {
-          const instanceId = i.instanceId ?? n.instanceId;
-          const k = `${instanceId}\u0000${i.key ?? i.title}`;
-          seen.set(k, { ...i, instanceId, fixed: !(i.key && open.has(k)) });
-        }
-      }
-      const items = [...seen.values()].sort((a, b) => Number(a.fixed) - Number(b.fixed) || RANK[b.severity] - RANK[a.severity] || (a.since ?? 0) - (b.since ?? 0));
+      const { items, others } = combine(list.map((x) => x.n), new Set(active().map((a) => `${a.instanceId}\u0000${a.key}`)));
       if (items.length) {
         const still = items.filter((i) => !i.fixed);
         await send({
@@ -129,7 +118,7 @@ export function createEscalation(store: Store, active: () => ActiveAlert[], esca
     const open = new Set(list.map((a) => a.id));
     const kept = done.filter((id) => open.has(id));
     const due = !e.enabled ? [] : list.filter((a) =>
-      a.notifiedAt !== null && !a.suppressed && !a.heldBy && !a.acknowledged && !a.goneAt && !a.origin?.acknowledged && !a.origin?.goneAt && RANK[a.severity] >= RANK[e.minSeverity] && !kept.includes(a.id)
+      a.notifiedAt !== null && needsSomeone(a) && RANK[a.severity] >= RANK[e.minSeverity] && !kept.includes(a.id)
       && !quiet.blocks(a.severity) && nowS - clockStart(a.notifiedAt, a.severity) >= e.afterMinutes * 60);
     if (kept.length !== done.length || due.length) store.settings.set(ESCALATED, [...kept, ...due.map((a) => a.id)]);
     if (!due.length) return;

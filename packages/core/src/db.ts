@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { decrypt, encrypt, isEncrypted, loadKey } from "./crypto.js";
+import type { Notification } from "./notify.js";
 
 export interface InstanceRow {
   instanceId: string;
@@ -82,6 +83,19 @@ export interface DailyRow {
   min: number; minAt: number; max: number; maxAt: number; sum: number; count: number; firstAt: number; lastAt: number;
 }
 
+export interface PushDeviceRow {
+  id: number;
+  userId: number;
+  username: string;
+  name: string;
+  endpointHash: string;
+  minSeverity: "info" | "warning" | "critical";
+  createdAt: number;
+  lastOk: number | null;
+  lastError: string | null;
+  keys: { endpoint: string; p256dh: string; auth: string };
+}
+
 export type ChannelRoute = "normal" | "both" | "escalation";
 
 export type Store = ReturnType<typeof openDb>;
@@ -120,6 +134,27 @@ export function openDb(path: string) {
       ip         TEXT,
       user_agent TEXT
     );
+    -- Browsers and phones that get notifications directly. The address is as good as a password for reaching them, so it is stored
+    -- encrypted; its hash only serves to recognise the same browser again.
+    CREATE TABLE IF NOT EXISTS push_devices (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name          TEXT NOT NULL,
+      endpoint_hash TEXT NOT NULL UNIQUE,
+      keys          TEXT NOT NULL,
+      min_severity  TEXT NOT NULL DEFAULT 'warning',
+      created_at    INTEGER NOT NULL,
+      last_ok       INTEGER,
+      last_error    TEXT
+    );
+    -- Messages that could not be delivered yet, per place they go to ("channel:3", "push:1").
+    CREATE TABLE IF NOT EXISTS outbox (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      target     TEXT NOT NULL,
+      message    TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS outbox_target ON outbox(target, id);
     CREATE TABLE IF NOT EXISTS audit_log (
       id     INTEGER PRIMARY KEY AUTOINCREMENT,
       ts     INTEGER NOT NULL,
@@ -378,6 +413,45 @@ export function openDb(path: string) {
         db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(k, JSON.stringify(v)),
     },
 
+    /** settings that must not be readable in the file: encrypted with Lumina's key */
+    secrets: {
+      get<T>(k: string): T | null {
+        const r = db.prepare("SELECT value FROM settings WHERE key = ?").get(`secret:${k}`) as { value: string } | undefined;
+        return r ? open<T>(JSON.parse(r.value) as string) : null;
+      },
+      set: (k: string, v: unknown) =>
+        db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`secret:${k}`, JSON.stringify(seal(v))),
+    },
+
+    outbox: {
+      add(target: string, n: Notification) {
+        db.prepare("INSERT INTO outbox (target, message, created_at) VALUES (?, ?, ?)").run(target, JSON.stringify(n), now());
+        // a device that comes and goes for days must not fill the disk
+        db.prepare("DELETE FROM outbox WHERE target = ? AND id NOT IN (SELECT id FROM outbox WHERE target = ? ORDER BY id DESC LIMIT 300)").run(target, target);
+      },
+      waiting: (target: string) => (db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE target = ?").get(target) as { n: number }).n,
+      list: (target: string) => (db.prepare("SELECT id, message, created_at AS at FROM outbox WHERE target = ? ORDER BY id").all(target) as { id: number; message: string; at: number }[]).map((r) => ({ id: r.id, at: r.at, n: JSON.parse(r.message) as Notification })),
+      targets: () => (db.prepare("SELECT DISTINCT target FROM outbox").all() as { target: string }[]).map((r) => r.target),
+      remove: (ids: number[]) => { const del = db.prepare("DELETE FROM outbox WHERE id = ?"); db.transaction(() => { for (const id of ids) del.run(id); })(); },
+      clear: (target: string) => { db.prepare("DELETE FROM outbox WHERE target = ?").run(target); },
+      prune: (keepS: number) => { db.prepare("DELETE FROM outbox WHERE created_at < ?").run(now() - keepS); },
+    },
+
+    push: {
+      list: (userId?: number): PushDeviceRow[] =>
+        (db.prepare(`SELECT p.*, u.username FROM push_devices p JOIN users u ON u.id = p.user_id ${userId === undefined ? "" : "WHERE p.user_id = ?"} ORDER BY p.id`).all(...(userId === undefined ? [] : [userId])) as { id: number; user_id: number; username: string; name: string; endpoint_hash: string; keys: string; min_severity: PushDeviceRow["minSeverity"]; created_at: number; last_ok: number | null; last_error: string | null }[])
+          .map((r) => ({ id: r.id, userId: r.user_id, username: r.username, name: r.name, endpointHash: r.endpoint_hash, minSeverity: r.min_severity, createdAt: r.created_at, lastOk: r.last_ok, lastError: r.last_error, keys: open<PushDeviceRow["keys"]>(r.keys) })),
+      /** the same browser signing up again replaces its earlier entry, also when somebody else is signed in on it now */
+      save: (d: { userId: number; name: string; endpointHash: string; keys: PushDeviceRow["keys"]; minSeverity: string }) => {
+        db.prepare(`INSERT INTO push_devices (user_id, name, endpoint_hash, keys, min_severity, created_at) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(endpoint_hash) DO UPDATE SET user_id = excluded.user_id, name = excluded.name, keys = excluded.keys, min_severity = excluded.min_severity, last_error = NULL`).run(d.userId, d.name, d.endpointHash, seal(d.keys), d.minSeverity, now());
+        return (db.prepare("SELECT id FROM push_devices WHERE endpoint_hash = ?").get(d.endpointHash) as { id: number }).id;
+      },
+      setSeverity: (id: number, s: string) => db.prepare("UPDATE push_devices SET min_severity = ? WHERE id = ?").run(s, id),
+      result: (id: number, error: string | null) => db.prepare("UPDATE push_devices SET last_error = ?, last_ok = CASE WHEN ? IS NULL THEN ? ELSE last_ok END WHERE id = ?").run(error, error, now(), id),
+      delete: (id: number) => { db.prepare("DELETE FROM outbox WHERE target = ?").run(`push:${id}`); return db.prepare("DELETE FROM push_devices WHERE id = ?").run(id).changes; },
+    },
+
     users: {
       count: () => (db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n,
       countAdmins: () => (db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get() as { n: number }).n,
@@ -488,7 +562,12 @@ export function openDb(path: string) {
       raisedSince: (since: number) => db.prepare("SELECT instance_id AS instanceId, key, ts FROM events WHERE ts > ? ORDER BY ts").all(since) as { instanceId: string; key: string; ts: number }[],
       /** how often one alert was raised since a time (this time included), and how long it usually lasted in seconds (null: it never ended) */
       habit: (instanceId: string, key: string, since: number): { times: number; typicalSec: number | null } => {
-        const rows = db.prepare("SELECT ts, resolved_ts AS end FROM events WHERE instance_id = ? AND key = ? AND ts > ? ORDER BY ts DESC LIMIT 500").all(instanceId, key, since) as { ts: number; end: number | null }[];
+        const rows: { ts: number; end: number | null }[] = [];
+        for (const r of db.prepare("SELECT ts, resolved_ts AS end FROM events WHERE instance_id = ? AND key = ? AND ts > ? ORDER BY ts DESC, id DESC LIMIT 500").all(instanceId, key, since) as { ts: number; end: number | null }[]) {
+          // closed and raised again in the same moment: it got worse, which is a step in one problem and not another time
+          const next = rows[rows.length - 1];
+          if (next && r.end !== null && next.ts - r.end <= 1) next.ts = r.ts; else rows.push(r);
+        }
         const took = rows.filter((r) => r.end !== null).map((r) => Math.max(0, (r.end as number) - r.ts)).sort((a, b) => a - b);
         return { times: rows.length, typicalSec: took.length ? took[Math.floor((took.length - 1) / 2)] : null };
       },
@@ -533,7 +612,7 @@ export function openDb(path: string) {
           .run(c.name, c.type, seal(c.config), c.enabled ? 1 : 0, c.minSeverity, c.route ?? "normal").lastInsertRowid),
       update: (id: number, c: { name: string; config: unknown; enabled: boolean; minSeverity: string; route?: ChannelRoute }) =>
         db.prepare("UPDATE channels SET name = ?, config = ?, enabled = ?, min_severity = ?, route = COALESCE(?, route) WHERE id = ?").run(c.name, seal(c.config), c.enabled ? 1 : 0, c.minSeverity, c.route ?? null, id),
-      delete: (id: number) => db.prepare("DELETE FROM channels WHERE id = ?").run(id),
+      delete: (id: number) => { db.prepare("DELETE FROM outbox WHERE target = ?").run(`channel:${id}`); return db.prepare("DELETE FROM channels WHERE id = ?").run(id); },
       recordResult: (id: number, error: string | null) =>
         db.prepare("UPDATE channels SET last_error = ?, last_sent_at = ? WHERE id = ?").run(error, now(), id),
     },

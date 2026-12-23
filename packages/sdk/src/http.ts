@@ -7,9 +7,12 @@ export interface HttpOptions {
   fingerprint?: string;
   method?: string;
   headers?: Record<string, string>;
+  /** a string or a Buffer is sent as it is, anything else as JSON */
   body?: unknown;
   verifyTls?: boolean;
   timeoutMs?: number;
+  /** doing it twice does no harm, so it may be sent again when a kept-open connection turns out to be closed (always so for GET and HEAD) */
+  repeatable?: boolean;
 }
 
 export interface HttpResult {
@@ -45,15 +48,22 @@ export function basicAuth(user: string, pass: string) {
   return `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
 }
 
-export function httpRequestRaw(url: string, opts: HttpOptions = {}): Promise<HttpResult> {
+/** Node reports "no address worked" (IPv4 and IPv6) without any text; the first reason says what is going on. */
+function plainError(err: NodeJS.ErrnoException & { errors?: NodeJS.ErrnoException[] }): Error {
+  const first = err.errors?.[0];
+  return err.message || !first ? err : Object.assign(new Error(first.message || first.code || "could not connect"), { code: err.code ?? first.code });
+}
+
+export function httpRequestRaw(url: string, opts: HttpOptions = {}, again = false): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const payload =
-      opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+    const raw = Buffer.isBuffer(opts.body);
+    const payload: string | Buffer | undefined =
+      opts.body === undefined ? undefined : typeof opts.body === "string" ? opts.body : Buffer.isBuffer(opts.body) ? opts.body : JSON.stringify(opts.body);
     const headers: Record<string, string> = { accept: "application/json", ...opts.headers };
     if (payload !== undefined) {
       headers["content-length"] = String(Buffer.byteLength(payload));
-      if (typeof opts.body !== "string") headers["content-type"] ??= "application/json";
+      if (typeof opts.body !== "string" && !raw) headers["content-type"] ??= "application/json";
     }
     const base = { method: opts.method ?? "GET", headers, timeout: opts.timeoutMs ?? 8000 };
     const onResponse = (res: IncomingMessage) => {
@@ -73,7 +83,11 @@ export function httpRequestRaw(url: string, opts: HttpOptions = {}): Promise<Htt
         ? httpsRequest(u, { ...base, ...tlsOptions(opts) }, onResponse)
         : httpRequest(u, base, onResponse);
     req.on("timeout", () => req.destroy(new Error(`${base.method} ${u.host}${u.pathname} timed out`)));
-    req.on("error", reject);
+    req.on("error", (err: NodeJS.ErrnoException) => {
+      // Connections are kept open between polls. When the other side has closed one meanwhile, the request never got there: once more, on a new one.
+      if (!again && req.reusedSocket && (err.code === "ECONNRESET" || err.code === "EPIPE") && (opts.repeatable ?? (base.method === "GET" || base.method === "HEAD"))) resolve(httpRequestRaw(url, opts, true));
+      else reject(plainError(err));
+    });
     if (payload !== undefined) req.write(payload);
     req.end();
   });

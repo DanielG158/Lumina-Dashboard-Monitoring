@@ -70,14 +70,14 @@ check("a channel set to warnings includes warnings too", E.persisting([act("crit
 const sent = {};
 const channel = { id: 7, name: "Mail", type: "email", enabled: true, minSeverity: "critical", config: { host: "127.0.0.1", port: String(smtpPort), security: "none", from: "lumina@test", to: "a@test, b@test", remindAt: "08:00" } };
 const store = { channels: { list: () => [channel], recordResult: () => {} }, settings: { get: (k, d) => sent[k] ?? d, set: (k, v) => { sent[k] = v; } } };
-const run = E.createReminders(store, () => [act("critical", 30), act("warning", 30)], { warn: () => {} });
+const run = E.createReminders(store, () => [act("critical", 30), act("warning", 30)], (ch, n) => E.sendEmail(ch.config, n));
 await run(before); check("before the chosen time nothing is sent", mails.length === 0);
 await run(at); check("at the chosen time one email goes out, with only what the channel asked for", mails.length === 1 && /1 problem/.test(subject(mails[0])), mails.map(subject).join(" | "));
 check("it goes to every address", /^To: .*a@test.*b@test/m.test(mails[0]) || /a@test/.test(mails[0]) && /b@test/.test(mails[0]));
 await run(day(1, 12)); check("not again the same day", mails.length === 1);
 await run(day(2, 8, 5)); check("and again the next day while it is still not fixed", mails.length === 2);
 const none = createNone();
-function createNone() { return E.createReminders({ ...store, settings: { get: () => null, set: () => {} } }, () => [], { warn: () => {} }); }
+function createNone() { return E.createReminders({ ...store, settings: { get: () => null, set: () => {} } }, () => [], (ch, n) => E.sendEmail(ch.config, n)); }
 mails.length = 0; await none(day(3, 9)); check("nothing to report means no email", mails.length === 0);
 
 // 4. a real server mails a new problem at once

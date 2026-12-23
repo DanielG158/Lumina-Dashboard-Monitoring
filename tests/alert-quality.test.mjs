@@ -114,6 +114,32 @@ const poll = (engine, id, conditions, at, extra = {}) => engine.evaluate(id, { c
   check("a device behind it is reported, because the switch is up", dep.sent.at(-1)?.instanceId === "NAS" && !dep.engine.active().find((a) => a.instanceId === "NAS")?.heldBy, JSON.stringify(dep.sent.at(-1)?.title));
 }
 
+// ---- it gets worse -------------------------------------------------------------------------------------------------
+{
+  const { engine, sent, store } = makeEngine();
+  let t = Math.floor(Date.now() / 1000) - 20_000;
+  const at = async (severity, title = "Storage is nearly full") => { t += 60; await poll(engine, "PVE", [cond("full", { severity, title })], t); };
+  await at("warning");
+  check("(a warning is told)", sent.length === 1 && sent[0].severity === "warning");
+  engine.acknowledge("PVE", "full", "boss", null);
+  await at("critical", "Storage is full");
+  check("a warning that turns critical is told again, and says what it was", sent.length === 2 && sent[1].severity === "critical" && !sent[1].resolved && sent[1].title === "Storage is full" && sent[1].lines.includes("It was a warning before."), JSON.stringify(sent[1]));
+  check("an 'I know' about the warning does not cover it, and there is no 'fixed' in between", engine.active().length === 1 && engine.active()[0].acknowledged === null && !sent.some((n) => n.resolved));
+  check("the history shows both steps, but it counts as one time", store.events.search({ limit: 9 }).total === 2 && store.events.habit("PVE", "full", t - 86400).times === 1, JSON.stringify(store.events.habit("PVE", "full", t - 86400)));
+  for (const s of ["warning", "critical", "warning", "critical"]) await at(s);
+  check("going up and down around the line is not told each time", sent.length === 2, String(sent.length));
+  await at("warning"); t += 3700; await at("warning"); await at("critical", "Storage is full");
+  check("but after an hour at the lower level it is news again", sent.length === 3 && sent[2].severity === "critical", String(sent.length));
+
+  const two = makeEngine(undefined, { confirm: 2 });
+  let u = Math.floor(Date.now() / 1000) - 5000;
+  const step = async (severity) => { u += 60; await poll(two.engine, "PVE", [cond("hot", { severity })], u); };
+  await step("warning"); await step("warning"); await step("critical"); await step("warning");
+  check("one poll above the line is not enough when two are asked for", two.sent.length === 1);
+  await step("critical"); await step("critical");
+  check("...two are", two.sent.length === 2 && two.sent[1].severity === "critical", String(two.sent.length));
+}
+
 // ---- how often -------------------------------------------------------------------------------------------------------
 {
   const { engine, sent, store } = makeEngine();

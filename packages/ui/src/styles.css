@@ -206,6 +206,9 @@ form.add label.check { align-content: center; }
 .panel-head .meta { font-size: 12.5px; }
 .subpanel { background: transparent; border: 0; border-top: 1px solid var(--border); padding: 14px 0 4px; margin-top: 14px; }
 .subpanel .panel-head { margin-bottom: 6px; }
+/* the text next to a tick box stays next to it, however narrow the screen */
+label.row:has(> input[type="checkbox"]) { flex-wrap: nowrap; align-items: flex-start; }
+label.row > input[type="checkbox"] { flex: none; margin-top: 3px; }
 .subpanel .panel-head h2 { font-size: 15px; }
 .meta, .sub { color: var(--muted); font-size: 12.5px; }
 .hint { color: var(--muted); font-size: 12.5px; }
@@ -849,3 +852,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 .ssh-setup { display: grid; gap: 6px; margin-top: 6px; }
 .ssh-setup pre { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); background: var(--panel-2); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
 .section .table-wrap .table-wrap { border-top: 0; }
+@media (max-width: 640px) {
+  .subpanel.row > .row-actions { flex: 1 1 100%; }
+  .subpanel.row > .row-actions > select { flex: 1 1 100%; }
+}

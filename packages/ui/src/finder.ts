@@ -67,8 +67,8 @@ export function buildIndex(L: Lumina, act: { start: (instanceId: string, g: { no
   for (const [id, label, words] of pages) out.push({ id: `page:${id}`, label, words, kind: "Page", icon: "list", weight: 6, run: () => L.go(id) });
   if (signedIn) {
     const parts: [string, string, string][] = L.can.admin
-      ? [["general", "General settings", "public view session site name history"], ["server", "Server and HTTPS", "port certificate tls restart version update"], ["notifications", "Notifications", "email telegram discord ntfy push quiet hours escalation report"], ["users", "Users", "accounts password operator admin"], ["tokens", "Access tokens", "api other lumina"], ["backup", "Backup and restore", "export import"], ["account", "My account", "password two-factor 2fa"]]
-      : [["account", "My account", "password two-factor 2fa"]];
+      ? [["general", "General settings", "public view session site name history"], ["server", "Server and HTTPS", "port certificate tls restart version update"], ["notifications", "Notifications", "phone browser app email telegram discord ntfy push quiet hours escalation"], ["users", "Users", "accounts password operator admin"], ["tokens", "Access tokens", "api other lumina"], ["backup", "Backup and restore", "export import"], ["account", "My account", "password two-factor 2fa"]]
+      : [["notifications", "Notifications", "phone browser push alerts app"], ["account", "My account", "password two-factor 2fa"]];
     for (const [id, label, words] of parts) out.push({ id: `settings:${id}`, label, words: `settings ${words}`, kind: "Settings", icon: "gear", weight: 4, run: () => L.go(`settings/${id}`) });
   }
   if (L.can.admin) {

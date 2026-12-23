@@ -2,6 +2,18 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.33.0 — 2026-12-23
+**Alerts on your phone, without another app**
+- Settings → Notifications has *On this phone or browser*: one button, and alerts arrive on that device like those of any other app, also when Lumina is closed. *I know* on the notification acknowledges the problem. Everyone with an account can do it for their own devices and choose what they get.
+- The text is encrypted for that one browser. When something is missing (HTTPS with a trusted certificate, or on an iPhone Lumina on the home screen), the page says what and how.
+- Lumina can be installed as an app, with its own icon, the number of open problems on it where the system shows one, and a plain page instead of the browser's error when Lumina cannot be reached.
+
+**Messages that arrive**
+- Fixed: a warning that turned critical was not announced (a volume going from 92% to 98% full stayed silent). It is told again now, and an earlier *Acknowledge* does not cover it.
+- Messages are no longer lost when the internet or the mail server is down. They wait, also across a restart, and go out when it works again: one as it was, several as one summary of what is still broken and what was fixed in the meantime.
+- A device that closes an idle connection at the wrong moment is asked again at once, instead of counting as a failed check.
+- Fixed: when a name had several addresses and none answered, the alert said "unreachable" without a reason.
+
 ## 1.32.0 — 2026-12-23
 **Find anything**
 - Press Ctrl K (⌘K on a Mac), or *Find* in the top bar, and type part of a name: devices, VMs and containers (also by number or address), storage, disks and drive bays (also by serial number), monitors, links, hostnames, pages, settings, themes. Signed-in operators can also type "start" and a name, or "console". Stopping something is not offered there: that still asks for the name on its own card.

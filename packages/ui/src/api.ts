@@ -138,9 +138,14 @@ export interface Channel {
   route?: ChannelRoute;
   lastError: string | null;
   lastSentAt: number | null;
+  /** messages that could not be delivered yet and go out when it works again */
+  waiting?: number;
   config: Record<string, string>;
   secretsSet: string[];
 }
+
+/** a phone or browser that gets notifications directly */
+export interface PushDevice { id: number; name: string; username: string; minSeverity: Severity; createdAt: number; lastOk: number | null; lastError: string | null; waiting: number; hash: string }
 
 export interface ChannelType {
   id: string;
@@ -387,6 +392,12 @@ export const api = {
   updateChannel: (id: number, c: unknown) => req(`/channels/${id}`, json("PUT", c)),
   deleteChannel: (id: number) => req(`/channels/${id}`, { method: "DELETE" }),
   testChannel: (id: number) => req<{ ok: boolean; error?: string }>(`/channels/${id}/test`, { method: "POST" }),
+
+  pushDevices: () => req<{ publicKey: string; devices: PushDevice[] }>("/push"),
+  addPushDevice: (d: { name: string; minSeverity: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } } }) => req<{ id: number }>("/push", json("POST", d)),
+  updatePushDevice: (id: number, minSeverity: string) => req(`/push/${id}`, json("PUT", { minSeverity })),
+  deletePushDevice: (id: number) => req(`/push/${id}`, { method: "DELETE" }),
+  testPushDevice: (id: number) => req<{ ok: boolean; error?: string }>(`/push/${id}/test`, { method: "POST" }),
 
   users: () => req<UserInfo[]>("/users"),
   tokens: () => req<{ id: number; name: string; createdAt: number; lastUsed: number | null; createdBy: string | null; detail: boolean; expiresAt: number | null }[]>("/tokens"),

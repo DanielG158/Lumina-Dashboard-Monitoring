@@ -33,6 +33,9 @@ export interface ActiveAlert {
   origin?: AlertOrigin;
 }
 
+/** A problem nobody has said anything about yet: not held back, not acknowledged (here or where it comes from), and there right now. */
+export const needsSomeone = (a: ActiveAlert) => a.severity !== "info" && !a.suppressed && !a.heldBy && !a.acknowledged && !a.goneAt && !a.origin?.acknowledged && !a.origin?.goneAt;
+
 export interface Ack {
   by: string;
   at: number;
@@ -49,6 +52,14 @@ interface Tracked extends Omit<ActiveAlert, "suppressed" | "maintenance" | "ackn
   holdUntil: number | null;
   /** raised while its device was in maintenance */
   inMaint: boolean;
+  /** the worst people were told about: a warning that turns critical is news, one that goes up and down around the line is not */
+  told: Severity;
+  /** in how many polls in a row it was worse than that */
+  rising: number;
+  /** since when it has been less bad than that (seconds) */
+  milderSince: number | null;
+  /** it was raised again because it got worse: what it was before */
+  was?: Severity;
 }
 
 /**
@@ -130,7 +141,7 @@ export class AlertEngine {
       this.firing.set(id, {
         id: e.id, instanceId: e.instanceId, key: e.key, severity: e.severity, title: e.title, detail: e.detail, since: e.ts, absent: 0, notified: e.notified,
         notifiedAt: e.notified ? e.ts : null, heldBy: null, holdUntil: null, inMaint: !e.notified && maintenance(e.instanceId) !== null,
-        flaps: times >= FLAP_AT ? times : 0, goneAt: null,
+        flaps: times >= FLAP_AT ? times : 0, goneAt: null, told: e.severity, rising: 0, milderSince: null,
       });
     }
   }
@@ -335,7 +346,12 @@ export class AlertEngine {
       const existing = this.firing.get(id);
       // It got worse: the open entry is closed without a "fixed" message and raised again, so people hear about it once more, the
       // history shows each step, and an earlier "I know" does not cover it. (After a restart the first mark seen is only noted.)
-      const worse = existing?.notified === true && existing.rev !== undefined && c.rev !== undefined && c.rev !== existing.rev;
+      if (existing) {
+        existing.rising = RANK[c.severity] > RANK[existing.told] ? existing.rising + 1 : 0;
+        if (RANK[c.severity] >= RANK[existing.told]) existing.milderSince = null;
+        else if (nowS - (existing.milderSince ??= nowS) >= FLAP_WINDOW_S) { existing.told = c.severity; existing.milderSince = null; }
+      }
+      const worse = existing?.notified === true && ((existing.rev !== undefined && c.rev !== undefined && c.rev !== existing.rev) || existing.rising >= threshold(c.key));
       if (existing && worse) {
         this.store.events.resolve(existing.id);
         this.firing.delete(id);
@@ -371,7 +387,8 @@ export class AlertEngine {
         const a: Tracked = {
           id: eventId, instanceId, key: c.key, severity: c.severity, title: c.title, detail: c.detail ?? null, since: nowS, absent: 0, notified: !quiet, rev: c.rev,
           notifiedAt: quiet ? null : nowS, heldBy: maint ? null : anc, holdUntil: !maint && checkFirst ? nowS + this.deps.graceSec(instanceId) : null, inMaint: maint !== null,
-          flaps: times >= FLAP_AT ? times : 0, goneAt: null, ...(c.origin ? { origin: c.origin } : {}),
+          flaps: worse ? existing!.flaps : times >= FLAP_AT ? times : 0, goneAt: null, ...(c.origin ? { origin: c.origin } : {}),
+          told: c.severity, rising: 0, milderSince: null, ...(worse && RANK[existing!.told] < RANK[c.severity] ? { was: existing!.told } : {}),
         };
         this.firing.set(id, a);
         if (!quiet) fired.push(a);
@@ -470,7 +487,8 @@ export class AlertEngine {
   }
 
   private async dispatch(instanceId: string, fired: Tracked[], resolved: Tracked[], suffix?: string) {
-    const notes = new Map(fired.map((a) => [a, this.habitNote(a)]));
+    for (const a of fired) a.told = a.severity;
+    const notes = new Map(fired.map((a) => [a, a.was ? `It was ${a.was === "info" ? "only a note" : "a warning"} before.` : this.habitNote(a)]));
     for (const a of resolved) notes.set(a, a.flaps ? `It came and went; it has now been quiet for ${FLAP_QUIET_S / 60} minutes.` : undefined);
     const line = (a: Tracked) => `- ${a.title}${a.detail ? ` (${a.detail})` : ""}`;
     const many = (list: Tracked[]) => [...list.slice(0, 10).map(line), ...(list.length > 10 ? [`...and ${list.length - 10} more`] : [])];

@@ -1,5 +1,5 @@
-import { httpRequestRaw } from "@lumina/sdk";
-import type { ChannelRow, Store } from "./db.js";
+import { HttpError, httpRequestRaw } from "@lumina/sdk";
+import type { ChannelRow } from "./db.js";
 import { sendEmail } from "./email.js";
 
 export type Severity = "info" | "warning" | "critical";
@@ -18,6 +18,8 @@ export interface Notification {
   kind?: "new" | "resolved" | "reminder" | "escalation" | "digest";
   /** the individual problems behind this message, for channels that can show them properly (email) */
   items?: NotificationItem[];
+  /** it waited in the outbox: a sentence that says so. On a digest it means "written because messages could not be sent", not because of quiet hours */
+  late?: string;
 }
 
 export interface NotificationItem {
@@ -37,18 +39,36 @@ export interface NotificationItem {
 export const worstOf = (items: { severity: Severity }[]): Severity => items.reduce<Severity>((w, i) => (RANK[i.severity] > RANK[w] ? i.severity : w), "info");
 const where = (i: NotificationItem) => (i.instanceId && i.instanceId !== "lumina" && !i.title.includes(i.instanceId) ? ` (${i.instanceId})` : "");
 
-/** The quiet-hours summary for one channel: what is still broken, then what came and went. */
-export function digestOf(items: NotificationItem[]): Pick<Notification, "title" | "lines" | "severity"> {
+/** One summary for one channel, after quiet hours or after an outage: what is still broken, then what came and went. */
+export function digestOf(items: NotificationItem[], late = false): Pick<Notification, "title" | "lines" | "severity"> {
   const still = items.filter((i) => !i.fixed);
   const fixed = items.filter((i) => i.fixed);
   return {
     severity: worstOf(still.length ? still : items),
-    title: `Quiet hours summary: ${still.length} still not fixed, ${fixed.length} fixed`,
+    title: `${late ? "While messages could not be sent" : "Quiet hours summary"}: ${still.length} still not fixed, ${fixed.length} fixed`,
     lines: [
       ...(still.length ? ["Still not fixed:", ...still.slice(0, 15).map((i) => `- [${i.severity.toUpperCase()}] ${i.title}${where(i)}`), ...(still.length > 15 ? [`...and ${still.length - 15} more`] : [])] : []),
-      ...(fixed.length ? ["Fixed while quiet hours were on:", ...fixed.slice(0, 15).map((i) => `- ${i.title}${where(i)}`), ...(fixed.length > 15 ? [`...and ${fixed.length - 15} more`] : [])] : []),
+      ...(fixed.length ? [late ? "Came up and fixed in the meantime:" : "Fixed while quiet hours were on:", ...fixed.slice(0, 15).map((i) => `- ${i.title}${where(i)}`), ...(fixed.length > 15 ? [`...and ${fixed.length - 15} more`] : [])] : []),
     ],
   };
+}
+
+/**
+ * Many messages as one: every problem once, with how it stands now. `open` holds "device\0key" of what is still going on. Messages that
+ * are not about alerts (scheduled actions and the like) come back untouched.
+ */
+export function combine(list: Notification[], open: Set<string>): { items: NotificationItem[]; others: Notification[] } {
+  const seen = new Map<string, NotificationItem>();
+  const others: Notification[] = [];
+  for (const n of list) {
+    if ((n.kind !== "new" && n.kind !== "resolved" && n.kind !== "digest") || !n.items?.length) { others.push(n); continue; }
+    for (const i of n.items) {
+      const instanceId = i.instanceId ?? n.instanceId;
+      const k = `${instanceId}\u0000${i.key ?? i.title}`;
+      seen.set(k, { ...i, instanceId, fixed: !(i.key && open.has(k)) });
+    }
+  }
+  return { items: [...seen.values()].sort((a, b) => Number(a.fixed) - Number(b.fixed) || RANK[b.severity] - RANK[a.severity] || (a.since ?? 0) - (b.since ?? 0)), others };
 }
 
 export interface ChannelType {
@@ -114,12 +134,19 @@ function headline(n: Notification) {
 }
 
 async function post(url: string, body: unknown, headers: Record<string, string> = {}) {
-  const res = await httpRequestRaw(url, { method: "POST", body, headers, timeoutMs: 10_000 });
-  if (res.status >= 300) throw new Error(`HTTP ${res.status} ${res.statusText} ${res.body.slice(0, 160)}`.trim());
+  const res = await httpRequestRaw(url, { method: "POST", body, headers, timeoutMs: 10_000, repeatable: true });
+  refused(res);
 }
 
-export async function deliver(ch: Pick<ChannelRow, "type" | "config">, n: Notification): Promise<void> {
+/** A refusal keeps its status, so the outbox can tell "try again later" from "this will never work". */
+function refused(res: { status: number; statusText: string; body: string }) {
+  if (res.status >= 300) throw new HttpError(res.status, res.body, `HTTP ${res.status} ${res.statusText} ${res.body.slice(0, 160)}`.trim());
+}
+
+export async function deliver(ch: Pick<ChannelRow, "type" | "config">, message: Notification): Promise<void> {
   const c = ch.config;
+  // a mail has its own place for the sentence about being late
+  const n = message.late && ch.type !== "email" ? { ...message, lines: [...message.lines, message.late] } : message;
   const text = [headline(n), ...n.lines].join("\n");
   switch (ch.type) {
     case "discord":
@@ -145,8 +172,7 @@ export async function deliver(ch: Pick<ChannelRow, "type" | "config">, n: Notifi
         },
         timeoutMs: 10_000,
       });
-      if (res.status >= 300) throw new Error(`HTTP ${res.status} ${res.statusText} ${res.body.slice(0, 160)}`.trim());
-      return;
+      return refused(res);
     }
     case "email":
       return sendEmail(c, n);
@@ -155,33 +181,4 @@ export async function deliver(ch: Pick<ChannelRow, "type" | "config">, n: Notifi
     default:
       throw new Error(`unknown channel type: ${ch.type}`);
   }
-}
-
-export function createNotifier(store: Store, log: { warn: (o: object, m: string) => void }) {
-  async function to(n: Notification, wanted: (ch: ChannelRow) => boolean) {
-    for (const ch of store.channels.list()) {
-      if (!ch.enabled || !wanted(ch)) continue;
-      let m = n;
-      if (n.kind === "digest" && n.items) {
-        // each channel's summary holds only what that channel would have been sent
-        const items = n.items.filter((i) => RANK[i.severity] >= RANK[ch.minSeverity]);
-        if (!items.length) continue;
-        m = { ...n, ...digestOf(items), items };
-      } else if (RANK[n.severity] < RANK[ch.minSeverity]) continue;
-      try {
-        await deliver(ch, m);
-        store.channels.recordResult(ch.id, null);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        store.channels.recordResult(ch.id, message);
-        log.warn({ channel: ch.name, err: message }, "notification failed");
-      }
-    }
-  }
-  return {
-    /** ordinary alerts: every channel except the ones kept for escalations only */
-    send: (n: Notification) => to(n, (ch) => ch.route !== "escalation"),
-    /** nobody acknowledged a problem in time: the channels chosen for escalations */
-    escalate: (n: Notification) => to(n, (ch) => ch.route !== "normal"),
-  };
 }
