@@ -2,6 +2,33 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.36.0 — 2026-12-23
+**A phone layout of its own**
+- The pages are in a bar at the bottom, where the thumb is: Overview, Devices, Alerts, Summary, and More for the rest. The top is one slim row instead of four, so the page itself starts at once.
+- On the Devices page the filters are one row to swipe through, with *Needs attention* right after *All*. The figures of the Energy page are two to a row.
+- Fixed: the Display menu ran off the left edge of a phone.
+
+**A homelab to look around in**
+- `pnpm demo` starts Lumina with made-up devices and a year of history, without connecting anything. The README has pictures now, all from that demo.
+
+**Fixed**
+- The 90 days and year charts missed some days for readings that had no daily summary before 1.34, such as the processor use of each guest. They are filled in at the next start.
+
+**Clearer**
+- A volume that is 90% full is amber, like its alert, and red only from 97% on. It used to turn amber at 80% and red at 90%.
+- The headline no longer names the place twice ("Storage backup on atlas is nearly full on Homelab").
+- "Could not read iel from the iLO" is now one note in plain words for everything an iLO does not give, and one slow answer is no longer mentioned at all.
+- Electricity and the report are worked out at most twice a minute, however many pages are open.
+- The Overview says "all within a day" instead of "oldest 0 d" for fresh backups, and the Energy page shows what a kWh cost on average.
+
+## 1.35.0 — 2026-12-23
+**In plain words**
+- The Summary page starts with the period in a few lines: what is still open, what came up and was fixed and how long it lasted, what was out of reach, electricity compared with the time before, backups, and room on the disks.
+- The same text can be sent every week or month, by email, to a chat channel or to your phones (Settings → Notifications → Report). Off until you switch it on.
+
+**Worth doing**
+- The Maintenance page lists things that are not wrong now but will cost something one day, each with the reason and what to do: guests that run all the time but would stay off after a power cut, backups that are only on the server they are made for, forgotten snapshots, more memory promised than there is, VMs without the guest agent, disks nobody uses, an old UPS battery, a token that may do too much, and more. Hide what does not apply to you. Visitors do not see the list.
+
 ## 1.34.0 — 2026-12-23
 **Lumina looks after itself**
 - **Nightly copies.** Lumina copies its own database every night (settings, devices, accounts, alerts, energy; a few MB) and keeps the last 14. Settings → Backup and restore has *Go back to this* for when something was changed or deleted by mistake; the charts keep their history.

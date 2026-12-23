@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icons";
+import { InShort } from "../components/InShort";
 import { Section } from "../components/Section";
 import { api, type SummaryDevice, type SummaryReading, type SummaryResult } from "../api";
 import { bitrate, clockTime, kwhText } from "../format";
@@ -113,6 +114,7 @@ export function SummaryPage() {
             {data.to === data.today && " · so far, updated every minute"}
             {data.tz ? ` · days run midnight to midnight, ${data.tz}` : ""}
           </div>
+          {!device && <InShort from={data.from} to={data.to} live={data.to === data.today} />}
           <Highlights devices={devices} when={when} />
           <ProblemsTable devices={devices} />
           {KINDS.map(([kind, title]) => {
@@ -169,7 +171,7 @@ function Highlights({ devices, when }: { devices: SummaryDevice[]; when: (ts: nu
   return (
     <div className="kpis summary-kpis">
       <div className={`kpi ${crit ? "critical" : warn ? "warning" : "neutral"}`}>
-        <div className="k-label">Problems raised</div>
+        <div className="k-label">Alerts raised</div>
         <div className="k-value">{crit + warn + info}</div>
         <div className="k-sub">{crit + warn + info ? `${crit} critical · ${warn} warning${warn === 1 ? "" : "s"}${info ? ` · ${info} notice${info === 1 ? "" : "s"}` : ""} · on ${withProblems} device${withProblems === 1 ? "" : "s"}` : "none"}</div>
       </div>

@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import type { ActiveAlert } from "./alerts.js";
 import type { ChannelRow, Store } from "./db.js";
 import type { Notification, NotificationItem, Severity } from "./notify.js";
+import { reportMail } from "./report.js";
 
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
 const COLOR: Record<Severity, string> = { info: "#3b82f6", warning: "#d99a1c", critical: "#d6393f" };
@@ -30,6 +31,7 @@ export interface Mail { subject: string; text: string; html: string }
 
 /** The subject and body of an email for one notification: a new alert, a daily reminder, or a resolved one. */
 export function renderEmail(n: Notification, link?: string): Mail {
+  if (n.report) return reportMail(n.report, link);
   const nowS = Date.now() / 1000;
   const items: NotificationItem[] = n.items?.length ? n.items : [{ severity: n.severity, title: n.title, detail: n.lines.join(" ") || null, instanceId: n.instanceId }];
   let subject: string;

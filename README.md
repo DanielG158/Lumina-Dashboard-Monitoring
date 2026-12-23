@@ -7,6 +7,28 @@
 [![CI](https://github.com/DanielG158/Lumina-Dashboard-Monitoring/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielG158/Lumina-Dashboard-Monitoring/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+![The Overview: one line says what is wrong, below it the figures, guests, monitors, storage and devices](docs/screenshots/overview.png)
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/phone-overview.png" alt="The Overview on a phone, with the pages in a bar at the bottom"></td>
+    <td width="33%"><img src="docs/screenshots/phone-devices.png" alt="The devices on a phone"></td>
+    <td width="33%"><img src="docs/screenshots/phone-find.png" alt="Finding anything by a few letters, in the dark theme"></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>More pictures</b>: the wall display, energy, network and a week in plain words</summary>
+
+![TV mode in the dark theme](docs/screenshots/overview-dark.png)
+![Energy: usage and cost per day, with the rest of the billing cycle outlined](docs/screenshots/energy.png)
+![Network: when each check answered in the last seven days, and its latency](docs/screenshots/network.png)
+![Summary: the last seven days in plain words](docs/screenshots/summary.png)
+
+</details>
+
+The homelab in the pictures does not exist. To look around in it yourself: clone the repository, then `pnpm install && pnpm build && pnpm demo`.
+
 ## What it does
 
 - **Wall display.** The Overview fits one screen with no scrolling at any size, text scales to fill it, and **TV mode** keeps the screen awake. Cards move every 15 seconds to prevent burn-in. If the connection to Lumina drops, the screen greys out and says so instead of showing old numbers.
@@ -14,11 +36,13 @@
 - **Proxmox.** Nodes, VMs and containers, storage, disks, backup jobs, tasks. Start, stop, reboot, **Snapshot**, **Back up now** and a **Console** link for each guest. A panel per host shows processor, memory (what programs use apart from the ZFS cache), swap, disks with their SMART health, the running kernel, waiting updates, a restart needed for a new kernel and when the web certificate runs out. Click a guest for its addresses, filesystems, snapshots and traffic. Warns when a guest has no recent backup, and forecasts when a storage volume will fill up. Shows **ZFS pools** like `zpool status` (health, disks with error counts, scrub and resilver progress) and alerts when a pool is degraded, faulted or resilvering.
 - **HPE iLO 4 and iLO 5.** Power, temperatures, fans (with 24-hour charts), power supplies, RAID volumes and drives (including "rebuilding"), memory, logs, and power on/off buttons. **Drive health behind a hardware RAID controller**: hours powered on, bad sectors and unrecoverable errors of every drive. An iLO 5 reports the unrecoverable errors itself; the rest is read over SSH with a key that can only run one read-only script. Older ProLiants can be read over SNMP instead.
 - **Network monitoring.** Ping, TCP, DNS and web checks with a history strip that shows when each one was down and how often it answered (24 hours to 30 days), latency charts, traffic over time for every link of pfSense, OPNsense, OpenWrt and managed switches (SNMP), and an optional internet speed test.
-- **An app on your phone.** Add Lumina to the home screen and get alerts straight from it, without another app or account.
+- **An app on your phone.** A layout of its own with the pages at the bottom. Add Lumina to the home screen and get alerts straight from it, without another app or account.
 - **Find anything.** Ctrl K, then part of a name: a device, a VM by name, number or address, a drive bay, a monitor, a page or a setting.
 - **Safe by default.** Stopping or restarting anything needs the machine's name typed; **Protect** switches those actions off for an instance entirely; when most devices go quiet at once you get one "network is down" alert, not one per device.
 - **Several sites.** Add **Another Lumina** to see a second site's devices and alerts here, using a read-only access token, with no VPN session needed.
 - **UPS (apcupsd), Uptime Kuma, Cloudflare tunnels.** Status, history, alerts. Cloudflare: hostname health and certificate dates, DNS records, traffic, dynamic DNS and Access logins.
+- **A report in plain words.** What is still open, what came up and was fixed, electricity, backups, room on the disks. On the Summary page for any period, and by email, chat or phone every week or month.
+- **Worth doing.** Suggestions with the reason and what to do: guests that would stay off after a power cut, backups that are only on the server they are for, forgotten snapshots, an old UPS battery, a token that may do too much. Hide what does not apply.
 - **Summary.** One page with everything Lumina has measured over a day or a stretch of days: for each temperature sensor, fan, power supply, voltage, network link, response time and storage volume, its lowest and highest (with the time) and its average; the hottest and coldest reading, the server's average, highest and lowest power, the mains voltage range, and the problems and failed checks per device.
 - **Energy and cost.** Turns the UPS or iLO power reading into kWh and money for any day, range or billing cycle. Fully adjustable tariff (flat, time-of-day, progressive blocks), currency, tax, billing day and budget. With several servers, all of them are added up and each one's electricity is divided among the VMs and containers it runs. Projects the month, compares with the one before, and has a helper to calibrate against your electricity meter.
 - **Alerts.** Every module reports warnings on its own card. Notifications to email, Discord, Slack, Telegram, ntfy or any webhook. Each problem is one message: something that keeps coming and going is announced once, a cause and its symptoms are one alert, and each alert says how often it happened lately. Maintenance windows and scheduled actions (snapshot at 2 a.m., power on at 7 a.m.) keep planned work from raising false alarms. **Acknowledge** a problem you are already working on and the wall stops shouting about it.
@@ -241,6 +265,8 @@ Lumina tries to tell you about each problem once, and only when it is one:
 
 **Alert dependencies.** When you add or edit a device, *Depends on* names the device it is reached through: a router, a switch or a VPN. While that one is down, the alerts of everything behind it are recorded but not sent, so a router failure is one message that lists what sits behind it, instead of one per device. Whatever is still broken a moment after the router is back is reported then; what recovered with it is never mentioned.
 
+**Report** (Settings → Notifications). Every week on the day you choose, or every month, to the channels you tick and optionally to the phones. *Send one now* shows what it looks like.
+
 **Quiet hours** (Settings → Notifications). Between the times you set, messages wait. Critical alerts can still go out at once, or you can let everything wait. When the quiet hours end, you get one summary: what is still broken, and what came and went in the night.
 
 **Escalation** (Settings → Notifications). When nobody acknowledges a problem within the time you set (default 15 minutes, critical problems), it is sent once to the channels marked *Alerts and escalations* or *Escalations only*, for example a colleague's Telegram. Acknowledging the problem on the Alerts page stops it.
@@ -270,7 +296,7 @@ If you lose the admin password, run `sudo -u lumina LUMINA_DATA=/var/lib/lumina 
 
 ## Who watches Lumina?
 
-**Settings → Lumina itself** shows how Lumina is doing (memory, database, disk, how long each device takes to answer). It cannot tell you that its own machine is off, so give it an address to call every minute under *Sign of life*: a **push monitor** in Uptime Kuma, best on another machine, or a free check at healthchecks.io. That service tells you when the calls stop. Two Luminas that watch each other do the same.
+**Settings → Lumina itself** shows how Lumina is doing (memory, database, disk, how long each device takes to answer). It cannot tell you that its own machine is off, so give it an address to call every minute under *Sign of life*: a **push monitor** in Uptime Kuma, best on another machine, or a free check at healthchecks.io. That service tells you when the calls stop; give it a limit of about 5 minutes, so that a restart does not set it off. Two Luminas that watch each other do the same.
 
 **Grafana and Prometheus.** `https://<lumina>/api/metrics` gives the latest value of every reading. With public viewing off, make an access token (Settings → Access tokens) and use it as the bearer token:
 

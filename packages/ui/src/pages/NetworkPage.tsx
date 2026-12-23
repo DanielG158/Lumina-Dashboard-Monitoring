@@ -52,7 +52,7 @@ export function NetworkPage() {
         </section>
       ) : (
         <>
-          <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
+          <div className="grid figures">
             {checks.length > 0 && <div className="stat"><div className="label">Checks up</div><div className="value">{up}/{checks.length}</div></div>}
             {times.length > 0 && <div className="stat"><div className="label">Average latency</div><div className="value">{Math.round((times.reduce((a, b) => a + b, 0) / times.length) * 10) / 10}<span className="sub"> ms</span></div></div>}
             {checks.length > 0 && <div className="stat"><div className="label">Average packet loss</div><div className="value">{Math.round(loss * 10) / 10}<span className="sub"> %</span></div></div>}
@@ -209,7 +209,7 @@ function SpeedPanel({ instances, off }: { instances: InstanceUpdate[]; off: bool
         </span>
       </div>
 
-      <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
+      <div className="grid figures">
         <div className="stat"><div className="label">Download</div><div className="value" style={{ fontSize: 24 }}>{mbps(d?.speed?.downMbps)}</div><div className="sub">{ok.length ? `average ${mbps(avg((r) => r.downMbps))}` : ""}</div></div>
         <div className="stat"><div className="label">Upload</div><div className="value" style={{ fontSize: 24 }}>{mbps(d?.speed?.upMbps)}</div><div className="sub">{ok.length ? `average ${mbps(avg((r) => r.upMbps))}` : ""}</div></div>
         <div className="stat"><div className="label">Response</div><div className="value" style={{ fontSize: 24 }}>{d?.speed?.latencyMs ?? "—"}<span className="sub"> ms</span></div><div className="sub">to the test server</div></div>

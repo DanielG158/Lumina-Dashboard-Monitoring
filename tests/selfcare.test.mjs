@@ -122,6 +122,9 @@ try {
   live.prepare("INSERT OR IGNORE INTO series (instance_id, key) VALUES ('Rack', 'cpu:pve')").run();
   const id2 = live.prepare("SELECT id FROM series WHERE instance_id = 'Rack' AND key = 'cpu:pve'").get().id;
   for (let i = 0; i < 50; i++) live.prepare("INSERT OR REPLACE INTO samples VALUES (?, ?, ?)").run(id2, t0 + i * 60, i);
+  // and a reading from ten days ago without a row per day, as after the move from an older version
+  live.prepare("INSERT OR REPLACE INTO samples VALUES (?, ?, ?)").run(id2, t0 - 10 * 86400, 42);
+  live.prepare("DELETE FROM settings WHERE key = 'daysComplete'").run();
   live.close();
   await sleep(1100); r = await api(back, "POST", "/api/server/copies");
   await api(back, "POST", `/api/server/copies/${r.data.name}/restore`);
@@ -129,6 +132,9 @@ try {
   await api(back, "POST", "/api/auth/login", { username: "boss", password: PW });
   const pts = (await api(back, "GET", "/api/instances/Rack/metrics?keys=cpu:pve&range=6h")).data.series["cpu:pve"];
   check("the charts keep their history when a copy is put back", pts.length >= 9 && pts[0][2] === 0, JSON.stringify(pts.slice(0, 2)));
+
+  const year = (await api(back, "GET", "/api/instances/Rack/metrics?keys=cpu:pve&range=90d")).data.series["cpu:pve"];
+  check("days that were never summed up are in the year view after the next start", year.some((p) => p[1] === 42), JSON.stringify(year));
 
   // sign of life
   r = await api(back, "PUT", "/api/server/care", { heartbeat: `${web0}/api/push/secret-key?status=up` });

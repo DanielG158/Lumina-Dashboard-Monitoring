@@ -22,9 +22,11 @@ import cloudflare from "@lumina/module-cloudflare";
 import uptimeKuma from "@lumina/module-uptime-kuma";
 import { openDb } from "./db.js";
 import { ModuleRegistry } from "./registry.js";
-import { AlertEngine, HABIT_DAYS, muteEntry } from "./alerts.js";
+import { checkup, withoutHidden } from "./checkup.js";
+import { DEFAULT_REPORT, buildReport, periodText, reportDue, reportPeriod, reportText, type Report, type ReportSettings } from "./report.js";
+import { AlertEngine, HABIT_DAYS, muteEntry, needsSomeone } from "./alerts.js";
 import { MetricsRecorder, RANGES, clockOffset } from "./metrics.js";
-import { DailyStats, addDays, buildSummary, buildUptime, dayOf } from "./daily.js";
+import { DailyStats, addDays, buildSummary, buildUptime, dayOf, dayStart } from "./daily.js";
 import { CHANNEL_TYPES, deliver } from "./notify.js";
 import { createNotifier } from "./notifier.js";
 import { createReminders } from "./email.js";
@@ -239,7 +241,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; issues?: { path: (strin
 // Read-only data that anonymous visitors may fetch while public viewing is on. Everything else needs a signed-in account.
 /** requests made with an access token that was created with "full detail" */
 const fullDetail = new WeakSet<FastifyRequest>();
-const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/metrics$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
+const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/metrics$/, /^\/api\/report$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
 
 app.addHook("onRequest", async (req, reply) => {
   if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
@@ -884,7 +886,7 @@ const BackupBody = z.object({ passphrase: z.string().min(8).max(200), includeHis
 // ---- Lumina looking after itself -------------------------------------------------------------------------------
 
 const copySettings = (): CopySettings => ({ ...DEFAULT_COPIES, ...store.settings.get<Partial<CopySettings>>("copies", {}) });
-let copyError: string | null = null, copying = false;
+let copyError: string | null = null, copying = false, copyTriedAt = 0;
 let lastBeat: Beat = { at: null, error: null };
 const updateInfo = () => store.settings.get<UpdateInfo>("updateInfo", { checkedAt: null, latest: null, news: [], error: null });
 
@@ -899,7 +901,8 @@ async function checkUpdate() { const u = await lookForUpdate(VERSION); store.set
 
 async function careFor() {
   const s = copySettings(), last = listCopies()[0]?.at ?? null;
-  if (s.enabled && copyDue(last, new Date(), siteTz(), Date.now() - startedAt)) await copyNow().catch(() => undefined);
+  // one that fails (no room, a disk that is read-only) is tried again after an hour, not every minute
+  if (s.enabled && Date.now() - copyTriedAt > 3600_000 && copyDue(last, new Date(), siteTz(), Date.now() - startedAt)) { copyTriedAt = Date.now(); await copyNow().catch(() => undefined); }
   const cert = tls && !tls.generated ? { validTo: Date.parse(new X509Certificate(tls.cert).validTo) } : null;
   aboutLumina = selfConditions({ disk: room(), copies: { settings: s, last: listCopies()[0]?.at ?? null, error: copyError }, certificate: cert });
   if (!outage && (aboutLumina.length || engine.forInstance(SITE).length)) await engine.evaluate(SITE, { conditions: aboutLumina, down: false, error: null });
@@ -1166,16 +1169,31 @@ function serverLinks() {
   return linkServers(servers, proxmox);
 }
 
+// Working out a month of electricity or a report reads tens of thousands of rows. Several open pages, or somebody who keeps reloading,
+// get the same answer for half a minute instead of keeping Lumina busy.
+const answers = new Map<string, { until: number; value: unknown }>();
+function briefly<T>(key: string, make: () => T, ms = 30_000): T {
+  const now = Date.now(), have = answers.get(key);
+  if (have && have.until > now) return have.value as T;
+  const value = make();
+  for (const [k, a] of answers) if (a.until <= now) answers.delete(k);
+  if (answers.size > 60) answers.clear();
+  answers.set(key, { until: now + ms, value });
+  return value;
+}
+
 app.get("/api/energy", async (req, reply) => {
   const q = periodQuery.parse(req.query);
   const p = customPeriod(q);
   if (p.error) return reply.code(400).send({ error: p.error });
-  return withGuestNames(computeEnergy(store, loadEnergySettings(store), q.range, validTz(q.tz), undefined, p.custom, serverLinks()));
+  const tz = validTz(q.tz);
+  return briefly(`energy|${q.range}|${tz}|${p.custom?.from}|${p.custom?.to}`, () => withGuestNames(computeEnergy(store, loadEnergySettings(store), q.range, tz, undefined, p.custom, serverLinks())));
 });
 app.get("/api/energy/settings", { preHandler: admin }, async () => ({ settings: loadEnergySettings(store), sources: listSources(store) }));
 app.put("/api/energy/settings", { preHandler: admin }, async (req) => {
   const parsed = EnergySettingsSchema.parse(req.body);
   store.settings.set("energy", parsed);
+  answers.clear();
   audit(req, "energy-settings-changed", null, `${parsed.tariff.type} tariff, source ${parsed.source}`);
   evaluateBudget();
   return { ok: true };
@@ -1196,6 +1214,76 @@ app.post("/api/energy/calibrate", { preHandler: admin }, async (req, reply) => {
   return { source: raw.source, luminaKwh: raw.kwh, estimatedKwh: raw.estimatedKwh, coverage: raw.coverage, meterKwh: b.meterKwh, factor: b.meterKwh / raw.kwh };
 });
 app.get("/api/forecast", async () => forecasts());
+
+// ---- worth doing, and the report ---------------------------------------------------------------------------------
+
+function advice() {
+  const unverified = store.instances.list().filter((r) => {
+    const c = r.config as { host?: string; url?: string; verifyTls?: boolean; fingerprint?: string };
+    return r.enabled && c.verifyTls === false && !c.fingerprint && !/^http:\/\//i.test(String(c.host ?? c.url ?? ""));
+  }).map((r) => r.instanceId);
+  const downloaded = store.audit.last("backup-created");
+  const all = checkup({
+    instances: registry.snapshot(), store, unverified, told: store.channels.list().some((c) => c.enabled && c.route !== "escalation") || store.push.list().length > 0,
+    signOfLife: store.secrets.get<string>("heartbeat") !== null, lastDownload: downloaded === null ? null : downloaded * 1000,
+  });
+  return withoutHidden(all, new Set(store.settings.get<string[]>("checkupHidden", [])));
+}
+app.get("/api/checkup", { preHandler: operator }, async () => advice());
+app.post("/api/checkup/hide", { preHandler: operator }, async (req) => {
+  const { id } = z.object({ id: z.string().min(1).max(300) }).parse(req.body);
+  store.settings.set("checkupHidden", [...new Set([...store.settings.get<string[]>("checkupHidden", []), id])].slice(-500));
+  audit(req, "suggestion-hidden", id);
+  return { ok: true };
+});
+app.delete("/api/checkup/hide", { preHandler: operator }, async (req) => { store.settings.set("checkupHidden", []); audit(req, "suggestions-shown-again"); return { ok: true }; });
+
+/** `viewer`: for somebody who is not signed in, without the suggestions (they say where things are weak) */
+function report(from: string, to: string, withOpen: boolean, viewer = false): Report {
+  const tz = siteTz(), es = loadEnergySettings(store), instances = registry.snapshot(viewer);
+  let energy = null;
+  try { energy = computeEnergy(store, es, "custom", tz, undefined, { from, to }, serverLinks()); } catch (err) { app.log.warn({ err }, "no electricity in the report"); }
+  daily.flush();
+  return buildReport({
+    store, site: settings().siteName || "Lumina", from, to, startS: Math.floor(dayStart(from, tz) / 1000), endS: Math.floor(dayStart(addDays(to, 1), tz) / 1000), instances,
+    open: engine.active().filter(needsSomeone).map((a) => ({ instanceId: a.instanceId, key: a.key, severity: a.severity, title: a.origin?.title ?? a.title, since: a.since, place: a.origin ? `${a.origin.device}, ${a.origin.site}` : undefined })),
+    withOpen, energy, money: (n) => formatMoney(es.currency, n), forecasts: forecasts(), offsetSec: clockOffset(tz), advice: viewer ? null : advice().list,
+  });
+}
+app.get("/api/report", async (req, reply) => {
+  const q = z.object({ from: Day, to: Day }).parse(req.query);
+  if (q.from > q.to || q.from < addDays(q.to, -366)) return reply.code(400).send({ error: "Pick at most a year, first day first" });
+  const viewer = !req.user && !fullDetail.has(req);
+  return briefly(`report|${q.from}|${q.to}|${viewer}`, () => report(q.from, q.to, q.to >= dayOf(Date.now(), siteTz()), viewer));
+});
+
+const reportSettings = (): ReportSettings => ({ ...DEFAULT_REPORT, ...store.settings.get<Partial<ReportSettings>>("report", {}) });
+const ReportBody = z.object({ every: z.enum(["never", "week", "month"]), day: z.number().int().min(1).max(7), time: z.string().trim().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, "Use a 24-hour time like 08:00"), channels: z.array(z.number().int()).max(50), devices: z.boolean() });
+async function sendReport(s: ReportSettings) {
+  const { from, to } = reportPeriod(s.every === "month" ? "month" : "week", dayOf(Date.now(), siteTz())), r = report(from, to, true);
+  await notifier.report({ kind: "report", severity: "info", resolved: false, instanceId: r.site, title: `${r.site}, ${periodText(r)}: ${r.headline}`, lines: reportText(r), report: r }, s.channels, s.devices);
+}
+app.get("/api/report/settings", { preHandler: admin }, async () => ({ ...reportSettings(), timezone: siteTz() }));
+app.put("/api/report/settings", { preHandler: admin }, async (req) => {
+  const b = ReportBody.parse(req.body);
+  store.settings.set("report", b);
+  audit(req, "report-settings-changed", null, JSON.stringify(b));
+  return { ok: true };
+});
+app.post("/api/report/send", { preHandler: admin }, async (req, reply) => {
+  const s = { ...reportSettings(), ...ReportBody.parse(req.body) };
+  if (!s.channels.length && !s.devices) return reply.code(400).send({ error: "Choose where it goes first" });
+  await sendReport(s);
+  audit(req, "report-sent");
+  return { ok: true };
+});
+/** once a minute */
+async function reportWhenDue() {
+  const s = reportSettings();
+  if (!reportDue(s, new Date(), siteTz(), store.settings.get<string | null>("reportSent", null))) return;
+  store.settings.set("reportSent", dayOf(Date.now(), siteTz()));
+  await sendReport(s);
+}
 
 function evaluateBudget() {
   const es = loadEnergySettings(store);
@@ -1247,7 +1335,7 @@ if (existsSync(UI_DIR)) {
 const day = 86400;
 // Once a day each email channel mails whatever is still not fixed (see email.ts).
 const reminders = createReminders(store, () => engine.active(), (ch, n) => notifier.sendTo(ch, n));
-const reminderTimer = setInterval(() => void reminders(), 60_000);
+const reminderTimer = setInterval(() => { void reminders(); reportWhenDue().catch((err) => app.log.error({ err }, "sending the report failed")); }, 60_000);
 // Held-back alerts, the quiet-hours summary and escalations are looked at every 10 seconds.
 let ruling = false;
 const rulesTimer = setInterval(() => {
@@ -1328,7 +1416,9 @@ if (tls) {
 }
 
 // The same for the long charts: days that have not been summarised yet, however long Lumina was off.
-store.metrics.rollDays(store.metrics.hasDays() ? Math.floor(Date.now() / 1000) - 7 * day : 0, clockOffset(siteTz()));
+store.metrics.rollDays(Math.floor(Date.now() / 1000) - 7 * day, clockOffset(siteTz()));
+// Once, after the history was moved to the compact tables: every day there are still minutes of, for every reading.
+if (!store.settings.get("daysComplete", false)) { store.metrics.rollDays(0, clockOffset(siteTz()), true); store.settings.set("daysComplete", true); }
 // Fold the stored power readings into 30-minute slots now (this also backfills history), then keep doing it.
 rollupEnergy(store, 0);
 energyTimer = setInterval(() => {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Agent, request } from "node:https";
 import { countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, riseRev, tlsOptions, type AlertCondition, type CountTrend } from "@lumina/sdk";
 import { backupHistory, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
-import { CRASH_NEWS_S, STOP_NEWS_S, trackGuests, type GuestBook } from "./guests.js";
+import { guestSetup, type GuestSetup, CRASH_NEWS_S, STOP_NEWS_S, trackGuests, type GuestBook } from "./guests.js";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -403,7 +403,7 @@ export default defineModule<Config>({
 
     // Details that need one request per guest (addresses, filesystems, snapshots) are fetched in the background, a few at a
     // time, so the regular poll stays quick; each poll shows what is known so far.
-    interface GuestDetail { ips: string[] | null; fs: ReturnType<typeof guestFilesystems> | null; snaps: { name: string; time: number | null; description: string | null }[] | null; ipsAt: number; fsAt: number; snapsAt: number }
+    interface GuestDetail { ips: string[] | null; fs: ReturnType<typeof guestFilesystems> | null; snaps: { name: string; time: number | null; description: string | null }[] | null; ipsAt: number; fsAt: number; snapsAt: number; cfg: GuestSetup | null; cfgAt: number }
     const details = new Map<string, GuestDetail>();
     let detailRun: Promise<void> | null = null;
     function refreshDetails(list: PveResource[]) {
@@ -416,7 +416,7 @@ export default defineModule<Config>({
         const k = `${g.node}/${g.vmid}`;
         alive.add(k);
         let e = details.get(k);
-        if (!e) { e = { ips: null, fs: null, snaps: null, ipsAt: 0, fsAt: 0, snapsAt: 0 }; details.set(k, e); }
+        if (!e) { e = { ips: null, fs: null, snaps: null, ipsAt: 0, fsAt: 0, snapsAt: 0, cfg: null, cfgAt: 0 }; details.set(k, e); }
         const d = e;
         const base = `/nodes/${g.node}/${g.type}/${g.vmid}`;
         if (now - d.snapsAt > 600_000) jobs.push(async () => {
@@ -425,6 +425,11 @@ export default defineModule<Config>({
             const list = await pve.get<Record<string, unknown>[]>(`${base}/snapshot`);
             d.snaps = list.filter((x) => x.name !== "current").map((x) => ({ name: String(x.name), time: typeof x.snaptime === "number" ? x.snaptime : null, description: x.description ? String(x.description).trim().slice(0, 200) || null : null }));
           } catch { d.snapsAt = Date.now() + 1_200_000; }
+        });
+        // how it is set up hardly ever changes
+        if (now - d.cfgAt > 3_600_000) jobs.push(async () => {
+          d.cfgAt = Date.now();
+          try { d.cfg = guestSetup(g.type, await pve.get<Record<string, unknown>>(`${base}/config`)); } catch { d.cfg = null; d.cfgAt = Date.now() + 18_000_000; /* not allowed to see it: ask again in six hours */ }
         });
         if (g.status !== "running") { d.ips = null; d.fs = null; continue; }
         if (now - d.ipsAt > 300_000) jobs.push(async () => {
@@ -646,6 +651,8 @@ export default defineModule<Config>({
         }
 
         return {
+          /** the token may even change permissions: far more than Lumina needs (null: not known) */
+          tokenIsAdmin: perms ? perms["/"]?.["Permissions.Modify"] !== undefined : null,
           backupPolicy: { maxAgeDays: config.backupMaxAgeDays, listOk: backupListOk, historyDays },
           noBackupJob: noJob,
           nodes: nodes.map((n) => {
@@ -703,6 +710,7 @@ export default defineModule<Config>({
             ips: details.get(`${g.node}/${g.vmid}`)?.ips ?? null,
             fs: details.get(`${g.node}/${g.vmid}`)?.fs ?? null,
             snapshots: details.get(`${g.node}/${g.vmid}`)?.snaps ?? null,
+            setup: details.get(`${g.node}/${g.vmid}`)?.cfg ?? null,
             uptime: g.uptime ?? 0,
             /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
             offSince: guestBook?.[g.vmid as number]?.off ?? null,

@@ -1,6 +1,7 @@
 import { HttpError, httpRequestRaw } from "@lumina/sdk";
 import type { ChannelRow } from "./db.js";
 import { sendEmail } from "./email.js";
+import type { Report } from "./report.js";
 
 export type Severity = "info" | "warning" | "critical";
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
@@ -15,9 +16,11 @@ export interface Notification {
    * "reminder" is the daily mail about problems that are still there; "escalation" goes to the escalation channels when nobody
    * acknowledged a problem in time; "digest" is the summary sent when quiet hours end
    */
-  kind?: "new" | "resolved" | "reminder" | "escalation" | "digest";
+  kind?: "new" | "resolved" | "reminder" | "escalation" | "digest" | "report";
   /** the individual problems behind this message, for channels that can show them properly (email) */
   items?: NotificationItem[];
+  /** the weekly or monthly report, for channels that can lay it out (email) or pass it on as data (webhook) */
+  report?: Report;
   /** it waited in the outbox: a sentence that says so. On a digest it means "written because messages could not be sent", not because of quiet hours */
   late?: string;
 }
@@ -129,7 +132,7 @@ export const CHANNEL_TYPES: ChannelType[] = [
 const COLORS: Record<Severity, number> = { info: 0x3b82f6, warning: 0xf5b740, critical: 0xf2555a };
 
 function headline(n: Notification) {
-  if (n.kind === "digest") return n.title;
+  if (n.kind === "digest" || n.kind === "report") return n.title;
   return n.resolved ? `RESOLVED: ${n.title}` : `${n.severity.toUpperCase()}: ${n.title}`;
 }
 
@@ -152,7 +155,7 @@ export async function deliver(ch: Pick<ChannelRow, "type" | "config">, message: 
     case "discord":
       return post(c.url, {
         username: "Lumina",
-        embeds: [{ title: headline(n).slice(0, 250), description: n.lines.join("\n").slice(0, 3800) || undefined, color: n.resolved ? 0x3ecf8e : COLORS[n.severity], footer: { text: n.instanceId } }],
+        embeds: [{ title: headline(n).slice(0, 250), description: n.lines.join("\n").slice(0, 3800) || undefined, color: n.resolved || n.report?.tone === "good" ? 0x3ecf8e : COLORS[n.severity], footer: { text: n.instanceId } }],
       });
     case "slack":
       return post(c.url, { text: `*${headline(n)}*\n${n.lines.join("\n")}`.slice(0, 3500) });
@@ -165,8 +168,8 @@ export async function deliver(ch: Pick<ChannelRow, "type" | "config">, message: 
         body: n.lines.join("\n") || headline(n),
         headers: {
           Title: headline(n).replace(/[^\x20-\x7e]/g, ""),
-          Priority: n.resolved ? "default" : n.severity === "critical" ? "urgent" : n.severity === "warning" ? "high" : "default",
-          Tags: n.resolved ? "white_check_mark" : n.severity === "critical" ? "rotating_light" : "warning",
+          Priority: n.resolved || n.report ? "default" : n.severity === "critical" ? "urgent" : n.severity === "warning" ? "high" : "default",
+          Tags: n.report ? "bar_chart" : n.resolved ? "white_check_mark" : n.severity === "critical" ? "rotating_light" : "warning",
           "content-type": "text/plain",
           ...(c.token ? { Authorization: `Bearer ${c.token}` } : {}),
         },
@@ -177,7 +180,7 @@ export async function deliver(ch: Pick<ChannelRow, "type" | "config">, message: 
     case "email":
       return sendEmail(c, n);
     case "webhook":
-      return post(c.url, { source: "lumina", state: n.resolved ? "resolved" : "firing", kind: n.kind ?? (n.resolved ? "resolved" : "new"), severity: n.severity, title: n.title, instance: n.instanceId, lines: n.lines, time: new Date().toISOString() }, c.secret ? { Authorization: c.secret } : {});
+      return post(c.url, { source: "lumina", state: n.resolved ? "resolved" : "firing", kind: n.kind ?? (n.resolved ? "resolved" : "new"), severity: n.severity, title: n.title, instance: n.instanceId, lines: n.lines, ...(n.report ? { report: n.report } : {}), time: new Date().toISOString() }, c.secret ? { Authorization: c.secret } : {});
     default:
       throw new Error(`unknown channel type: ${ch.type}`);
   }

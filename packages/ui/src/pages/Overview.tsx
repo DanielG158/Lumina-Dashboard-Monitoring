@@ -193,7 +193,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
     const b = fleet.backups;
     kpis.push({
       key: "backups", icon: "disk", label: "Backups fresh", value: `${b.fresh}/${b.tracked}`,
-      sub: b.stale ? `${b.stale} older than ${b.maxAgeDays} days${b.staleOff ? (b.staleOff === b.stale ? (b.stale === 1 ? ", and off" : ", all off") : `, ${b.staleOff} of them off`) : ""}` : b.oldestDays !== null ? `oldest ${Math.round(b.oldestDays)} d${b.uncovered ? ` · ${b.uncovered} not in a job` : ""}` : "no backups found",
+      sub: b.stale ? `${b.stale} older than ${b.maxAgeDays} days${b.staleOff ? (b.staleOff === b.stale ? (b.stale === 1 ? ", and off" : ", all off") : `, ${b.staleOff} of them off`) : ""}` : b.oldestDays !== null ? `${b.oldestDays < 1 ? "all within a day" : `oldest ${Math.round(b.oldestDays)} day${Math.round(b.oldestDays) === 1 ? "" : "s"}`}${b.uncovered ? ` · ${b.uncovered} not in a job` : ""}` : "no backups found",
       // amber while there is an alert about it that nobody has reacted to; someone who muted or acknowledged it has seen it
       level: b.stale && active.some((a) => /^backup-(stale|missing):/.test(a.key)) ? "warning" : "ok", go: "instances",
     });
@@ -285,7 +285,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
   // the Storage panel lists every volume, so a tile is only worth it when one is filling up
   if (fleet.worstStorage && fleet.worstStorage.pct >= 80) {
     const s = fleet.worstStorage;
-    kpis.push({ key: "stor", icon: "disk", about: /^storage-full:/, label: "Fullest storage", value: Math.round(s.pct), unit: "%", sub: `${s.name} on ${s.node}`, level: s.pct >= 90 ? "critical" : s.pct >= 80 ? "warning" : "ok", go: "instances" });
+    kpis.push({ key: "stor", icon: "disk", about: /^storage-full:/, label: "Fullest storage", value: Math.round(s.pct), unit: "%", sub: `${s.name} on ${s.node}`, level: s.pct >= 97 ? "critical" : s.pct >= 90 ? "warning" : "ok", go: "instances" }); // the same lines as the alerts
   }
 
   for (const k of kpis) {
@@ -530,7 +530,7 @@ export function Overview({ kiosk = false, onExit }: { kiosk?: boolean; onExit?: 
                 {storages.map((s) => (
                   <div key={`${s.node}-${s.name}`} className="srow" title={`${(s.used / 1024 ** 3).toFixed(0)} of ${(s.total / 1024 ** 3).toFixed(0)} GB`}>
                     <span className="n">{s.name}{manyNodes && <span className="sub"> · {s.node}</span>}</span>
-                    <span className="bar"><i className={s.pct >= 90 ? "bad" : s.pct >= 80 ? "warn" : ""} style={{ width: `${Math.min(100, s.pct)}%` }} /></span>
+                    <span className="bar"><i className={s.pct >= 97 ? "bad" : s.pct >= 90 ? "warn" : ""} style={{ width: `${Math.min(100, s.pct)}%` }} /></span>
                     <span className="p">{Math.round(s.pct)}%</span>
                     {(() => { const f = forecastText(forecasts.get(`${s.name}@${s.node}`)); return f && (f.warn || f.text.startsWith("full")) ? <span className={`f ${f.warn ? "warn" : ""}`}>{f.text}</span> : <span className="f" />; })()}
                   </div>

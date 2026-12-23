@@ -582,6 +582,8 @@ export function openDb(path: string) {
         db.prepare("SELECT id, ts, user, action, target, detail, ip FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?").all(limit, offset) as {
           id: number; ts: number; user: string | null; action: string; target: string | null; detail: string | null; ip: string | null;
         }[],
+      /** seconds: when something was last done, or null */
+      last: (action: string) => (db.prepare("SELECT MAX(ts) AS ts FROM audit_log WHERE action = ?").get(action) as { ts: number | null }).ts,
       purge: (before: number) => db.prepare("DELETE FROM audit_log WHERE ts < ?").run(before),
     },
 
@@ -604,6 +606,8 @@ export function openDb(path: string) {
       resolve: (id: number, at?: number) => db.prepare("UPDATE events SET state = 'resolved', resolved_ts = ? WHERE id = ?").run(Math.round(at ?? now()), id),
       /** when each alert was raised since a time, oldest first (to notice one that keeps coming and going) */
       raisedSince: (since: number) => db.prepare("SELECT instance_id AS instanceId, key, ts FROM events WHERE ts > ? ORDER BY ts").all(since) as { instanceId: string; key: string; ts: number }[],
+      /** everything that was open at some moment between two times, oldest first */
+      between: (from: number, to: number) => (db.prepare("SELECT * FROM events WHERE ts < ? AND (resolved_ts IS NULL OR resolved_ts > ?) ORDER BY ts, id").all(to, from) as RawEvent[]).map(toEvent),
       /** how often one alert was raised since a time (this time included), and how long it usually lasted in seconds (null: it never ended) */
       habit: (instanceId: string, key: string, since: number): { times: number; typicalSec: number | null } => {
         const rows: { ts: number; end: number | null }[] = [];
@@ -677,13 +681,15 @@ export function openDb(path: string) {
       days: (instanceId: string, k: string, since: number, offsetSec: number) =>
         db.prepare("SELECT day * 86400 + 43200 - ? AS t, avg AS v, min AS lo, max AS hi FROM sample_days WHERE series = ? AND day >= ? ORDER BY day")
           .all(offsetSec, known(instanceId, k), Math.floor((since + offsetSec) / 86400)) as { t: number; v: number; lo: number; hi: number }[],
-      /** Folds the samples since a time into one row per day (`offsetSec`: how far the place's clock is ahead of UTC). Safe to repeat. */
-      rollDays: (since: number, offsetSec: number) => {
+      /**
+       * Folds the samples since a time into one row per day (`offsetSec`: how far the place's clock is ahead of UTC). Safe to repeat.
+       * `missingOnly` leaves days alone that have a row: one made from a whole day is better than one from the minutes that are left of it.
+       */
+      rollDays: (since: number, offsetSec: number, missingOnly = false) => {
         const from = Math.floor((since + offsetSec) / 86400) * 86400 - offsetSec; // whole days only, so a repeated day is not cut short
-        const up = db.prepare("INSERT OR REPLACE INTO sample_days (series, day, avg, min, max) SELECT series, (ts + CAST(? AS INTEGER)) / 86400 AS d, AVG(value), MIN(value), MAX(value) FROM samples WHERE series = ? AND ts >= ? GROUP BY d");
+        const up = db.prepare(`INSERT OR ${missingOnly ? "IGNORE" : "REPLACE"} INTO sample_days (series, day, avg, min, max) SELECT series, (ts + CAST(? AS INTEGER)) / 86400 AS d, AVG(value), MIN(value), MAX(value) FROM samples WHERE series = ? AND ts >= ? GROUP BY d`);
         db.transaction(() => { for (const { id } of db.prepare("SELECT id FROM series").all() as { id: number }[]) up.run(offsetSec, id, from); })();
       },
-      hasDays: () => db.prepare("SELECT 1 FROM sample_days LIMIT 1").get() !== undefined,
       aggregate: (instanceId: string, k: string, since: number, bucketSec: number) =>
         db.prepare(
           `SELECT (ts / CAST(? AS INTEGER)) * CAST(? AS INTEGER) AS t, AVG(value) AS avg, MIN(value) AS min, MAX(value) AS max, COUNT(*) AS n

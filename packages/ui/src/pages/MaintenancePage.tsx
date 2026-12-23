@@ -3,6 +3,7 @@ import { api, type MaintenanceWindow, type ScheduleRow, type ScheduleTarget } fr
 import { useLumina } from "../context";
 import { ask } from "../components/Dialog";
 import { HoldButton } from "../components/HoldButton";
+import { WorthDoing } from "../components/WorthDoing";
 import { clockTime, dateTime, duration, fromLocalInput, toLocalInput } from "../format";
 
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -61,6 +62,8 @@ export function MaintenancePage() {
           <div className="hint" style={{ marginTop: 8 }}>Anything that is still wrong when a window ends is reported then, so nothing is lost.</div>
         </section>
       )}
+
+      {L.can.operate && <WorthDoing />}
 
       {L.can.operate ? (
         <section className="panel">

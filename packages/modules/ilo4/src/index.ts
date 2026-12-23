@@ -216,6 +216,9 @@ export function newestEntries(items: Obj[], n: number, offsetMs: number): LogEnt
 }
 
 /** What the iLO's own settings say that is worth a look: no time server, the factory certificate, IPMI, SNMP "public", a mounted image. */
+/** what the parts are called on the page */
+const SECTION_NAME: Record<string, string> = { manager: "its own settings", storage: "the storage", network: "the network cards", processors: "the processors", dimms: "the memory modules", iml: "the server's log", iel: "its own log", firmware: "the firmware list" };
+
 export interface IloSettings { ntp: string[] | null; timeZone: string | null; certExpires: string | null; defaultCert: boolean | null; ipmi: boolean | null; snmpPublic: boolean | null; virtualMedia: string[] }
 export function iloSettings(parts: { dateTime?: Obj | null; cert?: Obj | null; network?: Obj | null; snmp?: Obj | null; media?: Obj[] | null }): IloSettings {
   const x509 = parts.cert?.X509CertificateInformation ?? parts.cert ?? null;
@@ -563,7 +566,8 @@ export default defineModule<Config>({
     // Slow-changing data is loaded in the background (one section at a time) and cached, so the 15s poll stays quick.
     const store: Record<string, unknown> = {};
     const loadedAt: Record<string, number> = {};
-    const problems: Record<string, string> = {};
+    /** parts the iLO would not give, since when, and why */
+    const problems: Record<string, { since: number; why: string }> = {};
     const sections: { key: string; ttl: number; load: () => Promise<unknown> }[] = [
       {
         key: "manager",
@@ -776,7 +780,7 @@ export default defineModule<Config>({
             loadedAt[s.key] = Date.now();
             delete problems[s.key];
           } catch (err) {
-            problems[s.key] = msg(err);
+            problems[s.key] = { since: problems[s.key]?.since ?? Date.now(), why: msg(err) };
             loadedAt[s.key] = Date.now() - s.ttl + 30_000;
             ctx.log.warn(`iLO section "${s.key}" failed`, err);
           }
@@ -886,7 +890,8 @@ export default defineModule<Config>({
               imlTotal: (store.iml as { total: number } | undefined)?.total ?? null,
               ielTotal: (store.iel as { total: number } | undefined)?.total ?? null,
             },
-            warnings: Object.entries(problems).map(([k, v]) => `${k}: ${v}`),
+            // One slow answer is nothing to tell: the last good reading is still shown, and the part is asked again half a minute later.
+            warnings: Object.entries(problems).filter(([k, v]) => Date.now() - v.since >= (store[k] === undefined ? 90_000 : 900_000)).map(([k, v]) => `${SECTION_NAME[k] ?? k}: ${v.why}`),
           };
         } catch (err) {
           healthy = false;
@@ -1005,10 +1010,13 @@ export default defineModule<Config>({
           }
         }
         // Parts the iLO would not give (an older or newer iLO, a missing licence, a timeout) are listed instead of silently left blank.
-        for (const w of (d.warnings ?? []) as string[]) {
-          const i = w.indexOf(":");
-          const section = i > 0 ? w.slice(0, i) : w;
-          out.push({ key: `read-failed:${section}`, severity: "info", title: `Could not read ${section} from the iLO`, detail: (i > 0 ? w.slice(i + 1) : w).trim().slice(0, 300) });
+        const missing = ((d.warnings ?? []) as string[]).map((w) => { const i = w.indexOf(": "); return i > 0 ? { part: w.slice(0, i), why: w.slice(i + 2) } : { part: w, why: "" }; });
+        if (missing.length) {
+          const parts = missing.map((m) => m.part);
+          out.push({
+            key: "read-failed:parts", severity: "info", title: missing.length === 1 ? `The iLO does not give ${parts[0]}` : `The iLO does not give ${missing.length} parts of its data`,
+            detail: [missing.length > 1 ? `${parts.join(", ")}.` : "", [...new Set(missing.map((m) => m.why))].join("; ")].filter(Boolean).join(" ").slice(0, 300),
+          });
         }
         // "Memory: Warning" and "Server health: Warning" are how the iLO sums up a problem. When the part itself is already reported,
         // the sum is the same problem again: it is left out, and closed without a "fixed" message when the cause turns up later.

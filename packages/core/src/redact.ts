@@ -12,8 +12,9 @@ function redactData(moduleId: string, d: Obj): Obj {
     case "proxmox":
       return {
         ...d,
+        tokenIsAdmin: null,
         // addresses and notes inside guests stay with signed-in users; so do the kernel and package versions (they say what is unpatched)
-        guests: (d.guests ?? []).map((g: Obj) => ({ ...g, consoleUrl: null, ips: null, offBy: null, snapshots: g.snapshots ? (g.snapshots as Obj[]).map((x) => ({ ...x, name: "snapshot", description: null })) : g.snapshots })),
+        guests: (d.guests ?? []).map((g: Obj) => ({ ...g, consoleUrl: null, ips: null, offBy: null, setup: null, snapshots: g.snapshots ? (g.snapshots as Obj[]).map((x) => ({ ...x, name: "snapshot", description: null })) : g.snapshots })),
         nodes: (d.nodes ?? []).map((n: Obj) => ({ ...n, ssl_fingerprint: undefined, details: n.details && { ...n.details, kernel: null, kernelState: n.details.kernelState ? { running: "", installed: "", rebootNeeded: n.details.kernelState.rebootNeeded } : null, updates: n.details.updates ? { count: n.details.updates.count, list: [] } : null } })),
         disks: (d.disks ?? []).map((k: Obj) => ({ ...k, serial: null, wwn: null })),
         zfs: d.zfs ? (d.zfs as Obj[]).map((z) => ({ ...z, problems: [], devices: (z.devices ?? []).map((v: Obj) => (v.kind === "disk" ? { ...v, name: "disk" } : v)) })) : d.zfs,

@@ -6,6 +6,7 @@ import { ask, askText } from "../components/Dialog";
 import { okToLeave } from "../unsaved";
 import { HoldButton } from "../components/HoldButton";
 import { PushDevices } from "../components/PushDevices";
+import { ReportSettings } from "../components/ReportSettings";
 import { useLumina } from "../context";
 import { CarePanel, NightlyCopies } from "./CarePanel";
 
@@ -256,6 +257,7 @@ function Notifications() {
   return (
     <div className="stack" style={{ maxWidth: 760 }}>
       <AlertRulesForm channels={channels} />
+      <ReportSettings channels={channels} />
       <h3 style={{ margin: "8px 0 0" }}>Channels</h3>
       <div className="hint">When an alert is raised or resolved, Lumina sends a message to every enabled channel whose minimum severity it meets. Channels kept for escalations only get just those. When a channel cannot be reached, its messages wait and are sent as soon as it works again.</div>
       {channels?.length === 0 && <div className="empty">No channels yet.</div>}

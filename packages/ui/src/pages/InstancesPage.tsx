@@ -116,14 +116,14 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
         <div className="filterbar" role="search">
           <div className="chips">
             <button className={`chip ${kind === "all" ? "on" : ""}`} onClick={() => setKind("all")}>All {L.instances.length}</button>
+            <button className={`chip ${problems ? "on" : ""}`} onClick={() => setProblems(!problems)}>Needs attention {L.instances.filter(sick).length}</button>
             {kinds.length > 1 && kinds.map((k) => (
               <button key={k} className={`chip ${kind === k ? "on" : ""}`} onClick={() => setKind(kind === k ? "all" : k)}>{modName(k)} {L.instances.filter((i) => i.moduleId === k).length}</button>
             ))}
-            <button className={`chip ${problems ? "on" : ""}`} onClick={() => setProblems(!problems)}>Needs attention {L.instances.filter(sick).length}</button>
           </div>
           <span className="grow" />
-          <button className="btn sm" onClick={() => setAllCards(false)}>Collapse all</button>
-          <button className="btn sm" onClick={() => setAllCards(true)}>Expand all</button>
+          <button className="btn sm all-cards" onClick={() => setAllCards(false)}>Collapse all</button>
+          <button className="btn sm all-cards" onClick={() => setAllCards(true)}>Expand all</button>
         </div>
       )}
       {filtering && <div className="sub" style={{ margin: "0 0 8px" }}>Showing {shown.length} of {L.instances.length}. Moving a card up or down moves it in the full list.{" "}<button className="btn sm" onClick={() => { setQ(""); setKind("all"); setProblems(false); }}>Show everything</button></div>}

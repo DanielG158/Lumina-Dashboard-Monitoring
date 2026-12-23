@@ -73,12 +73,28 @@ check("the top bar mentions it", (await page.getByRole("link", { name: "99.0.0 a
 await ctx.close();
 
 // the menu
-for (const w of [1330, 1440, 1536, 1700, 1920, 390]) {
+for (const w of [1330, 1440, 1536, 1700, 1920]) {
   ({ ctx, page } = await open("overview", w));
   const r = await page.evaluate(() => { const n = document.querySelector(".nav"); const box = n.getBoundingClientRect(); return { hidden: n.scrollWidth - n.clientWidth, out: [...n.children].filter((c) => c.getBoundingClientRect().right > innerWidth + 1).length, count: n.children.length, wide: document.documentElement.scrollWidth - innerWidth, x: box.width }; });
   check(`every page is in the menu at ${w} px`, r.hidden <= 0 && r.out === 0 && r.count === 9 && r.wide <= 1, JSON.stringify(r));
   await ctx.close();
 }
+
+// on a phone the pages are at the bottom, and the rest behind "More"
+({ ctx, page } = await open("overview", 390, 844));
+const bar = page.getByRole("navigation", { name: "Pages" });
+let b = await page.evaluate(() => { const n = document.querySelector(".tabbar").getBoundingClientRect(), top = document.querySelector(".topbar").getBoundingClientRect(); return { bottom: Math.round(innerHeight - n.bottom), top: top.height, small: [...document.querySelectorAll(".tabbar button")].filter((x) => x.offsetHeight < 44 || x.offsetWidth < 44).length, wide: document.documentElement.scrollWidth - innerWidth }; });
+check("on a phone there is one slim row on top and the pages are at the bottom", b.bottom === 0 && b.top <= 60 && b.small === 0 && b.wide <= 0 && (await bar.getByRole("button").count()) === 5, JSON.stringify(b));
+await bar.getByRole("button", { name: "Alerts" }).click(); await page.waitForTimeout(500);
+check("a tab opens its page", /#\/alerts/.test(page.url()) && (await bar.locator("[aria-current=page]").innerText()).trim().toLowerCase() === "alerts", page.url());
+await bar.getByRole("button", { name: "More" }).click(); await page.waitForTimeout(200);
+const more = page.getByRole("dialog", { name: "More pages" });
+check("More has all the others", (await more.getByRole("button").allInnerTexts()).join() === "Energy,Network,Maintenance,Settings,Audit log,Help", (await more.getByRole("button").allInnerTexts()).join());
+await more.getByRole("button", { name: "Energy" }).click(); await page.waitForTimeout(500);
+check("and then says where you are", /#\/energy/.test(page.url()) && (await more.count()) === 0 && /energy/i.test(await bar.getByRole("button").last().innerText()), await bar.getByRole("button").last().innerText());
+await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); await page.waitForTimeout(200);
+check("the end of a page is not hidden behind the bar", await page.evaluate(() => { const last = [...document.querySelectorAll(".app .panel")].at(-1); return !last || last.getBoundingClientRect().bottom <= document.querySelector(".tabbar").getBoundingClientRect().top; }));
+await ctx.close();
 
 // copies
 ({ ctx, page } = await open("settings/backup"));

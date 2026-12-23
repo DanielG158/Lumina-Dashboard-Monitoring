@@ -127,6 +127,10 @@ for (const mode of ["json", "redfish"]) {
   if (mode === "json") {
     const al = inst.alerts(d).conditions;
     const r = al.find((x) => x.key === "logical:0");
+    const gone = inst.alerts({ ...d, warnings: ["its own log: timed out", "the memory modules: HTTP 404"] }).conditions.filter((x) => x.key.startsWith("read-failed:"));
+    check("parts the iLO does not give are one note in plain words, not one each", gone.length === 1 && gone[0].severity === "info" && gone[0].title === "The iLO does not give 2 parts of its data" && gone[0].detail === "its own log, the memory modules. timed out; HTTP 404", JSON.stringify(gone));
+    check("one part is named", inst.alerts({ ...d, warnings: ["its own log: timed out"] }).conditions.find((x) => x.key === "read-failed:parts")?.title === "The iLO does not give its own log");
+    check("one slow answer is not mentioned at all", d.warnings.length === 0, JSON.stringify(d.warnings));
     check("the rebuilding volume raises a warning, not a critical alert", r?.severity === "warning" && /rebuilding/.test(r.title), JSON.stringify(r));
     check("the healthy volume raises nothing", !al.some((x) => x.key === "logical:1"));
     check("the rebuild alert says which drive it is rebuilding onto", /Rebuilding onto the drive in bay 1I:3:4/.test(r?.detail ?? ""), r?.detail);

@@ -11,6 +11,7 @@ import { DialogHost } from "./components/Dialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Finder } from "./components/Finder";
 import { HelpDialog } from "./components/Help";
+import { TabBar } from "./components/TabBar";
 import { hasUnsaved, okToLeave } from "./unsaved";
 import { AlertsPage } from "./pages/AlertsPage";
 import { AuditPage } from "./pages/AuditPage";
@@ -26,7 +27,7 @@ import { badge, keepUp } from "./device";
 import { applyTheme } from "./theme";
 import "./styles.css";
 
-const NAV_ICON: Record<string, string> = { overview: "dash", instances: "cube", alerts: "bell", energy: "bolt", network: "netcheck", maintenance: "wrench", settings: "gear", audit: "list" };
+const NAV_ICON: Record<string, string> = { overview: "dash", instances: "cube", alerts: "bell", summary: "chart", energy: "bolt", network: "netcheck", maintenance: "wrench", settings: "gear", audit: "list" };
 const TABS = ["overview", "instances", "alerts", "summary", "energy", "network", "maintenance", "settings", "audit", "tv"] as const;
 type Tab = (typeof TABS)[number];
 const readTabOf = (hash: string): Tab => {
@@ -76,7 +77,14 @@ export function App() {
   }, []);
 
   useEffect(() => { applyTheme(); void reloadAuth(); }, [reloadAuth]);
-  useEffect(() => { const t = setInterval(() => setClock(Date.now()), 30_000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    const t = setInterval(() => setClock(Date.now()), 30_000);
+    // and on the minute itself, so the clock in the bar and the large one on the Overview never differ
+    let turn = 0;
+    const next = () => { turn = window.setTimeout(() => { setClock(Date.now()); next(); }, 60_000 - (Date.now() % 60_000) + 20); };
+    next();
+    return () => { clearInterval(t); clearTimeout(turn); };
+  }, []);
 
   // A screen that is left on for weeks must not quietly show old numbers: say so when the link drops or no fresh data arrives,
   // and pick up a new Lumina version by itself.
@@ -302,15 +310,16 @@ export function App() {
               <span className="clock">{new Date(clock).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</span>
               <button className="btn sm find" onClick={() => setFinding(true)} title="Find any device, VM, disk, page or action (Ctrl K)" aria-label="Find anything"><Icon name="search" size={14} /><span className="find-label">Find</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd></button>
               <ThemeMenu />
-              <button className="btn sm" onClick={() => setHelp(true)} title="What this page shows, and keyboard shortcuts">Help</button>
+              <button className="btn sm help-enter" onClick={() => setHelp(true)} title="What this page shows, and keyboard shortcuts">Help</button>
               <button className="btn sm tv-enter" onClick={() => void enterTv()} title="Full-screen wall display that stays awake">TV mode</button>
               {auth.user ? (
-                <button className="btn sm" onClick={() => go("settings")} title="Account and settings">{auth.user.username} · {auth.user.role}</button>
+                <button className="btn sm account" onClick={() => go("settings")} title="Account and settings">{auth.user.username} · {auth.user.role}</button>
               ) : (
                 <button className="btn sm primary" onClick={() => setLogin({})}>Sign in</button>
               )}
             </div>
           </header>
+          <TabBar tabs={tabs} current={tab} icons={NAV_ICON} alerts={live.length} critical={crit > 0} onGo={go} onHelp={() => setHelp(true)} />
 
           {auth.openAccess && (
             <div className="panel notice" style={{ borderColor: "var(--warn)", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", padding: "8px 14px" }}>

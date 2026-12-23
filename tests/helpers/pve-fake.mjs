@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export async function fakePve({ guests, storages = [], tasks = [], disks = [], smart = {}, node = "pve", cores = 16 }) {
+export async function fakePve({ guests, storages = [], tasks = [], disks = [], smart = {}, node = "pve", cores = 16, configs = {}, permissions = null }) {
   const dir = mkdtempSync(join(tmpdir(), "lumina-pve-"));
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "2", "-subj", "/CN=fake"], { stdio: "ignore" });
   const state = { guests, storages, tasks, disks, smart, broken: false, listFails: false };
@@ -22,6 +22,9 @@ export async function fakePve({ guests, storages = [], tasks = [], disks = [], s
       if (p === `/nodes/${node}/status`) return send(200, { data: { cpuinfo: { cpus: cores, sockets: 1, model: "Fake" }, loadavg: ["0.1", "0.1", "0.1"], memory: { used: 16e9, total: 64e9 } } });
       if (p === `/nodes/${node}/disks/list`) return send(200, { data: state.disks });
       if (p === `/nodes/${node}/disks/smart`) { const d = decodeURIComponent(/disk=([^&]+)/.exec(q.url)?.[1] ?? ""); return state.smart[d] ? send(200, { data: state.smart[d] }) : send(500, {}); }
+      const cfg = /^\/nodes\/[^/]+\/(?:qemu|lxc)\/(\d+)\/config$/.exec(p);
+      if (cfg && configs[cfg[1]]) return send(200, { data: configs[cfg[1]] });
+      if (p === "/access/permissions" && permissions) return send(200, { data: permissions });
       return send(403, {});
     });
   });

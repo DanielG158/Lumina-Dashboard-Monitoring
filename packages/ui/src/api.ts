@@ -144,6 +144,10 @@ export interface Channel {
   secretsSet: string[];
 }
 
+export interface ReportLine { text: string; value?: string; note?: string; tone?: "good" | "warn" | "bad" }
+export interface Report { site: string; from: string; to: string; headline: string; tone: "good" | "warn" | "bad"; sections: { id: string; title: string; lines: ReportLine[] }[] }
+export interface ReportSettings { every: "never" | "week" | "month"; day: number; time: string; channels: number[]; devices: boolean }
+export interface Advice { id: string; weight: 1 | 2 | 3; title: string; why: string; how: string; instanceId: string | null; items: { id: string; label: string; detail?: string; row?: string }[]; page?: string }
 export interface Release { version: string; date: string | null; lines: string[] }
 export interface UpdateNews { enabled: boolean; checkedAt: number | null; error: string | null; latest: string | null; news: Release[] }
 /** how Lumina itself is doing */
@@ -421,6 +425,13 @@ export const api = {
   saveAlertRules: (r: { quietHours: QuietHours; escalation: EscalationRule }) => req<{ ok: true; quietNow: boolean }>("/alert-rules", json("PUT", r)),
   settings: () => req<AppSettings>("/settings"),
   saveSettings: (s: Omit<AppSettings, "muted">) => req("/settings", json("PUT", s)),
+  report: (from: string, to: string) => req<Report>(`/report?from=${from}&to=${to}`),
+  reportSettings: () => req<ReportSettings & { timezone: string | null }>("/report/settings"),
+  saveReportSettings: (s: ReportSettings) => req("/report/settings", json("PUT", s)),
+  sendReport: (s: ReportSettings) => req("/report/send", json("POST", s)),
+  checkup: () => req<{ list: Advice[]; hidden: number }>("/checkup"),
+  hideAdvice: (id: string) => req("/checkup/hide", json("POST", { id })),
+  showAdvice: () => req("/checkup/hide", { method: "DELETE" }),
   care: () => req<Care>("/server/care"),
   update: () => req<UpdateNews>("/server/update"),
   saveCare: (b: { copies?: { enabled: boolean; keep: number }; updateCheck?: boolean; heartbeat?: string | null }) => req<{ ok: true; heartbeat: { at: number | null; error: string | null }; update: UpdateNews }>("/server/care", json("PUT", b)),

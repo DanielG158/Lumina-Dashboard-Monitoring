@@ -272,6 +272,8 @@ A ruled row of count plates with zero gap, separated by hairlines. Figure first,
 ### Navigation
 Mono caps tabs at 11.5px with 0.12em tracking, muted by default, ink on hover. The current tab is ink with a 2px ink underline. Tab icons are hidden. Alert counts sit in a small square red badge.
 
+On a phone (up to 700px) the top is one slim row (mark, live dot, search, Display) and the pages are a bar at the bottom: Overview, Devices, Alerts, Summary and *More*, each an icon over a 9.5px mono caption, at least 44px high, the current one ink with a 3px rule at the bar's top edge. *More* is a sheet from the bottom with the other pages; when one of those is open, the last tab carries its name. Chips that filter a page become one row to swipe through.
+
 ### Rows and tables
 Table heads in mono caps over a strong ink rule; cells divided by hairlines; numbers right-aligned and tabular. Row hover is a 35% seal wash. On phones, tables marked stacked turn into wrapped rows with mono captions. Alert rows that are critical or warning get a tinted fill and an inset 1px outline in the status ink.
 
@@ -280,6 +282,23 @@ At the right of the Overview headline: the time in 24-hour form (HH:MM) at 2.6em
 
 ### Headline band
 The status sentence at display size beside its status mark and the clock, with a muted sans sub-line beneath and a hairline rule under the band. Warning and critical headlines print in the status ink and thicken the rule to 3px in that ink.
+
+### Charts
+- Drawn in real pixels (`components/plot.tsx`): text stays 11px mono and lines stay 1.5px on any screen. Never scale an SVG with text in it.
+- One or two lines, never more. The first is Press Ink. The second, for pairs that belong together (in and out, down and up), is `--line-2`, a periwinkle step per theme that stays apart from ink for colour-blind readers; two lines always have a legend with their current values. Status inks are never used for a line.
+- The lowest and highest of each stretch are a seal-coloured band behind a single line. A limit is a dashed hairline with its name.
+- Axes: about four round values, hairline grid, times on whole hours, days or months. A line stops where readings are missing.
+- Every chart answers the pointer and the arrow keys with a small paper card: time first, then the values.
+- Amounts per day or hour are bars of at most 24px in ink; what is still to come is an outline.
+- A small trend line on a tile has a minimum span (6 °C, 10%), so a calm reading looks calm.
+
+### Finder
+A sheet of paper over the page (Ctrl K): one input without a box, a hairline, rows of 36px (44px on touch) with the kind in mono caps at the right. The chosen row has a seal wash. Actions appear only when their verb is typed, and none that stops something.
+
+### Plain words
+Two places speak in sentences instead of figures: *In short* on the Summary page and *Worth doing* on Maintenance.
+- *In short*: the headline of the period over a 2px rule in its status ink, then short lists in up to three columns; a line is text, a small note under it, and at most one value at the right.
+- *Worth doing*: one line each, opened by a click. The reason comes before the instruction. Only the heaviest kind has an amber tag; nothing here is red, because nothing here is broken.
 
 ## Do's and Don'ts
 

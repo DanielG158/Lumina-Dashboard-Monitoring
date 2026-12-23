@@ -58,3 +58,25 @@ export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task
 /** After this long, a guest that stopped by itself (or on purpose) is simply one that is off. */
 export const CRASH_NEWS_S = 7 * 86400;
 export const STOP_NEWS_S = 86400;
+
+/** The few settings of a guest that matter for keeping it running, out of everything its configuration holds. */
+export interface GuestSetup {
+  /** starts by itself with the host */
+  onboot: boolean;
+  /** a VM's guest agent is switched on in Proxmox (null for containers, which need none) */
+  agent: boolean | null;
+  /** disks that belong to the guest but are not attached any more */
+  leftover: string[];
+  /** a CD image that is still in the drive */
+  cdrom: string | null;
+}
+export function guestSetup(type: string | undefined, c: Record<string, unknown>): GuestSetup {
+  const text = (k: string) => (c[k] === undefined || c[k] === null ? "" : String(c[k]));
+  const cd = Object.keys(c).filter((k) => /^(ide|sata|scsi)\d+$/.test(k)).map(text).find((v) => /media=cdrom/.test(v) && !/^none\b/.test(v) && !/cloudinit/.test(v));
+  return {
+    onboot: text("onboot") === "1",
+    agent: type === "qemu" ? /^(1|enabled=1)(,|$)/.test(text("agent")) || /(^|,)enabled=1(,|$)/.test(text("agent")) : null,
+    leftover: Object.keys(c).filter((k) => /^unused\d+$/.test(k)).map((k) => text(k).split(",")[0]),
+    cdrom: cd ? cd.split(",")[0] : null,
+  };
+}

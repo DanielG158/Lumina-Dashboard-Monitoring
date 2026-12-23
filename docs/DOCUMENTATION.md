@@ -174,6 +174,10 @@ the reminders back. An acknowledgement ends by itself when the problem is fixed.
 
 **Storage forecast.** From each volume's history (last 14 days, hourly averages) Lumina fits a straight line and estimates when it will be full. It is shown on the Overview ("full in ~N days") and in the Proxmox storage table, and raises a warning when it is within 14 days (adjustable in Settings, General), critical within 3. It needs about two days of history, and it says "no clear trend" when usage goes up and down (a weekly backup volume that fills and is pruned fits a line poorly).
 
+**Worth doing** (Maintenance tab, signed-in users). A list worked out from what Lumina reads anyway; nothing is changed on any device. Checked are: guests that have run for three days or more and do not start at boot (left out: guests under HA), backups that are only on storage of the same server, more memory promised to running guests than the server has, guests with four or more cores that never used a third of them in 14 days or more (only on a host whose running guests have more cores together than it has threads), updates and a pending restart of the host, snapshots older than 30 days, VMs without the guest agent, disks that are not attached, guests that are off for 90 days, a Proxmox token that may change permissions, a UPS battery of four years or older or less than 6 minutes of runtime, IPMI, the SNMP name "public" and a missing time server on an iLO, and for Lumina itself: no channel and no phone, no sign of life, no downloaded backup for half a year, certificates that are neither checked nor pinned, and alerts that came up twenty times in a month. A guest's settings are read once an hour with `GET .../config`, which `PVEAuditor` allows. *Not for me* hides a suggestion, the × one line of it; *Show everything again* brings all back.
+
+**Report.** `GET /api/report?from=&to=` puts a period into words: problems still open (when the period runs until today), what came up and was fixed with the time it lasted (one alert that came several times is one line), devices and network checks that were out of reach, electricity against the same time before, age of backups, volumes that are filling up, air intake temperatures, and the first suggestions. It is on top of the Summary page; visitors get it without the suggestions. It can be sent every week (the seven days before) or on the first of the month (the month before) at a time in the site's time zone. A report that cannot be delivered waits in the outbox like any message; when Lumina was off at that time it is sent later the same day.
+
 ## 4c. Energy and cost
 
 The Energy tab turns the power readings Lumina already records into kWh and money.
@@ -322,6 +326,8 @@ Storage: the table `series` has one row per reading with its device and name, `s
 - **The Overview** shows at most six tiles (more only if more have a problem). Click a guest, monitor, device or alert to open it. Columns size their text separately, and show "+N more" rather than shrinking below a readable size.
 - **Alerts** can be acknowledged or muted (1 hour, 24 hours, 7 days, or until unmuted), also several at once.
 - **Safety:** stopping a guest, powering a server off and removing a device ask in a dialog that wants the name typed, and the result is followed until the device confirms it. Pausing can be undone from the message it shows.
+- **On a phone** (up to 700 pixels wide) the pages are in a bar at the bottom: Overview, Devices, Alerts, Summary and *More* for the rest and Help. When one of the other pages is open, the last tab carries its name.
+- **The demo.** `pnpm demo` starts a second Lumina on port 4000 with made-up devices and a year of history, in a temporary folder that is removed when you stop it. `node scripts/demo.mjs --shots` also draws the pictures in `docs/screenshots`.
 - **Find anything** (Ctrl K or ⌘K, or *Find* in the top bar): devices, guests by name, number, address or tag, storage, disks and drive bays by serial number, memory modules, monitors, checks, links, hostnames, open problems, pages, parts of Settings and themes. Actions appear only when you type their name: `start <guest>` and `console <guest>` for operators. What a visitor cannot see is not found either.
 - **Keys:** Ctrl K finds anything, 1-8 switch pages, `/` searches the page, `T` TV mode, `?` help, Esc closes. In TV mode the Exit button appears when the mouse or screen is touched.
 - Works on phones: the layout stacks and scrolls normally on narrow screens.
@@ -461,6 +467,9 @@ State-changing requests must be same-origin JSON.
 | `GET`/`PUT /api/server`, `POST /api/server/certificate`, `/restart` | admin | Ports, HTTPS, certificate, restart |
 | `POST /api/backup`, `/api/restore` | admin | Backup and restore |
 | `GET`/`PUT /api/server/care`, `POST /api/server/copies`, `POST /api/server/copies/:name/restore`, `GET /api/server/update` | admin | Lumina itself: vitals, nightly copies, sign of life, new versions |
+| `GET /api/report?from=&to=` | anon | A period in plain words |
+| `GET`/`PUT /api/report/settings`, `POST /api/report/send` | admin | When and where the report is sent; send one now |
+| `GET /api/checkup`, `POST`/`DELETE /api/checkup/hide` | op | Suggestions, hiding them and showing all again |
 | `GET /api/metrics` | anon | Latest value of every reading, for Prometheus |
 | `GET /api/uptime?days=` | anon | How often each network check answered, per day |
 | `GET /api/alerts/noisy?days=` | anon | The alerts that come up most often |
@@ -496,6 +505,7 @@ The tests live in `tests/` and run with `pnpm test` (everything, needs Chromium)
 - **push.test.mjs, push-ui.test.mjs:** encryption against the example in RFC 8291, who may see and change which device, only real push services, and in a real browser: turning it on, a delivered notification, acknowledging from it, the offline page.
 - **outbox.test.mjs:** messages during an outage, across a restart and in quiet hours. **http.test.mjs:** kept-open connections that were closed meanwhile.
 - **history.test.mjs:** the compact chart storage, converting the old one, days by the local clock. **selfcare.test.mjs, selfcare-ui.test.mjs:** nightly copies and going back to one, own alerts, sign of life, new versions, Prometheus.
+- **report.test.mjs, report-ui.test.mjs:** every suggestion with and without its cause, hiding them, the wording and timing of the report, what visitors see.
 - **features.test.mjs:** maintenance windows, scheduled actions, backup freshness, storage forecast, and the energy engine (tariffs, gap filling, billing cycles, calibration, custom date ranges).
 - **guest-cost.test.mjs:** how the server's electricity is split between guests, with hand-calculated answers.
 - **security.test.mjs:** setup code, a permission matrix over every API route, cross-site posts, injection payloads, size limits, error leakage, headers, redaction over HTTP and WebSocket, an XSS payload rendered in a real browser, file permissions, no secrets in logs.

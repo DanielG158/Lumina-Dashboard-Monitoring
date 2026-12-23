@@ -106,7 +106,7 @@ broken = false;
 // ---- phones ----
 for (const hash of ["overview", "instances", "alerts", "energy", "network", "maintenance", "settings"]) {
   ({ ctx, page } = await open(hash, 390, 800));
-  const m = await page.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, hidden: [...document.querySelectorAll(".nav button")].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 1 || r.height < 40; }).length, dot: !!document.querySelector(".live .dot")?.getBoundingClientRect().width }));
+  const m = await page.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth, hidden: [...document.querySelectorAll(".tabbar button")].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 1 || r.height < 40; }).length, dot: !!document.querySelector(".live .dot")?.getBoundingClientRect().width }));
   check(`phone ${hash}: no sideways scrolling, every section reachable, live dot shown`, m.over <= 1 && m.hidden === 0 && m.dot, JSON.stringify(m));
   await ctx.close();
 }

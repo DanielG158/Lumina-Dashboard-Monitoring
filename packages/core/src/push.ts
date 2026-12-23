@@ -3,6 +3,7 @@ import { HttpError, httpRequestRaw } from "@lumina/sdk";
 import type { Store } from "./db.js";
 import { sha256 } from "./crypto.js";
 import type { Notification, Severity } from "./notify.js";
+import { reportShort } from "./report.js";
 
 // Notifications to a phone or browser through its own push service (Apple, Google, Mozilla, Microsoft). The message is encrypted for
 // that one browser before it leaves Lumina (RFC 8291), so the push service only sees that something was sent, not what.
@@ -86,6 +87,7 @@ const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).
 
 /** What appears on the lock screen. A "fixed" message carries the tag of the problem, so it takes its place instead of adding a second one. */
 export function pushMessage(n: Notification): PushMessage {
+  if (n.report) return { title: cut(n.title, 120), body: cut(reportShort(n.report), 400), severity: "info", resolved: false, tag: "report", url: "/#/summary" };
   const one = n.items?.length === 1 ? n.items[0] : null;
   const words = n.kind === "digest" || n.kind === "escalation" ? "" : n.resolved ? "Fixed: " : n.severity === "critical" ? "Critical: " : "";
   const place = one?.instanceId && one.instanceId !== "lumina" && !n.title.includes(one.instanceId) ? `${one.instanceId}. ` : "";

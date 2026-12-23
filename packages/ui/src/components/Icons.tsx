@@ -41,6 +41,9 @@ const PATHS: Record<string, ReactNode> = {
   "chev-left": <path d="m15 6-6 6 6 6" />,
   "chev-up": <path d="m6 15 6-6 6 6" />,
   refresh: (<><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v4.5h-4.5" /></>),
+  more: (<><circle cx="5.5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="18.5" cy="12" r="1.2" /></>),
+  help: (<><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.6 2.6 0 1 1 3.6 2.4c-.8.4-1.1.9-1.1 1.8" /><path d="M12 17h.01" /></>),
+  chart: (<><path d="M4 20h16" /><path d="M6.5 16v-4M11 16V7M15.5 16v-6M20 16V4" /></>),
   default: (<><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M9 12h6" /></>),
 };
 

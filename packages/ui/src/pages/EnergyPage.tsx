@@ -121,12 +121,12 @@ export function EnergyPage() {
 
       {data && c && !data.settingsNote && (
         <>
-          <div className="kpis" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
+          <div className="kpis energy-kpis">
             <div className="kpi neutral"><div className="k-label">Energy used</div><div className="k-value">{data.kwh >= 100 ? data.kwh.toFixed(0) : data.kwh.toFixed(2)}<small>kWh</small></div><div className="k-sub">{data.avgW !== null ? `average ${Math.round(data.avgW)} W` : "no readings"}{compared(data) && <><br />{compared(data)}</>}</div></div>
             <div className="kpi neutral">
               <div className="k-label">{cycle ? "Cost this cycle" : "Cost"}</div>
               <div className="k-value" style={{ fontSize: "1.5em" }}>{money(c, data.cost.total)}</div>
-              <div className="k-sub">{cycle ? `energy ${money(c, data.cost.energy)}${data.cost.fixed ? ` + fee ${money(c, data.cost.fixed)}` : ""}${data.cost.tax ? ` + tax ${money(c, data.cost.tax)}` : ""}` : `${data.tariffType === "flat" ? "flat rate" : data.tariffType === "tou" ? "time-of-day rates" : "progressive blocks"}${data.cost.tax ? ` + ${money(c, data.cost.tax)} tax` : ""}`}</div>
+              <div className="k-sub">{cycle && !data.cost.fixed && !data.cost.tax && data.kwh > 0 ? `${money(c, data.cost.energy / data.kwh)} per kWh` : cycle ? `energy ${money(c, data.cost.energy)}${data.cost.fixed ? ` + fee ${money(c, data.cost.fixed)}` : ""}${data.cost.tax ? ` + tax ${money(c, data.cost.tax)}` : ""}` : `${data.tariffType === "flat" ? "flat rate" : data.tariffType === "tou" ? "time-of-day rates" : "progressive blocks"}${data.cost.tax ? ` + ${money(c, data.cost.tax)} tax` : ""}`}</div>
             </div>
             <div className="kpi neutral"><div className="k-label">Peak / lowest</div><div className="k-value">{data.peakW !== null ? Math.round(data.peakW) : "—"}<small>W</small></div><div className="k-sub">lowest {data.minW !== null ? `${Math.round(data.minW)} W` : "—"}</div></div>
             {projected && (

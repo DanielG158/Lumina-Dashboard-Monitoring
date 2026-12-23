@@ -78,7 +78,7 @@ export function CarePanel() {
 
       <div className="stack">
         <h3 style={{ margin: 0 }}>Sign of life</h3>
-        <div className="hint">When the machine Lumina runs on is off, Lumina cannot tell you. Give it an address to call every minute, and the service behind it tells you when the calls stop: a <b>push monitor</b> of Uptime Kuma (best on another machine), or a free check at healthchecks.io.</div>
+        <div className="hint">When the machine Lumina runs on is off, Lumina cannot tell you. Give it an address to call every minute, and the service behind it tells you when the calls stop: a <b>push monitor</b> of Uptime Kuma (best on another machine), or a free check at healthchecks.io. Give it a limit of about 5 minutes, so that a restart of Lumina does not set it off.</div>
         {c.heartbeat.host ? (
           <div className="subpanel row" style={{ marginTop: 0 }}>
             <span className={`dot ${c.heartbeat.error ? "down" : c.heartbeat.at ? "up" : "unknown"}`} />

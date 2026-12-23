@@ -1,6 +1,6 @@
 // Lumina's service worker: shows notifications, and a plain page when Lumina cannot be reached. It never keeps app files or data,
 // so there is no old version and no old number to get stuck on.
-const OFFLINE = "/offline.html";
+const OFFLINE = "/offline.html"; // fetched again whenever this file changes: version 2
 self.addEventListener("install", (e) => { e.waitUntil(caches.open("lumina-offline").then((c) => c.add(new Request(OFFLINE, { cache: "reload" })))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => { e.waitUntil(self.clients.claim()); });
 self.addEventListener("fetch", (e) => {

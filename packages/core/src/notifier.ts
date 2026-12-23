@@ -63,6 +63,7 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
 
   /** the message as this place wants it, or null when it asked not to get this kind */
   function meantFor(t: Target, n: Notification): Notification | null {
+    if (n.kind === "report") return n; // whoever gets it was chosen by hand
     if (n.kind !== "digest" || !n.items) return RANK[n.severity] >= RANK[t.minSeverity] ? n : null;
     const items = n.items.filter((i) => RANK[i.severity] >= RANK[t.minSeverity]);
     return items.length ? { ...n, ...digestOf(items, n.late !== undefined), items } : null;
@@ -140,6 +141,8 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
     escalate: async (n: Notification) => { await Promise.all(channels((ch) => ch.route !== "normal").map((t) => hand(t, n))); },
     /** one message for one channel only (the daily reminder) */
     sendTo: (ch: ChannelRow, n: Notification) => hand(channelTarget(ch), n),
+    /** The report: only the channels that were ticked for it, and the phones when that was ticked. */
+    report: async (n: Notification, ids: number[], toDevices: boolean) => { await Promise.all([...channels((ch) => ids.includes(ch.id)), ...(toDevices ? devices() : [])].map((t) => hand(t, n))); },
     /** Runs every few seconds: tries again what is due. */
     async flush() {
       const waiting = store.outbox.targets();
