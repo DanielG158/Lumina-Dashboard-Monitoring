@@ -9,10 +9,14 @@ export interface GuestNote {
   seen?: 1;
   /** who stopped it, from Proxmox's task list */
   by?: string;
+  /** it ran before its host was restarted, and did not come back */
+  boot?: 1;
+  /** it has been up since its host was started a moment ago: if it goes off now, that is news at once */
+  ran?: 1;
 }
 export type GuestBook = Record<string, GuestNote>;
 
-interface Guest { vmid?: number; status?: string; template?: number; lock?: string }
+interface Guest { vmid?: number; status?: string; template?: number; lock?: string; node?: string }
 interface Task { type: string; id?: string; user: string; starttime: number }
 
 /** Tasks that switch a guest off because somebody (or something they set up) asked for it. */
@@ -26,11 +30,15 @@ export function stoppedBy(tasks: Task[], vmid: number, off: number): string | nu
   return t?.user ?? null;
 }
 
+/** After a restart the host starts its guests one after the other. For this long, one that is not up yet is starting, not lost. */
+export const HOST_START_S = 10 * 60;
+
 /**
  * Brings the book up to date with the guests as they are now. `book` null means Lumina has never looked at this Proxmox before:
- * what is off then has probably been off for long. `meant` holds the guests Lumina itself was just asked to stop.
+ * what is off then has probably been off for long. `meant` holds the guests Lumina itself was just asked to stop. `uptime` says how
+ * long each host has been up: one that was restarted a moment ago gets time to start its guests before any of them is missed.
  */
-export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task[], meant: Set<number>, nowS: number): { book: GuestBook; changed: boolean } {
+export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task[], meant: Set<number>, nowS: number, uptime: Record<string, number> = {}): { book: GuestBook; changed: boolean } {
   const next: GuestBook = {};
   let changed = book === null;
   for (const g of guests) {
@@ -39,12 +47,16 @@ export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task
     // a backup in "stop" mode switches the guest off and on again by itself; "unknown" means its node does not answer
     const running = g.status === "running" || g.lock === "backup";
     if (g.status === "unknown" && old) { next[g.vmid] = old; continue; }
+    const up = g.node ? uptime[g.node] : undefined, starting = up !== undefined && up < HOST_START_S;
+    // It ran until the host went down, or was shut down along with it: now it is starting. Not one that has been seen up since.
+    const wentAlong = old && !old.ran && (old.off === null || (up !== undefined && old.off > 0 && old.off <= nowS - up + 30 && old.off >= nowS - up - NEAR_S));
+    if (!running && starting && wentAlong) { next[g.vmid] = { off: null, boot: 1 }; if (!old.boot) changed = true; continue; }
     let note: GuestNote;
-    if (running) note = { off: null };
+    if (running) note = starting ? { off: null, ran: 1 } : { off: null };
     else if (!old) note = { off: book === null ? 0 : nowS };
-    else if (old.off === null) note = meant.has(g.vmid) ? { off: nowS } : { off: nowS, seen: 1 };
+    else if (old.off === null) note = meant.has(g.vmid) ? { off: nowS } : { off: nowS, seen: 1, ...(old.boot ? { boot: 1 } : {}) };
     else note = { ...old };
-    if (note.seen && !note.by && note.off !== null && nowS - note.off < NEAR_S) {
+    if (note.seen && !note.by && !note.boot && note.off !== null && nowS - note.off < NEAR_S) {
       const who = stoppedBy(tasks, g.vmid, note.off);
       if (who) note.by = who;
     }

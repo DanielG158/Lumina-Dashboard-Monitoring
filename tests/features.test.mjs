@@ -55,7 +55,7 @@ console.log(`seeded ${rows.length} metric rows`);
 // ---------------- fake devices ----------------
 let upsStatus = "ONLINE";
 const nis = net.createServer((s) => s.on("data", () => {
-  for (const l of [`MODEL    : Fake\n`, `STATUS   : ${upsStatus}\n`, `LOADPCT  : 020.0 Percent\n`, `BCHARGE  : 100.0 Percent\n`, `TIMELEFT : 30.0 Minutes\n`, `NOMPOWER : 700 Watts\n`]) { const b = Buffer.from(l); const h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
+  for (const l of [`MODEL    : Fake\n`, `STATUS   : ${upsStatus}\n`, `LOADPCT  : 020.0 Percent\n`, `BCHARGE  : 100.0 Percent\n`, `TIMELEFT : 30.0 Minutes\n`, `TONBATT  : ${upsStatus === "ONLINE" ? 0 : 120} Seconds\n`, `NOMPOWER : 700 Watts\n`]) { const b = Buffer.from(l); const h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
   s.end(Buffer.alloc(2));
 })).listen(0, "127.0.0.1");
 const hooks = [];

@@ -44,6 +44,8 @@ export interface AlertCondition {
   detail?: string;
   /** When this changes while the alert is open, the problem got worse: it is announced again as a new alert. */
   rev?: string;
+  /** There is no time to look twice (the battery of a UPS is nearly empty): told at the first sight of it, and at once. */
+  urgent?: boolean;
   /**
    * Two devices can report the same finding: a disk's bad sectors are seen by the server's iLO and by Proxmox. Findings that share
    * one of these ids are one problem. Only the one with the highest weight is raised, unless the other one is more serious.
@@ -120,6 +122,7 @@ export * from "./http.js";
 export * from "./smart.js";
 export * from "./ssh.js";
 export * from "./trend.js";
+export * from "./volumes.js";
 
 export function defineModule<TConfig>(def: ModuleDefinition<TConfig>): ModuleDefinition<TConfig> {
   return def;

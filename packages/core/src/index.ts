@@ -1,11 +1,11 @@
-import { uptime as osUptime } from "node:os";
+import { hostname, networkInterfaces, uptime as osUptime } from "node:os";
 import Fastify from "fastify";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import { Server as SocketServer } from "socket.io";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { X509Certificate, createPrivateKey, randomBytes } from "node:crypto";
+import { X509Certificate, createPrivateKey, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -30,22 +30,22 @@ import { DailyStats, addDays, buildSummary, buildUptime, dayOf, dayStart } from 
 import { CHANNEL_TYPES, deliver } from "./notify.js";
 import { createNotifier } from "./notifier.js";
 import { createReminders } from "./email.js";
-import { PushGone, allowedEndpoint, sendPush, vapidKeys } from "./push.js";
+import { PushGone, ackCode, allowedEndpoint, sendPush, vapidKeys } from "./push.js";
 import { loadTls, startHttpRedirect } from "./tls.js";
 import { redactState, forViewer } from "./redact.js";
 import { sha256 } from "./crypto.js";
 import { Maintenance } from "./maintenance.js";
 import { Scheduler, nextRun } from "./scheduler.js";
-import { EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, formatMoney, linkServers, listSources, loadEnergySettings, rawKwhBetween, rollupEnergy } from "./energy.js";
+import { findDoubles, EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, formatMoney, linkServers, listSources, loadEnergySettings, rawKwhBetween, rollupEnergy } from "./energy.js";
 import { forecastConditions, forecastStorage, type StorageForecast } from "./forecast.js";
 import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } from "./setup-code.js";
 import { connect as tlsConnect } from "node:tls";
-import { ensureSshKey, parseSshTarget, smartSetup, sourceAddressFor, type AlertCondition } from "@lumina/sdk";
+import { ensureSshKey, parseSshTarget, isFingerprint, smartSetup, sourceAddressFor, twinVolumes, type AlertCondition } from "@lumina/sdk";
 import { DEFAULT_CONFIG, applyPendingRestore, dataDir, dbPath, ensureDataDir, envOverrides, loadServerConfig, quarantineConfig, readFileConfig, restartSupported, saveFileConfig } from "./config.js";
 import { createBackup, openBackup, stageRestore, type BackupBundle } from "./backup.js";
 import { DEFAULT_COPIES, beat, copyDue, exposition, listCopies, lookForUpdate, makeCopy, newer, room, selfConditions, stageCopy, vitals, type Beat, type CopySettings, type UpdateInfo } from "./selfcare.js";
 import { EscalationBody, QuietHoursBody, createEscalation, createQuietGate, escalation, quietHours } from "./rules.js";
-import { PUBLIC_PATHS, clientIp, createAuth, parseCookies, registerAuthRoutes, requireRole } from "./auth.js";
+import { PUBLIC_PATHS, clientIp, createAuth, parseCookies, registerAuthRoutes, requireRole, sessionCookie } from "./auth.js";
 
 process.umask(0o077); // everything Lumina writes (database, key, certificates, config) is private to its own user
 ensureDataDir();
@@ -159,7 +159,9 @@ function dependencyProblem(id: string, parent: string): string | null {
   for (let cur: string | undefined = parent, n = 0; cur && n < 64; cur = map[cur], n++) if (cur === id) return `${parent} already depends on ${id}, so ${id} can't depend on it`;
   return null;
 }
-const engine = new AlertEngine(store, io, (n) => gate.send(n), () => ({ confirmPolls: settings().alertConfirmPolls, muted: settings().muted }), (id) => maintenance.activeFor(id), {
+/** A device that is asked every two seconds must not turn a flicker into two messages: how long a problem has to last, and to be gone. */
+const CONFIRM_S = Number(process.env.LUMINA_CONFIRM_SECONDS ?? 20), CLEAR_S = Number(process.env.LUMINA_CLEAR_SECONDS ?? 30);
+const engine = new AlertEngine(store, io, (n) => gate.send(n), () => ({ confirmPolls: settings().alertConfirmPolls, muted: settings().muted, confirmSeconds: CONFIRM_S, clearSeconds: CLEAR_S }), (id) => maintenance.activeFor(id), {
   parentOf: (id) => dependsOn()[id] ?? null,
   childrenOf: (id) => Object.entries(dependsOn()).filter(([, p]) => p === id).map(([c]) => c),
   failing: (id) => registry.health(id)?.failing ?? false,
@@ -218,7 +220,8 @@ registry.onPoll = (info) => {
     const sp = (info.data as { speed?: { at: number; downMbps: number | null; upMbps: number | null; latencyMs: number | null; error: string | null } | null } | null)?.speed;
     if (sp?.at) store.speed.add({ instanceId: info.instanceId, ts: Math.floor(sp.at / 1000), down: sp.downMbps, up: sp.upMbps, latency: sp.latencyMs, error: sp.error });
   }
-  const derived = ok && info.moduleId === "proxmox" ? forecastConditions(forecasts(), info.instanceId, settings().forecastWarnDays) : [];
+  const twins = ok && info.moduleId === "proxmox" ? twinVolumes(((info.data as { storage?: { name: string; node: string; kind: string; used: number; total: number; shared: boolean }[] } | null)?.storage) ?? []) : new Map<string, string>();
+  const derived = ok && info.moduleId === "proxmox" ? forecastConditions(forecasts(), info.instanceId, settings().forecastWarnDays, twins) : [];
   void engine.evaluate(info.instanceId, { conditions: info.conditions ? [...info.conditions, ...derived] : null, down: info.status === "disconnected" && !outage && Date.now() - startedAt >= startupGraceMs, error: info.error, unknown: info.unknown, covered: info.covered });
 };
 registry.onRemoved = (id) => {
@@ -264,6 +267,8 @@ app.addHook("onRequest", async (req, reply) => {
   if (session) {
     req.user = session.user;
     req.sessionHash = session.hash;
+    // "signed out after eight hours without activity" also has to hold for the cookie, not only for the list of sessions here
+    if (session.renew && path !== "/api/auth/logout") reply.header("set-cookie", sessionCookie(req, session.renew.token, session.renew.maxAge));
     return;
   }
   if (openAccess()) {
@@ -598,6 +603,17 @@ app.post("/api/alerts/ack", { preHandler: operator }, async (req, reply) => {
   return { ok: true };
 });
 
+// "I know" on a phone: the notification itself carries the proof, so it also counts when nobody is signed in on that phone any more.
+app.post("/api/alerts/ack-code", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
+  const b = z.object({ key: z.string().min(1).max(200), instanceId: z.string().min(1).max(64), ack: z.object({ device: z.number().int(), code: z.string().min(20).max(100) }) }).parse(req.body);
+  const device = store.push.list().find((d) => d.id === b.ack.device), user = device && store.users.byId(device.userId);
+  const want = Buffer.from(ackCode(store, b.ack.device, b.instanceId, b.key)), got = Buffer.from(b.ack.code);
+  if (!device || !user || want.length !== got.length || !timingSafeEqual(want, got)) return reply.code(403).send({ error: "This notification can no longer be answered. Open Lumina instead." });
+  if (!engine.acknowledge(b.instanceId, b.key, user.username, null)) return reply.code(404).send({ error: "That alert is not active any more" });
+  store.audit.add(user.username, "alert-acknowledged", `${b.instanceId}: ${b.key}`, `from the notification on ${device.name}`, clientIp(req));
+  return { ok: true };
+});
+
 app.delete("/api/alerts/ack", { preHandler: operator }, async (req, reply) => {
   const { key, instanceId } = z.object({ key: z.string().min(1), instanceId: z.string().min(1).max(64) }).parse(req.query);
   if (!engine.unacknowledge(instanceId, key)) return reply.code(404).send({ error: "That alert is not active any more" });
@@ -663,7 +679,7 @@ app.put("/api/channels/:id", { preHandler: admin }, async (req, reply) => {
   for (const k of secretKeys(row.type)) if (!config[k]) config[k] = row.config[k];
   checkChannel(row.type, config);
   store.channels.update(id, { name: body.name, config, enabled: body.enabled, minSeverity: body.minSeverity, route: body.route });
-  notifier.retryNow(`channel:${id}`);
+  notifier.works(`channel:${id}`); // until the next message says otherwise
   audit(req, "channel-edited", body.name);
   return { ok: true };
 });
@@ -682,7 +698,7 @@ app.post("/api/channels/:id/test", { preHandler: admin }, async (req, reply) => 
   try {
     await deliver(ch, { severity: "warning", resolved: false, instanceId: "lumina", title: "Test notification from Lumina", lines: [`Sent by ${req.user!.username}. If you can read this, the channel works.`] });
     store.channels.recordResult(id, null);
-    notifier.retryNow(`channel:${id}`);
+    notifier.works(`channel:${id}`);
     return { ok: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -734,6 +750,7 @@ app.post("/api/push/:id/test", { preHandler: operator }, async (req, reply) => {
   try {
     await sendPush(store, d.keys, { title: "Lumina can reach this device", body: "Alerts will look like this.", severity: "warning", resolved: false, tag: "test", url: "/#/alerts" });
     store.push.result(d.id, null);
+    notifier.works(`push:${d.id}`);
     return { ok: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -904,7 +921,7 @@ async function careFor() {
   // one that fails (no room, a disk that is read-only) is tried again after an hour, not every minute
   if (s.enabled && Date.now() - copyTriedAt > 3600_000 && copyDue(last, new Date(), siteTz(), Date.now() - startedAt)) { copyTriedAt = Date.now(); await copyNow().catch(() => undefined); }
   const cert = tls && !tls.generated ? { validTo: Date.parse(new X509Certificate(tls.cert).validTo) } : null;
-  aboutLumina = selfConditions({ disk: room(), copies: { settings: s, last: listCopies()[0]?.at ?? null, error: copyError }, certificate: cert });
+  aboutLumina = selfConditions({ disk: room(), copies: { settings: s, last: listCopies()[0]?.at ?? null, error: copyError }, certificate: cert, undelivered: notifier.broken() });
   if (!outage && (aboutLumina.length || engine.forInstance(SITE).length)) await engine.evaluate(SITE, { conditions: aboutLumina, down: false, error: null });
   // only while the work gets done: devices are being asked, whatever they answer
   const polled = registry.polled(), working = !polled.length || registry.snapshot().some((i) => i.enabled && i.at !== null && Date.now() - i.at < 15 * 60_000);
@@ -1164,7 +1181,11 @@ function withGuestNames<T extends { guests: { list: { instanceId: string; vmid: 
 /** Which server's power reading belongs to which Proxmox, from what both say about themselves right now. */
 function serverLinks() {
   const all = registry.snapshot().filter((i) => i.data);
-  const servers = all.filter((i) => i.moduleId === "ilo4" || i.moduleId === "ilo-snmp").map((i) => ({ instanceId: i.instanceId, hostName: (i.data as { hostName?: string | null }).hostName ?? null }));
+  const ilos = all.filter((i) => i.moduleId === "ilo4" || i.moduleId === "ilo-snmp").sort((a, b) => Number(a.moduleId !== "ilo4") - Number(b.moduleId !== "ilo4"));
+  const servers = ilos.map((i) => ({ instanceId: i.instanceId, hostName: (i.data as { hostName?: string | null }).hostName ?? null }));
+  // the same server read over its web page and over SNMP: by serial number, else by the name of the machine
+  const twice = findDoubles(ilos.map((i) => ({ instanceId: i.instanceId, ...(i.data as { serial?: string | null; hostName?: string | null }) })), store.settings.get<Record<string, string>>("sameServer", {}));
+  if (JSON.stringify(twice) !== JSON.stringify(store.settings.get("sameServer", {}))) store.settings.set("sameServer", twice);
   const proxmox = all.filter((i) => i.moduleId === "proxmox").map((i) => ({ instanceId: i.instanceId, nodes: ((i.data as { nodes?: { node: string }[] }).nodes ?? []).map((n) => n.node) }));
   return linkServers(servers, proxmox);
 }
@@ -1220,11 +1241,13 @@ app.get("/api/forecast", async () => forecasts());
 function advice() {
   const unverified = store.instances.list().filter((r) => {
     const c = r.config as { host?: string; url?: string; verifyTls?: boolean; fingerprint?: string };
-    return r.enabled && c.verifyTls === false && !c.fingerprint && !/^http:\/\//i.test(String(c.host ?? c.url ?? ""));
+    return r.enabled && c.verifyTls === false && !isFingerprint(c.fingerprint) && !/^http:\/\//i.test(String(c.host ?? c.url ?? ""));
   }).map((r) => r.instanceId);
   const downloaded = store.audit.last("backup-created");
   const all = checkup({
     instances: registry.snapshot(), store, unverified, told: store.channels.list().some((c) => c.enabled && c.route !== "escalation") || store.push.list().length > 0,
+    self: { name: hostname(), ips: Object.values(networkInterfaces()).flat().filter((x) => x && !x.internal && !x.address.startsWith("fe80")).map((x) => x!.address) },
+    watched: store.tokens.list().some((t) => t.lastUsed !== null && Date.now() / 1000 - t.lastUsed < 86_400),
     signOfLife: store.secrets.get<string>("heartbeat") !== null, lastDownload: downloaded === null ? null : downloaded * 1000,
   });
   return withoutHidden(all, new Set(store.settings.get<string[]>("checkupHidden", [])));
@@ -1246,7 +1269,10 @@ function report(from: string, to: string, withOpen: boolean, viewer = false): Re
   daily.flush();
   return buildReport({
     store, site: settings().siteName || "Lumina", from, to, startS: Math.floor(dayStart(from, tz) / 1000), endS: Math.floor(dayStart(addDays(to, 1), tz) / 1000), instances,
-    open: engine.active().filter(needsSomeone).map((a) => ({ instanceId: a.instanceId, key: a.key, severity: a.severity, title: a.origin?.title ?? a.title, since: a.since, place: a.origin ? `${a.origin.device}, ${a.origin.site}` : undefined })),
+    // everything that is wrong right now, also what somebody has said "I know" to: known is not fixed
+    open: engine.active().filter((a) => a.severity !== "info" && !a.heldBy && !a.goneAt && !a.origin?.goneAt).map((a) => ({
+      instanceId: a.instanceId, key: a.key, severity: a.severity, title: a.origin?.title ?? a.title, since: a.since, place: a.origin ? `${a.origin.device}, ${a.origin.site}` : undefined, known: !needsSomeone(a),
+    })),
     withOpen, energy, money: (n) => formatMoney(es.currency, n), forecasts: forecasts(), offsetSec: clockOffset(tz), advice: viewer ? null : advice().list,
   });
 }
@@ -1287,14 +1313,15 @@ async function reportWhenDue() {
 
 function evaluateBudget() {
   const es = loadEnergySettings(store);
-  const conditions: { key: string; severity: "warning" | "critical"; title: string; detail: string }[] = [];
+  const conditions: { key: string; severity: "warning" | "info"; title: string; detail: string }[] = [];
   if (es.budgetMonthly && es.budgetMonthly > 0) {
+    serverLinks(); // also finds out which servers are read twice, before anything is added up
     const r = computeEnergy(store, es, "cycle", null);
     const used = r.cost.total;
     const projected = r.projection?.cost.total ?? used;
     const money = (n: number) => formatMoney(es.currency, n);
-    if (used >= es.budgetMonthly) conditions.push({ key: "energy-budget-exceeded", severity: "critical", title: "Electricity budget exceeded", detail: `${money(used)} spent of ${money(es.budgetMonthly)} this billing cycle` });
-    else if (projected > es.budgetMonthly) conditions.push({ key: "energy-budget-projected", severity: "warning", title: "Electricity bill is on course to exceed the budget", detail: `Projected ${money(projected)} against a budget of ${money(es.budgetMonthly)}` });
+    if (used >= es.budgetMonthly) conditions.push({ key: "energy-budget-exceeded", severity: "warning", title: "Electricity budget exceeded", detail: `${money(used)} spent of ${money(es.budgetMonthly)} this billing cycle` });
+    else if (projected > es.budgetMonthly) conditions.push({ key: "energy-budget-projected", severity: "info", title: "Electricity bill is on course to exceed the budget", detail: `Projected ${money(projected)} against a budget of ${money(es.budgetMonthly)}` });
   }
   void engine.evaluate("Lumina", { conditions, down: false, error: null });
 }
@@ -1383,6 +1410,7 @@ async function shutdown() {
   scheduler.stop();
   metrics.flush();
   try { daily.flush(); } catch { /* nothing more to do while stopping */ }
+  await Promise.race([engine.letGo().catch(() => undefined), new Promise((r) => setTimeout(r, 2500))]);
   await app.close();
   process.exit(0);
 }

@@ -21,8 +21,10 @@ import { SummaryPage } from "./pages/SummaryPage";
 import { MaintenancePage } from "./pages/MaintenancePage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { Overview } from "./pages/Overview";
+import { WallPage } from "./pages/WallPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { sortOut } from "./attention";
+import { parseWithin } from "./jump";
 import { badge, keepUp } from "./device";
 import { applyTheme } from "./theme";
 import "./styles.css";
@@ -205,8 +207,9 @@ export function App() {
   const show = useCallback((id: string, row?: string) => {
     // the card and its guest tables are opened before the page draws them
     try {
-      localStorage.setItem(`lumina:card:${id}`, "1");
-      if (row) for (const s of ["vms", "cts"]) localStorage.setItem(`lumina:section:proxmox:${id}:${s}`, "0");
+      const inner = parseWithin(row);
+      for (const card of inner.device ? [id, inner.device] : [id]) localStorage.setItem(`lumina:card:${card}`, "1");
+      if (inner.row) for (const s of ["vms", "cts"]) localStorage.setItem(`lumina:section:proxmox:${inner.device ?? id}:${s}`, "0");
     } catch { /* storage unavailable: the card just stays closed */ }
     go(`instances/${encodeURIComponent(id)}${row ? `/${encodeURIComponent(row)}` : ""}`, true);
   }, [go]);
@@ -289,7 +292,7 @@ export function App() {
   return (
     <LuminaContext.Provider value={ctx}>
       {tab === "tv" ? (
-        <ErrorBoundary what="The wall display"><Overview kiosk onExit={() => void exitTv()} /></ErrorBoundary>
+        <ErrorBoundary what="The wall display"><WallPage onExit={() => void exitTv()} /></ErrorBoundary>
       ) : (
         <div className={`app ${tab === "overview" ? "fit" : ""}`}>
           <header className={twoRows ? "topbar two" : "topbar"} ref={bar}>

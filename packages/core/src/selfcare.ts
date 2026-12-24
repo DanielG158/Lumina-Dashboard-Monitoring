@@ -101,7 +101,7 @@ export function vitals(dbFile: string) {
 const mb = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 
 /** What is wrong with Lumina itself. */
-export function selfConditions(o: { disk: Room | null; copies: { settings: CopySettings; last: number | null; error: string | null }; certificate: { validTo: number } | null; now?: number }): AlertCondition[] {
+export function selfConditions(o: { disk: Room | null; copies: { settings: CopySettings; last: number | null; error: string | null }; certificate: { validTo: number } | null; undelivered?: { name: string; error: string; since: number; refused: boolean }[]; now?: number }): AlertCondition[] {
   const out: AlertCondition[] = [], now = o.now ?? Date.now();
   if (o.disk && o.disk.total > 0) {
     const { free, total } = o.disk, bad = free < 300e6 || free / total < 0.03;
@@ -111,6 +111,13 @@ export function selfConditions(o: { disk: Room | null; copies: { settings: CopyS
   }
   if (o.copies.settings.enabled && o.copies.error && (o.copies.last === null || now - o.copies.last > 40 * 3600_000)) {
     out.push({ key: "self-copy", severity: "warning", title: "Lumina could not copy its own database", detail: `${o.copies.error}. Last good copy: ${o.copies.last === null ? "none" : new Date(o.copies.last).toISOString().slice(0, 10)}.` });
+  }
+  const lost = o.undelivered ?? [];
+  if (lost.length) {
+    out.push({
+      key: "self-undelivered", severity: lost.some((x) => x.refused) ? "critical" : "warning", title: lost.length === 1 ? `Messages to "${lost[0].name}" do not arrive` : `Messages to ${lost.length} places do not arrive`,
+      detail: `${lost.slice(0, 4).map((x) => `${lost.length > 1 ? `${x.name}: ` : ""}${x.error.slice(0, 160)}`).join("; ")}. They are kept for three days and sent once it works again. See Settings, Notifications.`,
+    });
   }
   if (o.certificate) {
     const days = Math.floor((o.certificate.validTo - now) / 86_400_000);

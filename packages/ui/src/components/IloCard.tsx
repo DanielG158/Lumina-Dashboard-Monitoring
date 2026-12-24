@@ -417,7 +417,7 @@ export function IloCard(props: CardProps) {
           </Section>
 
           {d.storage && (
-            <Section id={sid("storage")} title="Storage" count={d.storage.drives.length} meta={d.storage.controllers.map((c) => `${c.model ?? "controller"}${c.mode ? ` · ${c.mode}` : ""} (${c.health ?? "?"})`).join(" · ")}>
+            <Section id={sid("storage")} holds="bay:" title="Storage" count={d.storage.drives.length} meta={d.storage.controllers.map((c) => `${c.model ?? "controller"}${c.mode ? ` · ${c.mode}` : ""} (${c.health ?? "?"})`).join(" · ")}>
               {d.storage.controllers.some((c) => /hba/i.test(c.mode ?? "")) && (d.storage.logical ?? []).length === 0 && (
                 <div className="hint" style={{ marginBottom: 6 }}>The {d.storage.controllers.find((c) => /hba/i.test(c.mode ?? ""))?.model ?? "controller"} is in HBA mode: each drive goes straight to the operating system (for example to ZFS), so there are no RAID volumes here and the drives' redundancy is set up in the operating system.</div>
               )}
@@ -445,7 +445,7 @@ export function IloCard(props: CardProps) {
                 <thead><tr><th></th><th>Bay</th>{showState && <th>State</th>}{showState && <th>Used as</th>}<th>Model</th>{driveSerials && <th>Serial</th>}<th>Type</th><th className="num">Size</th><th className="num">Temp</th><th className="num">Speed</th><th>Firmware</th></tr></thead>
                 <tbody>
                   {d.storage.drives.map((x, i) => (
-                    <tr key={`${x.serial}-${i}`}>
+                    <tr key={`${x.serial}-${i}`} data-row={`bay:${x.location}`}>
                       <td><span className={`dot ${x.state === "Failed" ? "down" : x.state === "Rebuilding" || x.state === "Predicted to fail" ? "degraded" : healthDot(x.health)}`} title={x.reasons.join(", ") || x.state || x.health || ""} /></td>
                       <td>{x.location ?? "—"}{x.insertedAt ? <span className="tag" style={{ marginLeft: 6 }} title={`First seen ${new Date(x.insertedAt).toLocaleString([], { hourCycle: "h23" })}`}>new</span> : null}</td>
                       {showState && <td style={{ color: x.state === "Failed" ? "var(--bad)" : x.state && x.state !== "OK" ? "var(--warn)" : undefined }}>{x.state ?? "—"}</td>}
@@ -491,12 +491,12 @@ export function IloCard(props: CardProps) {
           )}
 
           {d.memory.dimms && (
-            <Section id={sid("dimms")} title="Memory modules" count={d.memory.dimms.length} defaultCollapsed>
+            <Section id={sid("dimms")} holds="dimm:" title="Memory modules" count={d.memory.dimms.length} defaultCollapsed>
               <table>
                 <thead><tr><th></th><th>Slot</th><th className="num">Size</th><th>Type</th><th className="num" title="The speed each module is rated for. All modules run at the speed of the slowest one.">Rated speed</th><th className="num">Ranks</th><th>ECC</th><th>Status</th></tr></thead>
                 <tbody>
                   {d.memory.dimms.map((m) => (
-                    <tr key={m.slot}>
+                    <tr key={m.slot} data-row={`dimm:${m.slot}`}>
                       <td><span className={`dot ${m.status === "GoodInUse" ? "up" : "pending"}`} /></td>
                       <td>{m.slot}{m.part ? <div className="sub">{m.part}</div> : null}</td>
                       <td className="num">{m.sizeGB !== null ? `${m.sizeGB} GB` : "—"}</td>

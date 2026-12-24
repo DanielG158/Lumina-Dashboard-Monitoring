@@ -76,7 +76,7 @@ await api("POST", "/api/auth/login", { j: op, body: { username: "helper", passwo
 const src = ["index.ts", "auth.ts"].map((f) => readFileSync(`${ROOT}/packages/core/src/${f}`, "utf8")).join("\n");
 const routes = [...src.matchAll(/app\.(get|post|put|delete)\(\s*"([^"]+)"(?:\s*,\s*\{([^}]*)\})?/g)].map((m) => ({ method: m[1].toUpperCase(), path: m[2], opts: m[3] ?? "" }))
   .filter((x) => x.path.startsWith("/api/"));
-const PUBLIC = new Set(["/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/restore", "/api/auth/skip-setup"]);
+const PUBLIC = new Set(["/api/alerts/ack-code", /* carries its own proof: tests/trust.test.mjs */ "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/restore", "/api/auth/skip-setup"]);
 const ANON_READ = [/^\/api\/modules$/, /^\/api\/metrics$/, /^\/api\/report$/, /^\/api\/instances$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/uptime$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/];
 let matrixFail = 0, tested = 0;
 for (const rt of routes) {

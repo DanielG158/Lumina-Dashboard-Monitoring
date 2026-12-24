@@ -1,6 +1,7 @@
 import type { InstanceUpdate } from "./api";
 import { bitrate, mbps } from "./format";
 import { isDown, isRetrying, isStale, plainError } from "./status";
+import { twinVolumes } from "../../sdk/src/volumes";
 
 /** A Proxmox node's used memory without its ZFS cache (ARC), which Linux counts as used but gives back on demand. */
 const realMem = (n: Obj) => Math.max(0, (n.mem ?? 0) - Math.min(n.details?.arc ?? 0, n.mem ?? 0));
@@ -124,7 +125,8 @@ export interface Fleet {
   worstStorage: { name: string; node: string; pct: number } | null;
   /** Backup freshness across Proxmox guests that are in a backup job or have backups. */
   backups: { tracked: number; fresh: number; stale: number; /** of the stale ones: off, so nothing on them changes */ staleOff: number; uncovered: number; maxAgeDays: number; oldestDays: number | null } | null;
-  storages: { name: string; node: string; pct: number; used: number; total: number }[];
+  /** `also`: other names of the same disk, such as a folder on a pool */
+  storages: { name: string; node: string; pct: number; used: number; total: number; also: string[] }[];
   /** every iLO, whichever module reads it, so two servers are two rows and not one */
   servers: ServerRow[];
   ups: { instanceId: string; status: string; onBattery: boolean; batteryPct: number | null; runtimeMin: number | null; loadPct: number | null; watts: number | null } | null;
@@ -165,10 +167,12 @@ export function gather(instances: InstanceUpdate[], now = Date.now()): Fleet {
       // the rest are live readings: old ones are left out rather than shown as the present
       if (old) continue;
       for (const n of (d.nodes ?? []) as Obj[]) if (typeof n.maxmem === "number") f.proxmox.push({ instanceId: i.instanceId, node: n.node, cpu: n.cpu * 100, mem: (realMem(n) / n.maxmem) * 100 });
-      for (const s of (d.storage ?? []) as Obj[]) {
+      // a folder on a pool is listed next to the pool itself: one disk, one line
+      const all = (d.storage ?? []) as { name: string; node: string; kind?: string; used: number; total: number; shared?: boolean }[], twins = twinVolumes(all);
+      for (const s of all) {
         if (!s.total) continue;
         const pct = (s.used / s.total) * 100;
-        f.storages.push({ name: s.name, node: s.node, pct, used: s.used, total: s.total });
+        if (!twins.has(`${s.name}@${s.node}`)) f.storages.push({ name: s.name, node: s.node, pct, used: s.used, total: s.total, also: all.filter((x) => twins.get(`${x.name}@${x.node}`) === `${s.name}@${s.node}`).map((x) => x.name) });
         if (!f.worstStorage || pct > f.worstStorage.pct) f.worstStorage = { name: s.name, node: s.node, pct };
       }
     } else if (i.moduleId === "uptime-kuma") {

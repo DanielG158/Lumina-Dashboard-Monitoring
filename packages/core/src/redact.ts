@@ -88,7 +88,11 @@ export function publicSmartError(e: string): string {
   return "the server's answer could not be read";
 }
 
-const SECRET_DETAIL = /^(unreachable$|read-failed:|remote:|zfs:|zfs-data:)/;
+/**
+ * The alerts whose detail holds only figures, dates and names a visitor sees anyway. Everything else is left out: error texts and checks
+ * name internal addresses, and a new kind of alert must not have to be remembered here to be safe.
+ */
+const PLAIN_DETAIL = /^(node-mem:|node-offline:|no-quorum$|cert:|cert-expiring:|storage-(full|forecast|unavailable):|root-full:|guest-(disk|stopped):|backup-(stale|missing):|backup-nojob$|disk-|drive|logical:|controller:|smart-battery|fan:|psu:|temp:|dimm:|memory-health$|server-health$|cpu-health$|on-battery$|low-battery$|high-load$|self-test-failed$|comm-lost$|replace-battery$|tunnel:|flap:|host-(dns|down):|energy-budget|network-down$|self-(disk|certificate)$)/;
 /** alerts about one drive carry its serial number in their key (also when another Lumina passes them on) */
 const SERIAL_KEY = /^(remote:.*?:)?(drive|drive-temp|drive-new|drive-smart|drive-growth|disk-health|disk-wear|disk-growth):/;
 /** An alert as anonymous visitors see it: no serial numbers, and no detail that names internal addresses. */
@@ -98,6 +102,6 @@ export function forViewer<T extends { key: string; detail: string | null }>(a: T
     ...a,
     key: m ? `${m[0]}${sha256(a.key).slice(0, 12)}` : a.key,
     // who stopped a guest is an account name
-    detail: SECRET_DETAIL.test(a.key) ? null : a.detail && /^(remote:.*?:)?guest-stopped:/.test(a.key) ? a.detail.replace(/ by \S+@\S+?(?=,|$)/, "") : a.detail && m ? a.detail.replace(/(, |\. )?serial [^,.]+/g, "") : a.detail,
+    detail: !PLAIN_DETAIL.test(a.key) ? null : a.detail && /^(remote:.*?:)?guest-stopped:/.test(a.key) ? a.detail.replace(/ by \S+@\S+?(?=,|$)/, "") : a.detail && m ? a.detail.replace(/(, |\. )?serial [^,.]+/g, "") : a.detail,
   };
 }

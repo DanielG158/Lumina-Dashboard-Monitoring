@@ -22,10 +22,10 @@ const idle = Array.from({ length: 30 }, (_, i) => ({ vmid: 200 + i, name: `Lab $
 const storages = Array.from({ length: 12 }, (_, i) => ({ type: "storage", id: `storage/pve/pool${i}`, storage: `pool${i}`, node: "pve", plugintype: "dir", content: "images", status: "available", disk: 10 + i * 3, maxdisk: 100, shared: 0 }));
 const disks = [{ devpath: "/dev/sda", model: "FAKE", serial: "TESTDISK01", size: 1e12, type: "hdd", health: "PASSED" }];
 const pve = await fakePve({ guests: [...running, ...idle], storages, disks, smart: { "/dev/sda": { type: "ata", attributes: [{ id: 5, raw: "2" }, { id: 9, raw: "9000" }] } } });
-// a UPS on battery is a warning that can be switched on and off
-let onBattery = true;
+// a UPS with too much on it is a warning that can be switched on and off; on battery for two minutes it is a power cut
+let heavy = true, cut = false;
 const nis = net.createServer((s) => s.on("data", () => {
-  for (const l of [`MODEL    : Fake\n`, `STATUS   : ${onBattery ? "ONBATT" : "ONLINE"}\n`, `LOADPCT  : 020.0 Percent\n`, `BCHARGE  : 100.0 Percent\n`, `TIMELEFT : 30.0 Minutes\n`]) { const b = Buffer.from(l), h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
+  for (const l of [`MODEL    : Fake\n`, `STATUS   : ${cut ? "ONBATT" : "ONLINE"}\n`, `TONBATT  : ${cut ? 120 : 0} Seconds\n`, `LOADPCT  : ${heavy ? "090.0" : "020.0"} Percent\n`, `BCHARGE  : 100.0 Percent\n`, `TIMELEFT : 30.0 Minutes\n`]) { const b = Buffer.from(l), h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
   s.end(Buffer.alloc(2));
 })).listen(0, "127.0.0.1");
 
@@ -46,7 +46,7 @@ await api("POST", "/api/instances", { moduleId: "proxmox", instanceId: "Rack", c
 await api("POST", "/api/instances", { moduleId: "apcupsd", instanceId: "UPS", config: { host: "127.0.0.1", port: nis.address().port }, pollIntervalSec: 2 });
 await api("POST", "/api/instances", { moduleId: "netcheck", instanceId: "Checks", config: { targets: "Site | tcp | 127.0.0.1:1" }, pollIntervalSec: 10 });
 const active = async () => (await api("GET", "/api/alerts")).data.active;
-check("a warning, a critical alert and a note are open", await until(async () => { const a = await active(); return a.some((x) => x.severity === "critical") && a.some((x) => x.key === "on-battery") && a.some((x) => x.key.startsWith("disk-defects:")); }, 40000), JSON.stringify((await active()).map((a) => [a.severity, a.key])));
+check("a warning, a critical alert and a note are open", await until(async () => { const a = await active(); return a.some((x) => x.severity === "critical") && a.some((x) => x.key === "high-load") && a.some((x) => x.key.startsWith("disk-defects:")); }, 40000), JSON.stringify((await active()).map((a) => [a.severity, a.key])));
 
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const errors = [];
@@ -66,7 +66,7 @@ const badge = async (page) => ((await page.locator(".nav .badge").count()) ? pag
 let { ctx, page } = await open("overview");
 check("one critical problem: the headline is the problem and where it is", /critical/.test(await tone(page)) && /^Site is not responding on Checks$/.test(await h1(page)), await h1(page));
 check("the badge counts the two problems, not the note", (await badge(page)) === "2", await badge(page));
-check("the panel says how many notes there are", /2 OPEN · 1 NOTE/i.test(await page.locator(".attention h2").innerText()), await page.locator(".attention h2").innerText());
+check("the panel says how many notes there are", /2 NEW · 1 NOTE/i.test(await page.locator(".attention h2").innerText()), await page.locator(".attention h2").innerText());
 let text = await page.locator("body").innerText();
 check("thirty guests that are always off are one line, not thirty", /30 are off, as usual/.test(text) && !/Lab 1\b/.test(text), (text.match(/[^\n]*as usual/) ?? [""])[0]);
 const busy = await page.locator(".busylist .n").allInnerTexts();
@@ -88,10 +88,10 @@ await ctx.close();
 const ack = async (key, instanceId) => (await api("POST", "/api/alerts/ack", { key, instanceId, hours: null })).status;
 check("the critical problem is acknowledged", (await ack("check-down:Site", "Checks")) === 200);
 ({ ctx, page } = await open("overview"));
-check("only the warning is left in the headline", /warning/.test(await tone(page)) && /battery/i.test(await h1(page)) && (await badge(page)) === "1", `${await tone(page)}: ${await h1(page)}`);
+check("only the warning is left in the headline", /warning/.test(await tone(page)) && /UPS load is high/i.test(await h1(page)) && (await badge(page)) === "1", `${await tone(page)}: ${await h1(page)}`);
 check("the known problem is still listed, in one quiet line", (await page.locator(".arow.quiet").innerText()).replace(/\s+/g, " ").includes("Site is not responding · Checks known, boss"), await page.locator(".arow.quiet").innerText());
 check("nor does the tile about the same thing keep shouting", !/critical|warning/.test(await page.locator(".kpi", { hasText: "Network checks" }).getAttribute("class")), await page.locator(".kpi", { hasText: "Network checks" }).getAttribute("class"));
-await ack("on-battery", "UPS");
+await ack("high-load", "UPS");
 await until(async () => /Nothing new/.test(await h1(page)), 8000);
 check("everything known: nothing new, no alarm colour, and how many are known", /Nothing new/.test(await h1(page)) && !/warning|critical/.test(await tone(page)) && /2 known problems/.test(await page.locator(".banner .sub").innerText()) && (await badge(page)) === "", `${await h1(page)} / ${await page.locator(".banner .sub").innerText()}`);
 check("the browser tab is quiet too", (await page.title()) === "Lumina", await page.title());

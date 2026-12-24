@@ -1,4 +1,5 @@
-import type { ActiveAlert } from "./api";
+import type { ActiveAlert, InstanceUpdate } from "./api";
+import { instanceDot } from "./status";
 
 /**
  * What an open alert asks of whoever looks at it. Only a problem nobody has said anything about yet sets the headline, the badge and
@@ -28,6 +29,32 @@ export function sortOut(active: ActiveAlert[]): Record<Standing, ActiveAlert[]> 
   for (const a of active) out[standingOf(a)].push(a);
   for (const l of Object.values(out)) l.sort(byWeight);
   return out;
+}
+
+/**
+ * After three days a problem is no news any more. It stays listed, in one line, but it no longer sets the headline: a wall that has been
+ * red for weeks shows nothing when the next thing breaks.
+ */
+export const OLD_S = 3 * 86_400;
+export const isOld = (a: ActiveAlert, nowS = Date.now() / 1000) => nowS - a.since > OLD_S;
+/** No mains power, here or at another site. It goes before everything else: it is over, or everything is off, within the hour. */
+export const isPowerCut = (a: ActiveAlert) => a.severity === "critical" && /(^|:)(on-battery|low-battery)$/.test(a.key);
+
+/** One mark for a device, the same on every page: what Lumina can reach, and the worst problem open on it. */
+export function markOf(i: InstanceUpdate, open: { severity: string; known: boolean }[]): string {
+  const base = instanceDot(i);
+  if (base !== "connected") return base;
+  const worst = (l: { severity: string }[]) => (l.some((x) => x.severity === "critical") ? "critical" : l.some((x) => x.severity === "warning") ? "warning" : null);
+  const fresh = worst(open.filter((x) => !x.known)), known = worst(open.filter((x) => x.known));
+  return fresh ?? (known ? `${known} known` : base);
+}
+export const deviceMark = (i: InstanceUpdate, alerts: ActiveAlert[]) =>
+  markOf(i, alerts.filter((a) => a.instanceId === i.instanceId && ["problem", "known"].includes(standingOf(a))).map((a) => ({ severity: a.severity, known: isKnown(a) })));
+/** The mark in words, for whoever cannot see it or points at it. */
+export function markWords(mark: string): string {
+  const [what, known] = mark.split(" ");
+  if (known) return `Connected, with a known ${what === "critical" ? "critical problem" : "problem"}`;
+  return ({ connected: "Connected, no problems", critical: "Connected, with a critical problem", warning: "Connected, with a problem", degraded: "Not answering, trying again", disconnected: "Cannot be reached", disabled: "Paused", unknown: "Waiting for first data" } as Record<string, string>)[what] ?? what;
 }
 
 /** The device it is about, which can be one behind another Lumina. */

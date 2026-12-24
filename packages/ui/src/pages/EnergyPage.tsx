@@ -151,7 +151,7 @@ export function EnergyPage() {
           )}
 
           <section className="panel">
-            <div className="panel-head"><h2>{data.granularity === "hour" ? "By hour" : "By day"}</h2><span className="meta">{dateTime(data.from)} – {dateTime(Math.min(data.to, Date.now() / 1000))} · {data.timezone}</span></div>
+            <div className="panel-head"><h2>{data.granularity === "hour" ? "By hour" : "By day"}</h2><span className="meta">{dateTime(data.from, data.timezone)} – {dateTime(Math.min(data.to, Date.now() / 1000), data.timezone)} · {data.timezone}</span></div>
             <Bars data={data} mode={mode} currency={c} />
           </section>
 

@@ -55,7 +55,7 @@ export function RemoteCard(props: CardProps) {
               <thead><tr><th></th><th>Device</th><th>Type</th><th>Now</th></tr></thead>
               <tbody>
                 {d.devices.map((x) => (
-                  <tr key={x.name}>
+                  <tr key={x.name} data-row={`device:${x.name}`}>
                     <td><span className={`dot ${DOT[x.level]}`} /></td>
                     <td>{x.name}</td>
                     <td><span className="tag">{KIND[x.moduleId] ?? x.moduleId}</span></td>

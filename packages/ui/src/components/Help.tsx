@@ -5,8 +5,9 @@ const DOCS = "https://github.com/DanielG158/Lumina-Dashboard-Monitoring/blob/mai
 const PAGES: Record<string, [string, string[]]> = {
   overview: ["Overview", [
     "The banner names what is wrong. Red means a device cannot be reached or there is a critical alert; amber means a warning, or a device that missed a check and is being asked again.",
+    "What is new leads. After three days a problem stays listed in one line, but no longer sets the headline or a colour, so the next one is seen. A power cut goes before everything else.",
     "Numbers from a device that cannot be reached are left out of the totals and marked “last seen”.",
-    "Click a guest, monitor, device or alert to open it. Paused devices are not counted.",
+    "Click a guest, monitor, device or alert to open it. Paused devices are not counted. TV mode shows the same in large text, for a screen on the wall.",
   ]],
   instances: ["Devices", [
     "Each card is one thing Lumina watches. Open a card for the details.",

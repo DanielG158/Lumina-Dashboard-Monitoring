@@ -13,7 +13,7 @@ const check = (n, c, x = "") => { if (!c) ok = false; console.log(`${c ? "PASS" 
 const until = async (fn, ms = 40000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await sleep(400); } return false; };
 
 const nis = net.createServer((s) => s.on("data", () => {
-  for (const l of ["MODEL    : Fake UPS\n", "UPSNAME  : office-ups\n", "STATUS   : ONLINE ONBATT\n", "LOADPCT  : 020.0 Percent\n", "BCHARGE  : 71.0 Percent\n", "TIMELEFT : 30.0 Minutes\n", "NOMPOWER : 700 Watts\n"]) {
+  for (const l of ["MODEL    : Fake UPS\n", "UPSNAME  : office-ups\n", "STATUS   : ONLINE ONBATT\n", "TONBATT  : 120 Seconds\n", "LOADPCT  : 020.0 Percent\n", "BCHARGE  : 71.0 Percent\n", "TIMELEFT : 30.0 Minutes\n", "NOMPOWER : 700 Watts\n"]) {
     const b = Buffer.from(l); const h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b]));
   }
   s.end(Buffer.alloc(2));
@@ -69,7 +69,7 @@ check("anonymous visitors still cannot read it", (await office.api("GET", "/api/
 // home uses the token
 await home.api("PUT", "/api/instances/Office", { body: { config: { url: office.base, label: "Office", token } } });
 check("with the token home connects and lists the office's devices", await until(async () => { const i = await homeInst(); return i.status === "connected" && i.data?.devices?.some((d) => d.name === "Office-UPS" && /ON BATTERY/.test(d.line)); }), JSON.stringify((await homeInst()).data?.devices));
-check("the office's alert appears on home with the office's name", await until(async () => (await home.api("GET", "/api/alerts")).data.active.some((a) => a.instanceId === "Office" && /^Office · Office-UPS: UPS is running on battery/.test(a.title) && a.severity === "warning")), JSON.stringify((await home.api("GET", "/api/alerts")).data.active.map((a) => a.title)));
+check("the office's alert appears on home with the office's name", await until(async () => (await home.api("GET", "/api/alerts")).data.active.some((a) => a.instanceId === "Office" && /^Office · Office-UPS: Power cut: the UPS is running on battery/.test(a.title) && a.severity === "critical")), JSON.stringify((await home.api("GET", "/api/alerts")).data.active.map((a) => a.title)));
 check("the token's last use is recorded", (await office.api("GET", "/api/tokens")).data[0].lastUsed !== null);
 
 // a token with full detail: the other Lumina can show each device like its own

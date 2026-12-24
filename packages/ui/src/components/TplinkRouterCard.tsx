@@ -35,7 +35,7 @@ export function TplinkRouterCard(props: CardProps) {
                 <thead><tr><th>Device</th><th>Connection</th><th>Address</th><th>MAC</th></tr></thead>
                 <tbody>
                   {[...d.list].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)).map((c) => (
-                    <tr key={`${c.mac}-${c.ip}`}><td>{c.name || "(no name)"}</td><td><span className="tag">{KIND[c.kind]}</span></td><td className="sub">{c.ip}</td><td className="sub">{c.mac}</td></tr>
+                    <tr key={`${c.mac}-${c.ip}`} data-row={`client:${c.mac}`}><td>{c.name || "(no name)"}</td><td><span className="tag">{KIND[c.kind]}</span></td><td className="sub">{c.ip}</td><td className="sub">{c.mac}</td></tr>
                   ))}
                 </tbody>
               </table>

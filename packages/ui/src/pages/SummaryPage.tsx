@@ -277,7 +277,8 @@ function KindSection({ kind, title, rows, when, multiDay, single }: {
   const meta = `${rows.length} reading${rows.length === 1 ? "" : "s"}${rows.every((x) => x.r.unit === rows[0].r.unit) ? ` · highest ${withUnit(top.r.max, top.r.unit)}` : ""}`;
   let lastDevice = "";
   return (
-    <Section id={`summary-${kind}`} title={title} meta={meta}>
+    // a long list starts closed, with the number that matters in its title: eleven screens of tables is not a summary
+    <Section id={`summary-${kind}`} title={title} meta={meta} defaultCollapsed={!single && rows.length > 8}>
       <div className="table-wrap">
         <table className="summary-table">
           <colgroup><col className="c-name" /><col className="c-num" /><col className="c-num" /><col className="c-num" /><col />{multiDay && <col className="c-days" />}{energy && <col className="c-num" />}</colgroup>

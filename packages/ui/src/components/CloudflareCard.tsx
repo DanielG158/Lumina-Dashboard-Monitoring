@@ -170,7 +170,7 @@ export function CloudflareCard(props: CardProps) {
               <thead><tr><th>Hostname</th><th>DNS</th><th>HTTPS</th><th className="num">Speed</th><th className="num">Certificate</th></tr></thead>
               <tbody>
                 {hosts.map((h) => (
-                  <tr key={h.name}>
+                  <tr key={h.name} data-row={`host:${h.name}`}>
                     <td><span className={`dot ${hostState(h)}`} style={{ marginRight: 9 }} />{h.name} <span className="sub" style={{ marginLeft: 4 }}>{h.source === "extra" ? "added by you" : h.source === "tunnel" ? "tunnel" : "proxied record"}</span></td>
                     <td>{h.pending ? "…" : h.dns?.ok ? "ok" : h.dns?.error ?? "failed"}</td>
                     <td>{h.pending ? "checking…" : h.https?.ok ? `HTTP ${h.https.status}` : h.https?.error ?? "failed"}</td>

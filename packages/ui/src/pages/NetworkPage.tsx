@@ -454,7 +454,7 @@ function TrafficPanel({ snmps }: { snmps: InstanceUpdate[] }) {
   const now = Math.floor(Date.now() / 1000);
   return (
     <section className="panel">
-      <div className="panel-head"><h2>Traffic</h2>{inn.length > 1 && <span className="meta">{moved(inn)} in, {moved(out)} out in {RANGE_NAME[range]} · peaks {peak(inn)} and {peak(out)}</span>}</div>
+      <div className="panel-head"><h2>Traffic</h2>{inn.length > 1 && <span className="meta">{moved(inn)} in, {moved(out)} out in {RANGE_NAME[range]} · {step > 60 ? <span title={`The lines show the average of every ${Math.round(step / 60)} minutes. For a moment there was more than that.`}>for a moment up to {peak(inn)} and {peak(out)}</span> : <>at most {peak(inn)} and {peak(out)}</>}</span>}</div>
       <div className="row" style={{ marginBottom: 10 }}>
         <RangePick value={range} onPick={setRange} />
         {snmps.length > 1 && <select className="field" value={inst.instanceId} aria-label="Device" onChange={(e) => { setId(e.target.value); setLink(""); }}>{snmps.map((i) => <option key={i.instanceId} value={i.instanceId}>{i.instanceId}</option>)}</select>}

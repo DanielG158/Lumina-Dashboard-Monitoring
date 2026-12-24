@@ -32,6 +32,7 @@ const CAUSES: [RegExp, string, string][] = [
   [/EHOSTUNREACH|ENETUNREACH|EHOSTDOWN/i, "There is no network route to it", "Check that it is powered on, and any VPN or firewall in between."],
   [/ETIMEDOUT|timed? ?out|aborted|AbortError/i, "It did not answer in time", "Check that it is powered on and reachable from the Lumina server."],
   [/\b401\b|\b403\b|unauthori[sz]ed|forbidden|authentication|login failed|wrong password/i, "The sign-in or access token was refused", "Edit the device and check the user name, password or token."],
+  [/not the certificate that was pinned/i, "It shows another certificate than the pinned one", "If it got a new certificate, edit the device and press Detect. If it did not, something else is answering at its address."],
   [/certificate|self.signed|CERT_/i, "Its security certificate was not accepted", "Edit the device and check the certificate setting."],
   [/ECONNRESET|EPIPE|socket hang ?up|other side closed/i, "The connection was cut off", "It may be restarting. If this goes on, check it."],
 ];

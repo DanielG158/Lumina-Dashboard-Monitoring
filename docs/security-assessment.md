@@ -26,12 +26,21 @@ POST and form-style content types, request size limits, error and stack leakage,
 HTTPS), brute-force lockout, logout, websocket origin checks, TLS 1.2/1.3 only, HTTP-to-HTTPS redirect with hostile `Host` headers, no
 passwords or tokens in logs, and the right 401 or 403 on every API route for anonymous and operator users.
 
+## Found later (review of 1.36.0, fixed in 1.37.0)
+
+| Severity | Finding | Fix |
+|---|---|---|
+| High | **Certificate pinning did not protect.** In all versions before 1.37.0 a device that showed another certificate than the pinned one was still read, and got the password or token. | The certificate is compared before anything is sent, on every connection; a test sends the wrong one to each kind of client. If you relied on pinning in a network you do not trust, change the passwords and tokens Lumina uses. |
+| Medium | Visitors could read internal addresses in the details of some alerts (checks, monitors) | Details are shown only for kinds of alerts that are known to hold plain figures, so a new kind is safe without anybody remembering it |
+| Low | Behind a tunnel or reverse proxy, ten wrong passwords by a stranger closed the sign-in for everybody for ten minutes | People are kept apart by the address the proxy names, with a limit for all of them together |
+
 ## What later features added, and how they are kept safe
 
 | Feature | What could go wrong | What prevents it |
 |---|---|---|
 | Notifications to a browser or phone | A signed-in user gives an address of their choice, and Lumina sends requests to it | Only the known push services of Google, Mozilla, Apple and Microsoft, over HTTPS |
 | | The push service reads the alerts | Encrypted for the one browser (RFC 8291); address, keys and Lumina's signing key are encrypted at rest and never sent out again |
+| | *I know* on a notification works without a sign-in | The notification carries a code only this Lumina can make, good for that one alert and that one device, until the device is removed; it can acknowledge and nothing else |
 | Nightly copies | A copy leaks secrets | Readable by Lumina's user only; passwords in it stay encrypted with the key that is kept next to the live database |
 | | Going back to a file from elsewhere | Only names Lumina made itself, in its own folder |
 | Sign of life | The address holds a key | Stored encrypted; the page and the audit log show only the host |

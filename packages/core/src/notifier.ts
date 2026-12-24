@@ -4,7 +4,7 @@ import { needsSomeone } from "./alerts.js";
 import type { ChannelRow, PushDeviceRow, Store } from "./db.js";
 import { wallClock } from "./email.js";
 import { combine, deliver, digestOf, worstOf, type Notification, type Severity } from "./notify.js";
-import { PushGone, pushMessage, sendPush } from "./push.js";
+import { PushGone, ackCode, pushMessages, sendPush } from "./push.js";
 
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
 
@@ -18,6 +18,11 @@ export function worthRetrying(err: unknown): boolean {
   if (e?.code && /^(ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOST|ENET|EPIPE|ESOCKET|EDNS)/.test(e.code)) return true;
   return /timed out|socket hang up/i.test(e?.message ?? "");
 }
+
+/** The message itself is not accepted (too long, malformed): repeating it cannot help, and it must not hold up the ones after it. */
+const badMessage = (err: unknown) => err instanceof HttpError && [400, 413, 422].includes(err.status);
+/** A place that refuses everything (a deleted webhook, a changed password) is asked again now and then, in case it was mended on the other side. */
+const REFUSED_WAIT_S = 6 * 3600;
 
 /** seconds between tries: soon at first, then every ten minutes. LUMINA_RETRY_SECONDS is the first wait. */
 const FIRST_WAIT_S = Math.max(1, Number(process.env.LUMINA_RETRY_SECONDS) || 30);
@@ -51,11 +56,16 @@ export interface NotifierDeps {
 export function createNotifier(store: Store, log: { warn: (o: object, m: string) => void }, deps: NotifierDeps) {
   const tries = new Map<string, { n: number; next: number }>();
   const busy = new Set<string>();
+  /** messages in a row that a place did not accept */
+  const bad = new Map<string, number>();
 
   const channelTarget = (ch: ChannelRow): Target => ({ id: `channel:${ch.id}`, name: ch.name, minSeverity: ch.minSeverity, send: (n) => deliver(ch, n), result: (e) => { store.channels.recordResult(ch.id, e); } });
   const deviceTarget = (d: PushDeviceRow): Target => ({
     id: `push:${d.id}`, name: d.name, minSeverity: d.minSeverity,
-    send: (n) => sendPush(store, d.keys, { ...pushMessage(n), open: deps.active().filter(needsSomeone).length }),
+    send: async (n) => {
+      const open = deps.active().filter(needsSomeone).length;
+      for (const m of pushMessages(n)) await sendPush(store, d.keys, { ...m, open, ...(m.key && m.instanceId ? { ack: { device: d.id, code: ackCode(store, d.id, m.instanceId, m.key) } } : {}) });
+    },
     result: (e) => { store.push.result(d.id, e); }, forget: () => { store.push.delete(d.id); },
   });
   const channels = (wanted: (ch: ChannelRow) => boolean) => store.channels.list().filter((ch) => ch.enabled && wanted(ch)).map(channelTarget);
@@ -69,12 +79,31 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
     return items.length ? { ...n, ...digestOf(items, n.late !== undefined), items } : null;
   }
 
+  /** since when a place has not taken a message, and why; kept in storage, because a restart does not mend it */
+  const trouble = () => store.settings.get<Record<string, { since: number; error: string; refused: boolean; name: string }>>("undelivered", {});
+  function setTrouble(t: Target, now: { error: string; refused: boolean } | null) {
+    const all = trouble(), was = all[t.id];
+    if (!now) { if (was) { delete all[t.id]; store.settings.set("undelivered", all); } return; }
+    if (was && was.error === now.error && was.refused === now.refused) return;
+    store.settings.set("undelivered", { ...all, [t.id]: { since: was?.since ?? Math.floor(Date.now() / 1000), name: t.name, ...now } });
+  }
+  const arrived = (t: Target) => { t.result(null); tries.delete(t.id); bad.delete(t.id); setTrouble(t, null); };
+
   function failed(t: Target, err: unknown): "gone" | "later" | "never" {
     const message = err instanceof Error ? err.message : String(err);
     log.warn({ to: t.name, err: message }, "notification failed");
-    if (err instanceof PushGone) { t.forget?.(); store.outbox.clear(t.id); return "gone"; }
+    if (err instanceof PushGone) { t.forget?.(); store.outbox.clear(t.id); setTrouble(t, null); return "gone"; }
     t.result(message);
-    if (!worthRetrying(err)) return "never";
+    if (badMessage(err)) {
+      // one message can be at fault; two in a row, and it is the place (Telegram says 400 for a chat that does not exist)
+      bad.set(t.id, (bad.get(t.id) ?? 0) + 1);
+      if (bad.get(t.id)! >= 2) setTrouble(t, { error: message, refused: true });
+      return "never";
+    }
+    const refused = !worthRetrying(err);
+    setTrouble(t, { error: message, refused });
+    // refused: the message is kept too, and goes out once the channel is mended (which retryNow says) or takes messages again
+    if (refused) { tries.set(t.id, { n: (tries.get(t.id)?.n ?? 0) + 1, next: Date.now() + REFUSED_WAIT_S * 1000 }); return "later"; }
     const n = (tries.get(t.id)?.n ?? 0) + 1;
     tries.set(t.id, { n, next: Date.now() + FIRST_WAIT_S * 1000 * WAITS[Math.min(n, WAITS.length) - 1] });
     return "later";
@@ -85,7 +114,7 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
     if (!m) return;
     // something is waiting already: this goes with it, right now, because the connection may just be back
     if (store.outbox.waiting(t.id)) { store.outbox.add(t.id, m); return drain(t); }
-    try { await t.send(m); t.result(null); tries.delete(t.id); }
+    try { await t.send(m); arrived(t); }
     catch (err) { if (failed(t, err) === "later") store.outbox.add(t.id, m); }
   }
 
@@ -125,7 +154,7 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
       for (const l of letters(t)) {
         if (!l.n) { store.outbox.remove(l.ids); continue; }
         if (deps.blocks(l.n.severity)) continue; // back in the middle of the night: it waits for the end of the quiet hours
-        try { await t.send(l.n); store.outbox.remove(l.ids); t.result(null); tries.delete(t.id); }
+        try { await t.send(l.n); store.outbox.remove(l.ids); arrived(t); }
         catch (err) {
           const what = failed(t, err);
           if (what === "never") store.outbox.remove(l.ids); else return;
@@ -157,5 +186,12 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
     },
     /** its settings were changed, or a test message got through: do not wait for the next try */
     retryNow(id: string) { tries.delete(id); },
+    /** a test message got through */
+    works(id: string) { const all = trouble(); if (all[id]) { delete all[id]; store.settings.set("undelivered", all); } tries.delete(id); },
+    /** Places that take no messages: at once when they refuse, after an hour when they cannot be reached. */
+    broken(): { name: string; error: string; since: number; refused: boolean }[] {
+      const known = new Set([...channels(() => true), ...devices()].map((t) => t.id)), nowS = Date.now() / 1000;
+      return Object.entries(trouble()).filter(([id, x]) => known.has(id) && (x.refused || nowS - x.since > 3600)).map(([, x]) => x);
+    },
   };
 }

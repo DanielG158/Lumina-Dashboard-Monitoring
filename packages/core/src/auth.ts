@@ -21,7 +21,7 @@ declare module "fastify" {
 export const SESSION_COOKIE = "lumina_session";
 const ABSOLUTE_MAX_S = 7 * 86400;
 const RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2 };
-export const PUBLIC_PATHS = new Set(["/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/restore", "/api/auth/skip-setup"]);
+export const PUBLIC_PATHS = new Set(["/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/auth/restore", "/api/auth/skip-setup", "/api/alerts/ack-code"]);
 
 export function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -41,6 +41,21 @@ export function clientIp(req: FastifyRequest): string {
     if (fwd) return fwd.split(",")[0].trim();
   }
   return req.ip;
+}
+
+/** The proxy's word is taken only when the operator said there is a proxy in front (LUMINA_TRUST_PROXY=1). */
+const secureFlag = (req: FastifyRequest) => (req.protocol === "https" || (process.env.LUMINA_TRUST_PROXY === "1" && req.headers["x-forwarded-proto"] === "https") ? "; Secure" : "");
+export const sessionCookie = (req: FastifyRequest, token: string, maxAge: number) => `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureFlag(req)}`;
+
+/**
+ * Who is guessing a password. Behind a tunnel or a proxy everybody arrives from the same address, so a stranger's wrong passwords would
+ * lock out the owner as well. The address the proxy names is not believed (anyone could write one), but it does keep people apart; all of
+ * them together have a limit of their own.
+ */
+export function guesser(req: FastifyRequest): { one: string; all: string | null } {
+  const fwd = (req.headers["cf-connecting-ip"] ?? req.headers["x-forwarded-for"]) as string | undefined;
+  if (process.env.LUMINA_TRUST_PROXY === "1" || !fwd) return { one: clientIp(req), all: null };
+  return { one: `${req.ip} via ${String(fwd).split(",")[0].trim().slice(0, 60)}`, all: req.ip };
 }
 
 /** Anonymous visitors are read-only viewers; only operator and admin accounts exist. */
@@ -85,7 +100,8 @@ export function createAuth(store: Store, idleMinutes: () => number) {
       return { token, maxAge: idleSeconds() };
     },
 
-    authenticate(cookieHeader: string | undefined): { user: AuthUser; hash: string } | null {
+    /** `renew`: seconds the cookie should live from now on; set about once a minute while the session is used */
+    authenticate(cookieHeader: string | undefined): { user: AuthUser; hash: string; renew?: { token: string; maxAge: number } } | null {
       const token = parseCookies(cookieHeader)[SESSION_COOKIE];
       if (!token) return null;
       const hash = sha256(token);
@@ -95,8 +111,11 @@ export function createAuth(store: Store, idleMinutes: () => number) {
         if (s) store.sessions.delete(hash);
         return null;
       }
-      if (now - s.lastSeen > 60) store.sessions.touch(hash, Math.min(now + idleSeconds(), s.createdAt + ABSOLUTE_MAX_S));
-      return { user: { id: s.userId, username: s.username, role: s.role }, hash };
+      const user = { id: s.userId, username: s.username, role: s.role };
+      if (now - s.lastSeen <= 60) return { user, hash };
+      const until = Math.min(now + idleSeconds(), s.createdAt + ABSOLUTE_MAX_S);
+      store.sessions.touch(hash, until);
+      return { user, hash, renew: { token, maxAge: Math.max(1, until - now) } };
     },
 
     /** Is this cookie still a valid session? Unlike authenticate() it does not count as activity, so it cannot keep a session alive. */
@@ -136,6 +155,8 @@ export function registerAuthRoutes(
   const ipThrottle = new Throttle(10, 15 * 60_000, 10 * 60_000);
   const pairThrottle = new Throttle(5, 15 * 60_000, 10 * 60_000);
   const nameThrottle = new Throttle(50, 15 * 60_000, 10 * 60_000);
+  //  - everybody who arrives through the same tunnel or proxy, together: 40 failures
+  const tunnelThrottle = new Throttle(40, 15 * 60_000, 10 * 60_000);
   // Someone already signed in who keeps getting their password or code wrong on the account pages (password change, two-factor):
   // 5 wrong tries lock those checks for that account for 10 minutes. Sign-in itself is not affected.
   const ownThrottle = new Throttle(5, 15 * 60_000, 10 * 60_000);
@@ -146,10 +167,7 @@ export function registerAuthRoutes(
   };
   const verdict = (userId: number, good: boolean) => { if (good) ownThrottle.reset(String(userId)); else ownThrottle.fail(String(userId)); return good; };
 
-  // The proxy's word is taken only when the operator said there is a proxy in front (LUMINA_TRUST_PROXY=1).
-  const secureFlag = (req: FastifyRequest) => (req.protocol === "https" || (process.env.LUMINA_TRUST_PROXY === "1" && req.headers["x-forwarded-proto"] === "https") ? "; Secure" : "");
-  const setCookie = (req: FastifyRequest, reply: FastifyReply, token: string, maxAge: number) =>
-    reply.header("set-cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureFlag(req)}`);
+  const setCookie = (req: FastifyRequest, reply: FastifyReply, token: string, maxAge: number) => reply.header("set-cookie", sessionCookie(req, token, maxAge));
   const publicUser = (u: { id: number; username: string; role: Role }) => ({ id: u.id, username: u.username, role: u.role });
 
   async function startSession(req: FastifyRequest, reply: FastifyReply, user: UserRow) {
@@ -198,10 +216,10 @@ export function registerAuthRoutes(
 
   app.post("/api/auth/login", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
     const body = z.object({ username: z.string().max(64), password: z.string().max(200), code: z.string().max(40).optional() }).parse(req.body);
-    const ip = clientIp(req);
+    const { one: ip, all } = guesser(req);
     const name = body.username.toLowerCase();
     const pair = `${ip}\u0000${name}`;
-    const wait = Math.max(ipThrottle.locked(ip), pairThrottle.locked(pair), nameThrottle.locked(name));
+    const wait = Math.max(ipThrottle.locked(ip), pairThrottle.locked(pair), nameThrottle.locked(name), all ? tunnelThrottle.locked(all) : 0);
     if (wait > 0) {
       audit(req, "login-blocked", body.username, `locked for ${wait}s`, body.username);
       return reply.code(429).send({ error: `Too many failed attempts. Try again in ${Math.ceil(wait / 60)} minute(s).` });
@@ -212,6 +230,7 @@ export function registerAuthRoutes(
       ipThrottle.fail(ip);
       pairThrottle.fail(pair);
       nameThrottle.fail(name);
+      if (all) tunnelThrottle.fail(all);
       audit(req, "login-failed", body.username, null, body.username);
       return reply.code(401).send({ error: "Wrong username or password" });
     }

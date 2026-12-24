@@ -13,7 +13,7 @@ const check = (n, c, x = "") => { if (!c) ok = false; console.log(`${c ? "PASS" 
 const until = async (fn, ms = 40000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await sleep(400); } return false; };
 
 const nis = net.createServer((s) => s.on("data", () => {
-  for (const l of ["MODEL    : Fake UPS\n", "UPSNAME  : ups\n", "STATUS   : ONLINE ONBATT\n", "LOADPCT  : 020.0 Percent\n", "BCHARGE  : 71.0 Percent\n", "TIMELEFT : 30.0 Minutes\n", "NOMPOWER : 700 Watts\n"]) { const b = Buffer.from(l); const h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
+  for (const l of ["MODEL    : Fake UPS\n", "UPSNAME  : ups\n", "STATUS   : ONLINE ONBATT\n", "TONBATT  : 120 Seconds\n", "LOADPCT  : 020.0 Percent\n", "BCHARGE  : 71.0 Percent\n", "TIMELEFT : 30.0 Minutes\n", "NOMPOWER : 700 Watts\n"]) { const b = Buffer.from(l); const h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
   s.end(Buffer.alloc(2));
 }));
 await new Promise((r) => nis.listen(0, "127.0.0.1", r));

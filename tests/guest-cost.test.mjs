@@ -39,7 +39,7 @@ console.log(r2.guests === null || r2.kwh === 0 ? "PASS empty day has no guest sp
   }
   st.energy.upsert(rows); st.energy.upsertGuests(g);
   const cfg = EnergySettingsSchema.parse({ timezone: "UTC", tariff: { type: "flat", flat: { price: 1000 } }, gapFill: "off" });
-  yes("with two servers and no UPS, both are counted", resolveSource(st, cfg, now)?.key === ALL_SERVERS && listSources(st).length === 3, JSON.stringify(resolveSource(st, cfg, now)?.label));
+  yes("with two servers and no UPS, both are counted", resolveSource(st, cfg, now)?.key === ALL_SERVERS && listSources(st, now).length === 3, JSON.stringify(resolveSource(st, cfg, now)?.label));
   const links = linkServers([{ instanceId: "Srv-1", hostName: "srv1.lan" }, { instanceId: "Srv-4", hostName: "" }], [{ instanceId: "Dev", nodes: ["srv1"] }, { instanceId: "Prod", nodes: ["srv4"] }, { instanceId: "Dell", nodes: ["srv3"] }]);
   yes("a server is found by the host name its iLO knows, or by its own name", JSON.stringify(links) === JSON.stringify([{ power: "power:Srv-1", proxmox: ["Dev"] }, { power: "power:Srv-4", proxmox: ["Prod"] }]), JSON.stringify(links));
   yes("one server and one Proxmox belong together whatever they are called", linkServers([{ instanceId: "iLO", hostName: null }], [{ instanceId: "Homelab", nodes: ["pve"] }])[0].proxmox.join() === "Homelab");

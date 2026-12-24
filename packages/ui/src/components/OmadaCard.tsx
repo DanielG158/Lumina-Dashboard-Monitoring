@@ -29,7 +29,7 @@ export function OmadaCard(props: CardProps) {
                 <thead><tr><th></th><th>Device</th><th>Type</th><th>Model</th><th>Address</th><th className="num">Clients</th><th>CPU</th><th>Memory</th><th className="num">Up for</th></tr></thead>
                 <tbody>
                   {[...s.devices].sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || a.name.localeCompare(b.name)).map((x) => (
-                    <tr key={x.mac || x.name} title={`${STATE[x.state] ?? x.state}${x.firmware ? ` · firmware ${x.firmware}` : ""}${x.needsUpgrade ? " (update available)" : ""}`}>
+                    <tr key={x.mac || x.name} data-row={`net:${s.name}/${x.name}`} title={`${STATE[x.state] ?? x.state}${x.firmware ? ` · firmware ${x.firmware}` : ""}${x.needsUpgrade ? " (update available)" : ""}`}>
                       <td><span className={`dot ${dot(x)}`} /></td>
                       <td>{x.name}{x.needsUpgrade && <span className="tag" style={{ marginLeft: 6 }}>update</span>}{!x.online && <span className="sub"> · {STATE[x.state] ?? x.state}</span>}</td>
                       <td><span className="tag">{KIND[x.kind]}</span></td>

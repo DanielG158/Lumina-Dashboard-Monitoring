@@ -76,10 +76,12 @@ const poll = (engine, id, conditions, at, extra = {}) => engine.evaluate(id, { c
   check("it comes back three more times without a word", sent.length === before + 1 && a.flaps === 7, `${sent.length} sent, ${a.flaps} times`);
   check("open pages are told each time it goes or returns", emits() - e0 >= 6, String(emits() - e0));
   const gone = t - 120;
-  await poll(engine, "Net", [], gone + FLAP_QUIET_S - 5);
+  await poll(engine, "Net", [], gone + FLAP_QUIET_S + 60);
+  check("after seven times a quarter of an hour of quiet is not enough", sent.length === before + 1 && engine.active().length === 1);
+  await poll(engine, "Net", [], gone + 90 * 60 - 5);
   check("still open just before it has been quiet long enough", engine.active().length === 1 && sent.length === before + 1);
-  await poll(engine, "Net", [], gone + FLAP_QUIET_S + 1);
-  check("then it is over, with one message that says so", engine.active().length === 0 && sent.length === before + 2 && sent.at(-1).resolved && sent.at(-1).lines.some((l) => /quiet for 15 minutes/.test(l)), JSON.stringify(sent.at(-1)));
+  await poll(engine, "Net", [], gone + 90 * 60 + 1);
+  check("then it is over, with one message that says so", engine.active().length === 0 && sent.length === before + 2 && sent.at(-1).resolved && sent.at(-1).lines.some((l) => /quiet for 90 minutes/.test(l)), JSON.stringify(sent.at(-1)));
   const row = store.events.recent(1)[0];
   check("the history has when it really ended, not when Lumina was sure of it", row.resolvedTs === gone, `${row.resolvedTs} vs ${gone}`);
   const mail = renderEmail(sent[before]);

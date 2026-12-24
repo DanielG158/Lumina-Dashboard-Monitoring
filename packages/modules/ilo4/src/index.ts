@@ -216,6 +216,14 @@ export function newestEntries(items: Obj[], n: number, offsetMs: number): LogEnt
 }
 
 /** What the iLO's own settings say that is worth a look: no time server, the factory certificate, IPMI, SNMP "public", a mounted image. */
+const allFine = (list: Obj[] | null | undefined, health: (x: Obj) => unknown = (x) => x.health) => !!list?.length && list.every((x) => /^(OK|null|undefined)$/i.test(String(health(x) ?? "OK")));
+/** which part a log entry is about, and whether that part is fine now */
+const PARTS_IN_LOG: [RegExp, (d: Obj) => boolean][] = [
+  [/power suppl/i, (d) => allFine(d.supplies)],
+  [/\bfans?\b/i, (d) => allFine(d.fans)],
+  [/\bmemory\b|\bdimm\b/i, (d) => allFine(d.memory?.dimms) && /^OK$/i.test(String(d.memory?.health ?? "OK"))],
+];
+
 /** what the parts are called on the page */
 const SECTION_NAME: Record<string, string> = { manager: "its own settings", storage: "the storage", network: "the network cards", processors: "the processors", dimms: "the memory modules", iml: "the server's log", iel: "its own log", firmware: "the firmware list" };
 
@@ -1003,9 +1011,12 @@ export default defineModule<Config>({
           const zoneSlip = whole !== 0 && Math.abs(off - whole * 3600_000) < 180_000;
           out.push({ key: "ilo-clock", severity: "info", title: `iLO clock is ${amount} ${off > 0 ? "ahead" : "behind"}`, detail: `${zoneSlip ? `It looks set to local time while its time zone is ${d.ilo.clock.timeZone ?? "UTC"}. ` : ""}${d.ilo.clock.ntp && d.ilo.clock.ntp.length ? "Its time servers do not keep it right" : "No time server is set on the iLO"}. Lumina corrects the times of the iLO's logs it shows; on the iLO, set a time server and your time zone under Network, SNTP` });
         }
-        const recent = Date.now() - 3 * 86400_000;
+        const recent = Date.now() - 3 * 86400_000, settled: string[] = [];
         for (const e of d.logs?.iml ?? []) {
           if ((e.severity === "Critical" || e.severity === "Warning") && e.time && Date.parse(e.time) > recent) {
+            // the log remembers a fault for good; when the part it names is fine by now, the entry is history and not a problem
+            const part = PARTS_IN_LOG.find(([re]) => re.test(String(e.message)));
+            if (part && part[1](d)) { settled.push(`iml:${e.id}`); continue; }
             out.push({ key: `iml:${e.id}`, severity: e.severity === "Critical" ? "critical" : "warning", title: "Hardware log entry", detail: e.message.slice(0, 200) });
           }
         }
@@ -1020,11 +1031,11 @@ export default defineModule<Config>({
         }
         // "Memory: Warning" and "Server health: Warning" are how the iLO sums up a problem. When the part itself is already reported,
         // the sum is the same problem again: it is left out, and closed without a "fixed" message when the cause turns up later.
-        const covered: string[] = [];
+        const covered: string[] = [...settled];
         const has = (...prefixes: string[]) => out.some((c) => c.severity !== "info" && prefixes.some((x) => c.key.startsWith(x)));
         if (bad(d.memory?.health)) {
           if (has("dimm:")) covered.push("memory-health");
-          else out.push({ key: "memory-health", severity: grade(d.memory.health), title: "Memory health problem", detail: `${d.memory.health}. The iLO does not say which module` });
+          else if (d.memory.dimms) out.push({ key: "memory-health", severity: grade(d.memory.health), title: "Memory health problem", detail: `${d.memory.health}. The iLO does not say which module` });
         }
         if (bad(d.health)) {
           const CAUSES: [RegExp, string[]][] = [
@@ -1042,6 +1053,8 @@ export default defineModule<Config>({
           }
         }
         const unknown: string[] = [];
+        // the summary comes at once, the modules it is about a moment later: until then "memory" is not a finding of its own
+        if (!d.memory?.dimms) unknown.push("memory-health");
         if (!d.storage) unknown.push("drive:", "drive-smart:", "drive-growth:", "drive-temp:", "drive-new:", "controller:", "logical:");
         // set up for drive health, but nothing read yet (just after a start) or not for a day: that is not "the errors are gone"
         if (d.storage?.smartRead && !(d.storage.drives as Obj[]).some((x) => x.smart)) unknown.push("drive-smart:");

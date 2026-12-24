@@ -177,7 +177,10 @@ export default defineModule<Config>({
       alerts(d: { monitors: Monitor[] }) {
         const out: AlertCondition[] = [];
         for (const m of d.monitors) {
-          if (m.status === "down") out.push({ key: `monitor-down:${m.name}`, severity: "critical", title: `${m.name} is down`, detail: m.target || m.type });
+          if (m.status === "down") {
+            const web = /^https?:\/\//i.test(m.target ?? "") ? (() => { try { return new URL(m.target).hostname.toLowerCase(); } catch { return null; } })() : null;
+            out.push({ key: `monitor-down:${m.name}`, severity: "critical", title: `${m.name} is down`, detail: m.target || m.type, ...(web ? { same: { ids: [`web:${web}`], weight: 2 } } : {}) });
+          }
           if (m.certDays !== null && m.certDays < 14) {
             const days = Math.floor(m.certDays);
             out.push(

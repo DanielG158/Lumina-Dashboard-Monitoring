@@ -1,4 +1,4 @@
-import { createCipheriv, createECDH, createPrivateKey, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign } from "node:crypto";
+import { createCipheriv, createECDH, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign } from "node:crypto";
 import { HttpError, httpRequestRaw } from "@lumina/sdk";
 import type { Store } from "./db.js";
 import { sha256 } from "./crypto.js";
@@ -79,11 +79,28 @@ export interface PushMessage {
   title: string; body: string; severity: Severity; resolved: boolean; tag: string; url: string;
   /** the one alert it is about, so it can be acknowledged from the notification */
   key?: string; instanceId?: string;
+  /** proves that this notification came from here: it can say "I know" for the person who owns the device, also when nobody is signed in */
+  ack?: { device: number; code: string };
   /** how many problems are open now, for the number on the app's icon */
   open?: number;
 }
 
 const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`);
+
+/** More problems at once than this are one notification; up to this many each get their own, which can be answered and is cleared when it is fixed. */
+const SEPARATE = 4;
+/** The messages for a lock screen: one per problem, so a later one never takes the place of another that is still open. */
+export function pushMessages(n: Notification): PushMessage[] {
+  if ((n.kind !== "new" && n.kind !== "resolved") || !n.items || n.items.length < 2 || n.items.length > SEPARATE) return [pushMessage(n)];
+  return n.items.map((i) => pushMessage({ ...n, severity: i.severity, instanceId: i.instanceId ?? n.instanceId, title: i.title, lines: [i.detail, i.note].filter((x): x is string => !!x), items: [i] }));
+}
+const alertTag = (instanceId: string, key: string) => sha256(`${instanceId}|${key}`).slice(0, 24);
+/** The code in a notification: only this Lumina can make it, and it is good for this device and this alert only. */
+export function ackCode(store: Store, device: number, instanceId: string, key: string): string {
+  let secret = store.secrets.get<string>("ackSecret");
+  if (!secret) { secret = randomBytes(32).toString("hex"); store.secrets.set("ackSecret", secret); }
+  return createHmac("sha256", secret).update(`${device}\u0000${instanceId}\u0000${key}`).digest("base64url");
+}
 
 /** What appears on the lock screen. A "fixed" message carries the tag of the problem, so it takes its place instead of adding a second one. */
 export function pushMessage(n: Notification): PushMessage {
@@ -93,7 +110,8 @@ export function pushMessage(n: Notification): PushMessage {
   const place = one?.instanceId && one.instanceId !== "lumina" && !n.title.includes(one.instanceId) ? `${one.instanceId}. ` : "";
   return {
     title: cut(`${words}${n.title}`, 120), body: cut([`${place}${n.lines.join("\n")}`.trim(), ...(n.late ? [n.late] : [])].filter(Boolean).join("\n"), 700), severity: n.severity, resolved: n.resolved,
-    tag: one?.key ? sha256(`${one.instanceId ?? n.instanceId}|${one.key}`).slice(0, 24) : `${n.kind ?? "message"}-${n.instanceId}`.slice(0, 60),
+    // a group is known by what is in it: another group from the same device is another message, and "fixed" for all of it takes its place
+    tag: one?.key ? alertTag(one.instanceId ?? n.instanceId, one.key) : n.items?.length ? alertTag(n.kind === "new" || n.kind === "resolved" ? "group" : n.kind ?? "message", n.items.map((i) => `${i.instanceId ?? n.instanceId}|${i.key ?? i.title}`).sort().join("\n")) : `${n.kind ?? "message"}-${n.instanceId}`.slice(0, 60),
     url: "/#/alerts", ...(one?.key && !n.resolved ? { key: one.key, instanceId: one.instanceId ?? n.instanceId } : {}),
   };
 }

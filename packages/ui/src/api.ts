@@ -68,6 +68,8 @@ export interface ActiveAlert {
   waitingFor?: string | null;
   /** it keeps coming and going: how often within the last hour (0: it does not) */
   flaps?: number;
+  /** `flaps` counts a day instead of an hour */
+  flapDay?: boolean;
   /** (one that keeps coming and going) not there at the moment, since this time in seconds */
   goneAt?: number | null;
   /** passed on by another Lumina: the device there, and the problem in its own words */

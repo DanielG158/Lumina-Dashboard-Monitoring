@@ -33,6 +33,7 @@ export const forecastText = (f: Forecast | undefined, withRate = false): { text:
   if (!f) return null;
   if (f.status === "growing" && f.daysToFull !== null) {
     const d = Math.max(1, Math.round(f.daysToFull));
+    if (d > 365) return { text: "over a year left", warn: false };
     return { text: `full in ~${d} day${d === 1 ? "" : "s"}${withRate && f.slopePerDay ? ` (+${f.slopePerDay.toFixed(1)} pts/day)` : ""}`, warn: f.daysToFull <= 14 };
   }
   if (f.status === "shrinking") return { text: "freeing space", warn: false };

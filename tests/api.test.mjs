@@ -17,7 +17,7 @@ const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now(
 
 // ---- fake UPS (apcupsd NIS) whose status can be flipped ----
 let upsStatus = "ONLINE";
-const upsLines = () => [`MODEL    : Fake UPS\n`, `UPSNAME  : fake\n`, `STATUS   : ${upsStatus}\n`, `LOADPCT  : 020.0 Percent\n`, `BCHARGE  : ${upsStatus === "ONLINE" ? 100 : 71}.0 Percent\n`, `TIMELEFT : 30.0 Minutes\n`, `NOMPOWER : 700 Watts\n`];
+const upsLines = () => [`MODEL    : Fake UPS\n`, `UPSNAME  : fake\n`, `STATUS   : ${upsStatus}\n`, `LOADPCT  : 020.0 Percent\n`, `BCHARGE  : ${upsStatus === "ONLINE" ? 100 : 71}.0 Percent\n`, `TIMELEFT : 30.0 Minutes\n`, `TONBATT  : ${upsStatus === "ONLINE" ? 0 : 120} Seconds\n`, `NOMPOWER : 700 Watts\n`];
 const makeNis = () => net.createServer((s) => s.on("data", () => {
   for (const l of upsLines()) { const b = Buffer.from(l); const h = Buffer.alloc(2); h.writeUInt16BE(b.length); s.write(Buffer.concat([h, b])); }
   s.end(Buffer.alloc(2));
@@ -120,7 +120,7 @@ upsStatus = "ONBATT";
 check("'on battery' alert fires", await until(async () => (await api("GET", "/api/alerts", { j: anon })).data.active.some((a) => a.key === "on-battery")), "within debounce window");
 check("notification sent for new alert", await until(async () => hooks.some((h) => h.body.state === "firing" && /battery/i.test(h.body.title))), JSON.stringify(hooks.at(-1)?.body.title));
 r = await api("GET", "/api/alerts", { j: anon });
-check("anonymous can read active alerts", r.status === 200 && r.data.active[0].severity === "warning");
+check("anonymous can read active alerts", r.status === 200 && r.data.active.some((a) => a.key === "on-battery" && a.severity === "critical"));
 upsStatus = "ONLINE";
 check("alert resolves when UPS is back", await until(async () => !(await api("GET", "/api/alerts", { j: anon })).data.active.some((a) => a.key === "on-battery")));
 check("resolved notification sent", await until(async () => hooks.some((h) => h.body.state === "resolved")));

@@ -20,6 +20,8 @@ export interface BurnInLayout {
   swap: boolean;
   dx: number;
   dy: number;
+  /** lists that keep their order start at another line each time (the wall display) */
+  turn: number;
   sig: string;
 }
 
@@ -36,10 +38,10 @@ function shuffled<T>(items: T[]): T[] {
   }
   return a;
 }
-const sigOf = (l: Omit<BurnInLayout, "sig">) => JSON.stringify([l.blocks, l.kpis, l.left, l.right, l.swap]);
+const sigOf = (l: Omit<BurnInLayout, "sig">) => JSON.stringify([l.blocks, l.kpis, l.left, l.right, l.swap, l.turn]);
 
 export function identityLayout(kpis: string[]): BurnInLayout {
-  const l = { blocks: BLOCKS, kpis, left: LEFT, right: RIGHT, swap: false, dx: 0, dy: 0 };
+  const l = { blocks: BLOCKS, kpis, left: LEFT, right: RIGHT, swap: false, dx: 0, dy: 0, turn: 0 };
   return { ...l, sig: sigOf(l) };
 }
 
@@ -48,7 +50,7 @@ function nextLayout(prev: BurnInLayout, kpis: string[]): BurnInLayout {
   const nudge = () => Math.round((Math.random() * 2 - 1) * 8);
   let l = identityLayout(kpis);
   for (let i = 0; i < 12; i++) {
-    const c = { blocks: BLOCKS, kpis: shuffled(kpis), left: shuffled(LEFT), right: shuffled(RIGHT), swap: false, dx: nudge(), dy: nudge() };
+    const c = { blocks: BLOCKS, kpis: shuffled(kpis), left: shuffled(LEFT), right: shuffled(RIGHT), swap: false, dx: nudge(), dy: nudge(), turn: Math.floor(Math.random() * 997) };
     l = { ...c, sig: sigOf(c) };
     if (l.sig !== prev.sig) break;
   }
@@ -79,6 +81,9 @@ export function useBurnInLayout(active: boolean, seconds: number, kpiKeys: strin
 
   return { layout, fading };
 }
+
+/** The same order, begun at another place. */
+export const turned = <T,>(list: T[], turn: number): T[] => { const n = list.length ? turn % list.length : 0; return n ? [...list.slice(n), ...list.slice(0, n)] : list; };
 
 /** Position of `key` in an ordering; unknown keys go last so new tiles never break the layout. */
 export const orderOf = (list: string[], key: string) => { const i = list.indexOf(key); return i === -1 ? list.length + 1 : i; };

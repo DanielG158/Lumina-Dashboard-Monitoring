@@ -173,9 +173,24 @@ export interface CheckupInput {
   /** somebody is told when something breaks: a channel, or a phone */
   told: boolean;
   signOfLife: boolean;
+  /** the addresses and the name of the machine Lumina runs on, to find out whether it is a guest of a server it watches */
+  self?: { ips: string[]; name: string };
+  /** another Lumina has read this one within the last day, and notices when it is off */
+  watched?: boolean;
   /** ms: when a backup file was last downloaded */
   lastDownload: number | null;
   now?: number;
+}
+
+/** The server Lumina itself is a guest of, when that server is among the devices. */
+function livesOn(instances: InstanceState[], self: { ips: string[]; name: string }): { server: string; guest: string } | null {
+  for (const i of instances) {
+    if (i.moduleId !== "proxmox" || !i.enabled || !i.data) continue;
+    const guests = (((i.data as Obj).guests ?? []) as Obj[]).filter((g) => g.status === "running");
+    const me = guests.find((g) => ((g.ips ?? []) as string[]).some((ip) => self.ips.includes(ip.split("/")[0]))) ?? guests.find((g) => !g.ips?.length && String(g.name).toLowerCase() === self.name.toLowerCase());
+    if (me) return { server: ((i.data as Obj).nodes ?? []).length > 1 ? String(me.node) : i.instanceId, guest: `${me.type === "qemu" ? "VM" : "CT"} ${me.vmid}` };
+  }
+  return null;
 }
 
 export function checkup(o: CheckupInput): Advice[] {
@@ -190,7 +205,13 @@ export function checkup(o: CheckupInput): Advice[] {
   }
   const lumina = (id: string, a: Omit<Advice, "id" | "instanceId">) => out.push({ id, instanceId: null, ...a });
   if (o.instances.length && !o.told) lumina("told", { weight: 3, title: "Nobody is told when something breaks", why: "Alerts are only on this page.", how: "Turn on notifications on your phone, or add a channel such as email or Telegram.", items: [], page: "settings/notifications" });
-  if (o.instances.length && !o.signOfLife) lumina("sign-of-life", { weight: 1, title: "Nothing notices when Lumina itself is off", why: "When its machine is down, Lumina cannot send a message.", how: "Give it an address to call every minute, such as a push monitor in Uptime Kuma on another machine. If another Lumina watches this one, hide this.", items: [], page: "settings/care" });
+  const home = o.self && livesOn(o.instances, o.self);
+  if (home && !o.signOfLife && !o.watched) {
+    lumina("sign-of-life", {
+      weight: 3, title: `Nobody is told when ${home.server} is off`, why: `Lumina runs on ${home.server} itself (${home.guest}). When that server or its power is gone, Lumina is gone too, and so is everything else on it that could send a message.`,
+      how: "Let something outside this server watch for it: enter an address of a service such as healthchecks.io that Lumina calls every minute, or let a Lumina at another place watch this one.", items: [], page: "settings/care",
+    });
+  } else if (o.instances.length && !o.signOfLife && !o.watched) lumina("sign-of-life", { weight: 1, title: "Nothing notices when Lumina itself is off", why: "When its machine is down, Lumina cannot send a message.", how: "Give it an address to call every minute, such as a push monitor in Uptime Kuma on another machine. If another Lumina watches this one, hide this.", items: [], page: "settings/care" });
   if (o.instances.length && (o.lastDownload === null || nowS - o.lastDownload / 1000 > 180 * DAY)) {
     lumina("own-backup", { weight: 1, title: o.lastDownload === null ? "Lumina's settings are only on this machine" : "The last backup of Lumina's settings is half a year old", why: "The nightly copies are on the same disk. Without a backup file elsewhere, everything has to be entered again after a loss.", how: "Download a backup and keep it on another machine. If the whole machine Lumina runs on is backed up elsewhere, hide this.", items: [], page: "settings/backup" });
   }

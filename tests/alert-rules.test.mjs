@@ -185,7 +185,7 @@ const memStore = () => {
     { id: 3, name: "boss", type: "webhook", config: { url: url("escalation") }, enabled: true, minSeverity: "critical", route: "escalation" },
     { id: 4, name: "crit", type: "webhook", config: { url: url("crit") }, enabled: true, minSeverity: "critical", route: "normal" },
   ];
-  const notifier = createNotifier({ channels: { list: () => channels, recordResult() {} }, push: { list: () => [] }, outbox: { waiting: () => 0, add() {}, list: () => [], targets: () => [] } }, { warn() {} }, { active: () => [], blocks: () => false, timezone: () => null });
+  const notifier = createNotifier({ channels: { list: () => channels, recordResult() {} }, push: { list: () => [] }, settings: { get: (_k, d) => d, set() {} }, outbox: { waiting: () => 0, add() {}, list: () => [], targets: () => [] } }, { warn() {} }, { active: () => [], blocks: () => false, timezone: () => null });
   await notifier.send({ kind: "new", severity: "critical", resolved: false, instanceId: "PVE", title: "x", lines: [] });
   check("ordinary alerts skip channels kept for escalations only", got.map((g) => g.path).sort().join() === "/both,/crit,/normal", got.map((g) => g.path).join());
   got.length = 0;

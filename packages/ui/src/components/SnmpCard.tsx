@@ -62,7 +62,7 @@ export function SnmpCard(props: CardProps) {
               <thead><tr><th></th><th>Interface</th><th className="num">Speed</th><th className="num">In</th><th className="num">Out</th><th>Load</th><th className="num">Errors/s</th></tr></thead>
               <tbody>
                 {d.interfaces.map((i) => (
-                  <tr key={i.index}>
+                  <tr key={i.index} data-row={`link:${i.index}`}>
                     <td><span className={`dot ${i.up ? "connected" : i.watched ? "disconnected" : "pending"}`} title={i.up ? "up" : "down"} /></td>
                     <td>{i.name}{i.alias && <span className="sub"> · {i.alias}</span>}{i.watched && <span className="tag" style={{ marginLeft: 6 }}>watched</span>}</td>
                     <td className="num">{i.speedMbps ? mbps(i.speedMbps) : "—"}</td>

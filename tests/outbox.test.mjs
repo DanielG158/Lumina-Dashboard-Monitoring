@@ -84,16 +84,28 @@ await notifier.flush();
 check("...until the quiet hours are over", got.length === 1);
 
 // ---- refused, not unreachable --------------------------------------------------------------------------------------
-got.length = 0; status = 404;
+got.length = 0; status = 404; active = [A];
 await notifier.send(news(A));
-check("a wrong address is shown and not repeated", store.outbox.targets().length === 0 && /HTTP 404/.test(row(all).lastError), row(all).lastError);
-status = 502;
+check("a deleted webhook: the message is kept, and the place counts as broken at once", store.outbox.waiting(`channel:${all}`) === 1 && /HTTP 404/.test(row(all).lastError) && notifier.broken().map((x) => `${x.name} ${x.refused}`).join() === "all true", JSON.stringify(notifier.broken()));
+status = 200;
+await later();
+check("it is not hammered with the same message", got.length === 0);
+store.close?.(); store = openDb(file); notifier = createNotifier(store, { warn() {} }, deps);
+check("a restart does not make it look fine", notifier.broken().length === 1);
+notifier.works(`channel:${all}`); await notifier.flush();
+check("mended: what waited goes out, and it is no longer broken", got.length === 1 && got[0].title === "Problem a" && notifier.broken().length === 0 && store.outbox.targets().length === 0, JSON.stringify(got.map((g) => g.title)));
+status = 502; got.length = 0;
 await notifier.send(news(A));
-check("a server that is having trouble is tried again", store.outbox.waiting(`channel:${all}`) === 1);
+check("a server that is having trouble is tried again, and is not called broken for a moment of it", store.outbox.waiting(`channel:${all}`) === 1 && notifier.broken().length === 0);
 status = 400;
 await later();
-check("if it then refuses the message, it does not block the ones after it", store.outbox.targets().length === 0);
+check("a message that is refused for what is in it does not block the ones after it", store.outbox.targets().length === 0);
+const once = notifier.broken().length;
+await notifier.send(news(A));
+check("one such message may be at fault, two in a row and it is the place", once === 0 && notifier.broken()[0]?.refused === true, JSON.stringify(notifier.broken()));
 status = 200;
+await notifier.send(news(A)); // it works again
+got.length = 0;
 
 // ---- escalations and removed channels ------------------------------------------------------------------------------
 const boss = chan("boss", "info", "escalation");

@@ -16,6 +16,7 @@ import { RemoteCard } from "../components/RemoteCard";
 import { CARDS } from "../components/cards";
 import { UpsCard } from "../components/UpsCard";
 import { standingOf } from "../attention";
+import { jumpTo, parseWithin } from "../jump";
 import { useLumina } from "../context";
 import { ExpandSearch } from "../components/ExpandSearch";
 import { Ghost, SkelCards, lastDeviceCount, useHandoff } from "../components/Skeleton";
@@ -51,32 +52,25 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
   };
   // arriving from the Overview with a device (and maybe one row of it) to look at
   useEffect(() => {
-    let timer: number | undefined;
+    let stop = () => {};
     const find = () => {
-      const [, id, row] = location.hash.replace(/^#\/?/, "").split("/").map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+      const [, id, all] = location.hash.replace(/^#\/?/, "").split("/").map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
       if (!id) return;
-      let tries = 0;
-      const look = () => {
-        const card = document.getElementById(`inst-${slug(id)}`);
-        const line = row ? card?.querySelector<HTMLElement>(`tr[data-row="${CSS.escape(row)}"]`) : null;
-        if ((!card || (row && !line)) && ++tries < 20) { timer = window.setTimeout(look, 200); return; }
-        const target = line ?? card;
-        target?.scrollIntoView({ block: line ? "center" : "start" });
-        target?.classList.add("flash");
-        window.setTimeout(() => target?.classList.remove("flash"), 3000);
-      };
-      look();
+      stop();
+      const { device, row } = parseWithin(all);
+      stop = jumpTo(() => document.getElementById(`inst-${slug(device ?? id)}`), row);
     };
     find();
     window.addEventListener("hashchange", find);
-    return () => { window.clearTimeout(timer); window.removeEventListener("hashchange", find); };
+    return () => { stop(); window.removeEventListener("hashchange", find); };
   }, []);
   const L = useLumina();
   const [q, setQ] = useState("");
   const [kind, setKind] = useState("all");
   const [problems, setProblems] = useState(false);
   const modName = (id: string) => L.modules.find((m) => m.id === id)?.name ?? id;
-  const kinds = [...new Set(L.instances.map((i) => i.moduleId))];
+  // a kind with one device in it is no filter, it is the device itself
+  const kinds = [...new Set(L.instances.map((i) => i.moduleId))].filter((k) => L.instances.filter((i) => i.moduleId === k).length > 1);
   const sick = (i: (typeof L.instances)[number]) => i.enabled && (i.status !== "connected" || L.alertsFor(i.instanceId).some((a) => standingOf(a) === "problem"));
   const shown = L.instances.filter((i) =>
     (kind === "all" || i.moduleId === kind) &&
@@ -117,7 +111,7 @@ export function InstancesPage({ adding, editing, onClose, onDone }: Props) {
           <div className="chips">
             <button className={`chip ${kind === "all" ? "on" : ""}`} onClick={() => setKind("all")}>All {L.instances.length}</button>
             <button className={`chip ${problems ? "on" : ""}`} onClick={() => setProblems(!problems)}>Needs attention {L.instances.filter(sick).length}</button>
-            {kinds.length > 1 && kinds.map((k) => (
+            {kinds.map((k) => (
               <button key={k} className={`chip ${kind === k ? "on" : ""}`} onClick={() => setKind(kind === k ? "all" : k)}>{modName(k)} {L.instances.filter((i) => i.moduleId === k).length}</button>
             ))}
           </div>

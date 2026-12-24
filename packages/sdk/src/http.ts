@@ -1,4 +1,5 @@
-import { request as httpsRequest } from "node:https";
+import { Agent as HttpsAgent, request as httpsRequest, type AgentOptions } from "node:https";
+import { connect as tlsConnect, type ConnectionOptions, type TLSSocket } from "node:tls";
 import { request as httpRequest } from "node:http";
 import type { IncomingMessage } from "node:http";
 
@@ -31,17 +32,46 @@ export class HttpError extends Error {
 
 export const normalizeFingerprint = (fp: string) => fp.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
 
-/** TLS options for node:https: either normal verification, no verification, or exact-certificate pinning. */
-export function tlsOptions(opts: { verifyTls?: boolean; fingerprint?: string }) {
-  if (opts.fingerprint) {
-    const want = normalizeFingerprint(opts.fingerprint);
-    return {
-      rejectUnauthorized: false,
-      checkServerIdentity: (_host: string, cert: { fingerprint256?: string }) =>
-        normalizeFingerprint(cert.fingerprint256 ?? "") === want ? undefined : new Error("TLS certificate does not match the pinned fingerprint"),
+/** A SHA-256 fingerprint has 64 hexadecimal digits; anything else in that field pins nothing. */
+export const isFingerprint = (fp: string | null | undefined): boolean => normalizeFingerprint(fp ?? "").length === 64;
+export const WRONG_CERTIFICATE = "This is not the certificate that was pinned, so nothing was sent. If the device got a new one, edit it and press Detect next to Certificate fingerprint";
+
+/**
+ * Connections to a device whose certificate is pinned. A connection is handed out only after the other side has shown exactly that
+ * certificate, so an impostor never gets to see a password. (Node itself cannot do this: with verification off it accepts any
+ * certificate, and with it on it refuses the self-signed one that was pinned.)
+ */
+export function pinnedAgent(fingerprint: string, options: AgentOptions = {}): HttpsAgent {
+  const want = normalizeFingerprint(fingerprint);
+  const agent = new HttpsAgent({ keepAlive: true, scheduling: "lifo", timeout: 5000, ...options });
+  const connect = (opts: ConnectionOptions & { timeout?: number }, done: (err: Error | null, sock?: TLSSocket) => void) => {
+    // never a resumed session: it need not show the certificate again
+    const sock = tlsConnect({ ...opts, session: undefined, rejectUnauthorized: false });
+    let settled = false;
+    const settle = (err: Error | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.off("error", settle);
+      if (err) { sock.on("error", () => undefined); sock.destroy(); done(err); } else done(null, sock);
     };
-  }
-  return { rejectUnauthorized: opts.verifyTls ?? true };
+    const timer = setTimeout(() => settle(new Error(`${opts.host ?? "the device"} timed out`)), opts.timeout && opts.timeout > 0 ? opts.timeout : 15_000);
+    sock.on("error", settle);
+    sock.once("secureConnect", () => settle(want.length === 64 && normalizeFingerprint(sock.getPeerCertificate().fingerprint256 ?? "") === want ? null : new Error(WRONG_CERTIFICATE)));
+    return undefined;
+  };
+  (agent as unknown as { createConnection: typeof connect }).createConnection = connect;
+  return agent;
+}
+
+const pinned = new Map<string, HttpsAgent>();
+/** What node:https needs for a device: its pinned certificate, an ordinary check, or none. */
+export function tlsOptions(opts: { verifyTls?: boolean; fingerprint?: string }): { agent?: HttpsAgent; rejectUnauthorized?: boolean } {
+  if (!opts.fingerprint?.trim()) return { rejectUnauthorized: opts.verifyTls ?? true };
+  const want = normalizeFingerprint(opts.fingerprint);
+  let agent = pinned.get(want);
+  if (!agent) pinned.set(want, (agent = pinnedAgent(want)));
+  return { agent };
 }
 
 export function basicAuth(user: string, pass: string) {

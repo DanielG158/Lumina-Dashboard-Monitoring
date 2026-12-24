@@ -109,10 +109,10 @@ function backupCell(g: PveGuest, maxAgeDays: number) {
   if (g.lastBackup) {
     const days = (Date.now() / 1000 - g.lastBackup) / 86400;
     const stale = maxAgeDays > 0 && days > maxAgeDays;
-    return <span style={{ color: stale ? "var(--warn)" : undefined }} title={`${new Date(g.lastBackup * 1000).toLocaleString([], { hourCycle: "h23" })}${g.backupKnown === "history" ? "\nFrom Proxmox's job history: this token may not list the backup files themselves" : ""}`}>{days < 1 ? "today" : `${Math.floor(days)} d ago`}{g.backupCount && g.backupCount > 1 ? <span className="sub"> · {g.backupCount}</span> : null}</span>;
+    return <span className={stale ? "warn" : undefined} style={{ color: stale ? "var(--warn)" : undefined }} title={`${new Date(g.lastBackup * 1000).toLocaleString([], { hourCycle: "h23" })}${g.backupKnown === "history" ? "\nFrom Proxmox's job history: this token may not list the backup files themselves" : ""}`}>{days < 1 ? "today" : `${Math.floor(days)} d ago`}{g.backupCount && g.backupCount > 1 ? <span className="sub"> · {g.backupCount}</span> : null}</span>;
   }
   if (g.backupCovered && g.backupKnown === null) return <span className="sub" title="This token may read neither the backup files nor Proxmox's job history">not known</span>;
-  return g.backupCovered ? <span style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
+  return g.backupCovered ? <span className="warn" style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
 }
 
 function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog, onNeedsBackup }: GuestTableProps) {
@@ -162,7 +162,7 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
               <Fragment key={`${g.node}-${g.vmid}`}>
               <tr data-row={g.vmid} className={more ? "is-open" : undefined}>
                 <td><span className={`dot ${up ? "running" : crashed.has(String(g.vmid)) ? "stopped" : "idle"}`} title={up ? "running" : crashed.has(String(g.vmid)) ? `${g.status}, by itself` : g.status} /></td>
-                <td data-label="ID">{g.vmid}</td>
+                <td className="g-id" data-label="ID">{g.vmid}</td>
                 <td className="guest-cell">
                   <button type="button" className="guest-name" aria-expanded={more} title={more ? "Hide details" : "Addresses, filesystems and snapshots"} onClick={() => toggle(g.vmid)}>{g.name}</button>
                   {snaps.length > 0 && <span className={`tag${oldSnap ? " warn" : ""}`} style={{ marginLeft: 6 }} title={oldSnap ? `The oldest is ${age(oldest!)}: old snapshots keep growing and slow the disk down` : snaps.map((x) => x.name).join(", ")}>{snaps.length} snapshot{snaps.length === 1 ? "" : "s"}</span>}
@@ -172,25 +172,25 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
                   {g.tags.map((t) => <span className="tag" key={t} style={{ marginLeft: 6 }}>{t}</span>)}
                   {up && g.ips && g.ips.length > 0 && <div className="sub guest-ip">{g.ips[0]}{g.ips.length > 1 ? <span title={g.ips.slice(1).join("\n")}> +{g.ips.length - 1}</span> : null}</div>}
                 </td>
-                {manyNodes && <td data-label="Node">{g.node}</td>}
-                <td className="num" data-label="CPU">{up ? pct(g.cpu) : "—"}</td>
-                <td className="num" data-label="RAM">
+                {manyNodes && <td className="g-node" data-label="Node">{g.node}</td>}
+                <td className="num g-cpu" data-label="CPU">{up ? pct(g.cpu) : "—"}</td>
+                <td className="num g-ram" data-label="RAM">
                   {up ? `${gb(g.mem)} / ${gb(g.maxmem)} GB` : `${gb(g.maxmem)} GB`}
                   {up && g.memhost ? <div className="sub" title="What this VM really takes from the host's memory, including what the guest does not count as used">host {gb(g.memhost)} GB</div> : null}
                 </td>
-                <td className="num" data-label="Disk">
+                <td className="num g-disk" data-label="Disk">
                   {(() => {
                     const total = g.diskTotal ?? g.maxdisk;
                     if (typeof g.disk !== "number" || !(total > 0)) return <span title={up && g.type === "qemu" ? "How much is used is only known with the QEMU guest agent running in the VM" : undefined}>{gb(g.maxdisk)} GB</span>;
                     return <span title={g.diskTotal ? `Filesystems the guest agent reports on; the VM's disks are ${gb(g.maxdisk)} GB` : undefined}>{gb(g.disk)} / {gb(total)} GB<div className="bar thin"><i className={barClass(g.disk / total)} style={{ width: clamp((g.disk / total) * 100) }} /></div></span>;
                   })()}
                 </td>
-                <td className="num" data-label="Disk · net">
+                <td className="num g-io" data-label="Disk · net">
                   {up && g.rates ? <><div><span className="sub">r</span> {rate(g.rates.diskRead)} <span className="sub">w</span> {rate(g.rates.diskWrite)}</div><div className="sub">in {rate(g.rates.netIn)} · out {rate(g.rates.netOut)}</div></> : <span className="sub">—</span>}
                 </td>
-                <td className="num" data-label="Last backup">{backupCell(g, maxAgeDays)}</td>
-                <td className="num" data-label="Uptime">{up ? span(g.uptime) : "—"}</td>
-                {canOperate && <td>
+                <td className="num g-backup" data-label="Last backup">{backupCell(g, maxAgeDays)}</td>
+                <td className="num g-up" data-label="Uptime">{up ? span(g.uptime) : "—"}</td>
+                {canOperate && <td className="g-do">
                   <div className="actions">
                     {waiting(g.vmid) && <span className="sub" role="status">{waiting(g.vmid)}…</span>}
                     {!g.template && !up && <button className="btn sm" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("start", g)}>{busy("start") ? "…" : "Start"}</button>}
@@ -412,7 +412,7 @@ function ZfsSection({ id, pools }: { id: string; pools: ZfsPool[] }) {
   const bad = pools.filter((p) => p.health !== "ONLINE" || p.problems.length > 0 || (p.errors && !/no known data errors/i.test(p.errors))).length;
   const busy = pools.filter((p) => p.activity).length;
   return (
-    <Section id={id} title="ZFS pools" count={pools.length} meta={[bad ? `${bad} need attention` : "all healthy", busy ? `${busy} busy` : ""].filter(Boolean).join(" · ")}>
+    <Section id={id} title="ZFS pools" count={pools.length} meta={[bad ? `${bad} need attention` : "all healthy", busy ? `${busy} busy` : ""].filter(Boolean).join(" · ")} defaultCollapsed={!bad && !busy}>
       {pools.map((p) => {
         const used = p.size > 0 ? p.alloc / p.size : 0;
         const dataErrors = p.errors && !/no known data errors/i.test(p.errors);
@@ -564,19 +564,19 @@ export function ProxmoxCard(props: CardProps) {
       {cts.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} onNeedsBackup={can.admin ? (g, needed) => void needsBackup(g, needed) : undefined} />}
 
       {data.storage.length > 0 && (
-        <Section id={sid("storage")} title="Storage" count={data.storage.length}>
+        <Section id={sid("storage")} holds="storage:" title="Storage" count={data.storage.length}>
           <table>
             <thead><tr><th></th><th>Name</th><th>Node</th><th>Type</th><th>Content</th><th className="num">Usage</th><th>Forecast</th></tr></thead>
             <tbody>
               {data.storage.map((s) => {
                 const ratio = s.total ? s.used / s.total : 0;
                 return (
-                  <tr key={s.id}>
+                  <tr key={s.id} data-row={`storage:${s.name}@${s.node}`}>
                     <td><span className={`dot ${s.status === "available" ? "up" : "down"}`} /></td>
                     <td>{s.name}{s.shared && <span className="tag" style={{ marginLeft: 6 }}>shared</span>}</td>
-                    <td>{s.node}</td>
-                    <td><span className="tag">{s.kind}</span></td>
-                    <td className="sub">{s.content.join(", ")}</td>
+                    <td className={data.nodes.length > 1 ? undefined : "opt"}>{s.node}</td>
+                    <td className="opt"><span className="tag">{s.kind}</span></td>
+                    <td className="sub opt">{s.content.join(", ")}</td>
                     <td className="num" style={{ minWidth: 190 }}>
                       {size(s.used)} / {size(s.total)} · {pct(ratio)}
                       <div className="bar"><i className={barClass(ratio)} style={{ width: clamp(ratio * 100) }} /></div>
@@ -593,12 +593,12 @@ export function ProxmoxCard(props: CardProps) {
       <ZfsSection id={sid("zfs")} pools={data.zfs ?? []} />
 
       {data.disks.length > 0 && (
-        <Section id={sid("disks")} title="Disks (SMART)" count={data.disks.length} meta={[`${data.disks.filter((d) => healthDot(d.health) === "down").length} failing`, data.disks.some((d) => (d.smart?.defects ?? 0) > 0) ? `${data.disks.filter((d) => (d.smart?.defects ?? 0) > 0).length} with bad sectors` : ""].filter(Boolean).join(" · ")}>
+        <Section id={sid("disks")} holds="disk:" title="Disks (SMART)" count={data.disks.length} meta={[`${data.disks.filter((d) => healthDot(d.health) === "down").length} failing`, data.disks.some((d) => (d.smart?.defects ?? 0) > 0) ? `${data.disks.filter((d) => (d.smart?.defects ?? 0) > 0).length} with bad sectors` : ""].filter(Boolean).join(" · ")} defaultCollapsed={data.disks.every((d) => healthDot(d.health) !== "down" && !(d.smart?.defects ?? 0) && !(d.wearout !== null && d.wearout <= 20))}>
           <table>
             <thead><tr><th></th><th>Device</th><th>Node</th><th>Model</th>{data.disks.some((d) => d.serial) && <th>Serial</th>}<th>Type</th><th className="num">Size</th><th className="num" title="SSD life left, as SMART reports it (100% is new)">SSD life left</th>{hasSmart && <><th className="num">Powered on</th><th className="num">Temp</th><th className="num" title="Sectors the disk has replaced with spares (grown defects, reallocated or pending sectors). A rising number means it is wearing out.">Bad sectors</th><th className="num" title="Total written over the disk's life">Written</th></>}<th>Used by</th></tr></thead>
             <tbody>
               {data.disks.map((d) => (
-                <tr key={`${d.node}-${d.dev}`}>
+                <tr key={`${d.node}-${d.dev}`} data-row={`disk:${d.dev}@${d.node}`}>
                   <td><span className={`dot ${healthDot(d.health)}`} title={d.health ?? "unknown"} /></td>
                   <td>{d.dev}</td>
                   <td>{d.node}</td>

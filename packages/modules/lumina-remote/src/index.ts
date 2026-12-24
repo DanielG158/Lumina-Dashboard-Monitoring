@@ -63,7 +63,9 @@ export function digest(instances: Obj[], alerts: Obj): { devices: RemoteDevice[]
   const list = ((alerts?.active ?? []) as Obj[])
     .filter((a) => !a.suppressed && !skip.has(String(a.instanceId)))
     .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0, ...(typeof a.rev === "string" ? { rev: a.rev } : {}), ...(a.acknowledged ? { acknowledged: true } : {}), ...(typeof a.goneAt === "number" ? { goneAt: a.goneAt } : {}) }));
-  const covered = ((alerts?.covered ?? []) as Obj[]).filter((c) => !skip.has(String(c.instanceId))).map((c) => ({ instanceId: String(c.instanceId), key: String(c.key) }));
+  // Not listed here, but not fixed either: told by another alert there, held back by maintenance there, or muted there.
+  const quiet = [...((alerts?.covered ?? []) as Obj[]), ...((alerts?.active ?? []) as Obj[]).filter((a) => a.suppressed)];
+  const covered = quiet.filter((c) => !skip.has(String(c.instanceId))).map((c) => ({ instanceId: String(c.instanceId), key: String(c.key) }));
   return { devices, alerts: list, covered };
 }
 

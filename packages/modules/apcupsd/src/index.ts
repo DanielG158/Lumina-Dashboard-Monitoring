@@ -56,6 +56,9 @@ const num = (v: string | undefined) => {
   return Number.isFinite(n) ? n : null;
 };
 
+/** seconds without mains after which it is a power cut and not a flicker */
+const POWER_CUT_S = 60;
+
 export default defineModule<Config>({
   id: "apcupsd",
   name: "UPS (apcupsd)",
@@ -71,6 +74,8 @@ export default defineModule<Config>({
 
   async create(config) {
     let healthy = false;
+    /** since when Lumina has seen it on battery (ms) */
+    let batterySince: number | null = null;
     return {
       async poll() {
         let raw: Record<string, string>;
@@ -82,6 +87,7 @@ export default defineModule<Config>({
         }
         healthy = true;
         const status = raw.STATUS ?? "UNKNOWN";
+        batterySince = /ONBATT/.test(status) ? (batterySince ?? Date.now()) : null;
         return {
           name: raw.UPSNAME ?? null,
           model: raw.MODEL ?? null,
@@ -113,8 +119,14 @@ export default defineModule<Config>({
         const left = d.runtimeMin !== null ? `, ${Math.round(d.runtimeMin)} min remaining` : "";
         if (/COMMLOST/.test(d.status)) out.push({ key: "comm-lost", severity: "critical", title: "UPS communication lost", detail: "apcupsd can no longer talk to the UPS" });
         if (/REPLACEBATT/.test(d.status)) out.push({ key: "replace-battery", severity: "warning", title: "UPS battery needs replacing" });
-        if (d.lowBattery) out.push({ key: "low-battery", severity: "critical", title: "UPS battery is low", detail: `${d.batteryPct ?? "?"}% charge${left}` });
-        else if (d.onBattery) out.push({ key: "on-battery", severity: "warning", title: "UPS is running on battery", detail: `${d.batteryPct ?? "?"}% charge${left}` });
+        if (d.lowBattery) out.push({ key: "low-battery", severity: "critical", urgent: true, title: "UPS battery is low", detail: `${d.batteryPct ?? "?"}% charge${left}` });
+        // both, so that a power cut is not called over at the moment the battery runs low
+        if (d.onBattery) {
+          // a flicker is worth a note; a minute without mains is a power cut, and that is never "only a warning"
+          const secs = Number.parseInt(String(d.timeOnBattery ?? ""), 10), long = Math.max(Number.isFinite(secs) ? secs : 0, batterySince === null ? 0 : (Date.now() - batterySince) / 1000);
+          const cut = long >= POWER_CUT_S;
+          out.push({ key: "on-battery", severity: cut ? "critical" : "info", title: cut ? "Power cut: the UPS is running on battery" : "UPS is running on battery", detail: `${d.batteryPct ?? "?"}% charge${left}` });
+        }
         if (d.loadPct !== null && d.loadPct >= 85) out.push({ key: "high-load", severity: "warning", title: "UPS load is high", detail: `${d.loadPct}% of capacity` });
         if (d.selfTest === "BT" || d.selfTest === "NG") out.push({ key: "self-test-failed", severity: "warning", title: "UPS self-test failed", detail: d.selfTest === "BT" ? "Battery test failed" : "Self-test failed" });
         return out;

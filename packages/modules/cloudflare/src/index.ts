@@ -58,7 +58,11 @@ export interface HostCheck {
   checkedAt?: number;
 }
 
-/** Looks a public hostname up, asks it for its home page over HTTPS (HEAD, no redirects) and reads the certificate it presents. */
+/**
+ * Looks a public hostname up, asks it for its home page over HTTPS (no redirects) and reads the certificate it presents. It asks for the
+ * headers only (HEAD) and, because some servers answer that with an error although the page is fine (Proxmox says 501), once more for
+ * the page itself (GET) before anything is called broken.
+ */
 export async function checkHostname(name: string, opts: { port?: number; timeoutMs?: number } = {}): Promise<Pick<HostCheck, "name" | "dns" | "https" | "cert" | "checkedAt">> {
   let dns: NonNullable<HostCheck["dns"]>;
   try {
@@ -69,12 +73,12 @@ export async function checkHostname(name: string, opts: { port?: number; timeout
   }
   if (!dns.ok) return { name, dns, https: { ok: false, error: "not resolved" }, cert: null, checkedAt: Date.now() };
   const start = Date.now();
-  const r = await new Promise<{ https: NonNullable<HostCheck["https"]>; cert: HostCheck["cert"] }>((resolve) => {
+  const ask = (method: "HEAD" | "GET") => new Promise<{ https: NonNullable<HostCheck["https"]>; cert: HostCheck["cert"] }>((resolve) => {
     let done = false;
     const finish = (v: { https: NonNullable<HostCheck["https"]>; cert: HostCheck["cert"] }) => { if (!done) { done = true; resolve(v); } };
     const req = httpsRequest(
       // agent: false gives every check a fresh TLS handshake: a resumed session presents no certificate, so the expiry could not be read
-      { host: name, port: opts.port ?? 443, method: "HEAD", path: "/", servername: name, rejectUnauthorized: false, agent: false, timeout: opts.timeoutMs ?? 6000, headers: { "user-agent": "Lumina-Monitor" } },
+      { host: name, port: opts.port ?? 443, method, path: "/", servername: name, rejectUnauthorized: false, agent: false, timeout: opts.timeoutMs ?? 6000, headers: { "user-agent": "Lumina-Monitor" } },
       (res) => {
         const sock = res.socket as TLSSocket;
         const c = sock.getPeerCertificate();
@@ -88,6 +92,8 @@ export async function checkHostname(name: string, opts: { port?: number; timeout
     req.on("error", (e) => finish({ https: { ok: false, error: (e as NodeJS.ErrnoException).code ?? e.message }, cert: null }));
     req.end();
   });
+  let r = await ask("HEAD");
+  if ((r.https.status ?? 0) >= 400) { const again = await ask("GET"); if (again.https.ok) r = again; }
   return { name, dns, ...r, checkedAt: Date.now() };
 }
 
@@ -438,9 +444,11 @@ export default defineModule<Config>({
         }
         for (const h of d.hostnames ?? []) {
           if (h.pending || !h.dns) continue;
-          if (!h.dns.ok) out.push({ key: `host-dns:${h.name}`, severity: "warning", title: `${h.name} does not resolve`, detail: `DNS lookup failed (${h.dns.error ?? "no answer"})` });
-          else if (!h.https?.ok) out.push({ key: `host-down:${h.name}`, severity: "critical", title: `${h.name} is not answering`, detail: `HTTPS failed (${h.https?.error ?? "no answer"})` });
-          else if ((h.https.status ?? 0) >= 500) out.push({ key: `host-down:${h.name}`, severity: "warning", title: `${h.name} answers with an error`, detail: `HTTP ${h.https.status}. Cloudflare reaches the tunnel but the service behind it fails.` });
+          // Uptime Kuma may watch the same address, and asks more often: then it does the telling
+          const same = { ids: [`web:${h.name.toLowerCase()}`], weight: 1 };
+          if (!h.dns.ok) out.push({ key: `host-dns:${h.name}`, severity: "warning", same, title: `${h.name} does not resolve`, detail: `DNS lookup failed (${h.dns.error ?? "no answer"})` });
+          else if (!h.https?.ok) out.push({ key: `host-down:${h.name}`, severity: "critical", same, title: `${h.name} is not answering`, detail: `HTTPS failed (${h.https?.error ?? "no answer"})` });
+          else if ((h.https.status ?? 0) >= 500) out.push({ key: `host-down:${h.name}`, severity: "warning", same, title: `${h.name} answers with an error`, detail: `HTTP ${h.https.status}. Cloudflare reaches the tunnel but the service behind it fails.` });
           if (h.cert && h.cert.daysLeft <= 14) {
             out.push({
               key: `cert:${h.name}`,

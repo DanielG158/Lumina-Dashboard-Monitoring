@@ -76,6 +76,13 @@ check("a well-kept Proxmox gets no suggestions", ids(run([I("proxmox", "Rack", P
   check("battery dates as UPSes write them", C.batteryDate("03/12/21")?.toISOString().slice(0, 10) === "2021-03-12" && C.batteryDate("2021-03-12")?.getUTCFullYear() === 2021 && C.batteryDate("none") === null);
 }
 check("Lumina itself: nobody is told, no sign of life, no backup file, unchecked certificates", ids(run([I("netcheck", "Net", {})], { told: false, signOfLife: false, lastDownload: null, unverified: ["iLO"] })) === "told,sign-of-life,own-backup,certificates", ids(run([I("netcheck", "Net", {})], { told: false, signOfLife: false, lastDownload: null, unverified: ["iLO"] })));
+{
+  const rack = I("proxmox", "Rack", { nodes: [{ node: "atlas" }], guests: [{ vmid: 105, type: "lxc", name: "lumina", status: "running", ips: ["10.0.0.15/24"], onboot: true }] });
+  const at = (o) => run([rack], { told: true, signOfLife: false, lastDownload: Date.now(), ...o }).find((x) => x.id === "sign-of-life");
+  const mine = at({ self: { name: "box", ips: ["10.0.0.15"] } });
+  check("Lumina on the server it watches: nobody would hear of a power cut, and that matters most", mine?.weight === 3 && /Rack is off/.test(mine.title) && /CT 105/.test(mine.why), JSON.stringify(mine));
+  check("on another machine it is a small thing, and nothing at all when another Lumina looks in", at({ self: { name: "box", ips: ["10.0.0.9"] } })?.weight === 1 && at({ self: { name: "box", ips: ["10.0.0.15"] }, watched: true }) === undefined);
+}
 check("an empty Lumina is left alone", ids(run([], { told: false, signOfLife: false, lastDownload: null })) === "");
 
 // ---- when ----------------------------------------------------------------------------------------------------------
@@ -105,7 +112,9 @@ check("an empty Lumina is left alone", ids(run([], { told: false, signOfLife: fa
   check("backups that are too old are named", sec("backups")[0].value === "1 of 2 fresh" && /^a \(10 days old\)$/.test(sec("backups")[0].note), JSON.stringify(sec("backups")));
   check("a folder on a pool and the pool are one line, and what has plenty of room is left out", sec("room").length === 1 && sec("room")[0].text === "tank, tank-dir" && sec("room")[0].tone === "warn", JSON.stringify(sec("room")));
   const past = make({ withOpen: false });
-  check("a period in the past does not say what is open now", !past.sections.some((x) => x.id === "open") && past.headline === "3 problems came up, all fixed", past.headline);
+  check("a period in the past says what was not fixed by its end, and nothing about today", past.headline === "1 problem was not fixed by the end of it" && past.tone === "bad" && past.sections.find((x) => x.id === "open")?.title === "Not fixed by the end of it" && !past.sections.some((x) => x.id === "backups"), JSON.stringify([past.headline, past.sections.map((x) => x.id)]));
+  const known = make({ open: [{ instanceId: "Rack", key: "bad", severity: "critical", title: "A disk has failed", since: a + 3 * DAY, known: true }] });
+  check("known is not fixed: a report never says 'all fixed' over an open problem", known.headline === "Nothing new, but 1 known problem is not fixed" && known.tone === "warn" && known.sections.find((x) => x.id === "known")?.lines[0].text === "A disk has failed", known.headline);
   check("a quiet week says so", R.buildReport({ store: openDb(join(dir, "quiet.db")), site: "x", from, to, startS: a, endS: a + 7 * DAY, instances: [], withOpen: true, open: [], energy: null, money: String, forecasts: [], offsetSec: 0, advice: null }).headline === "Nothing went wrong");
   const mail = renderEmail({ kind: "report", severity: "info", resolved: false, instanceId: "x", title: "t", lines: [], report: { ...r, headline: "<b>1</b> problem", sections: [{ id: "x", title: "T", lines: [{ text: "<script>x</script>", value: "1", note: "&" }] }] } }, "https://lumina.example");
   check("the mail has its own layout, and names from devices stay text", mail.subject.startsWith("[Lumina] Home, 14 Dec to 20 Dec 2026:") && !/<script>|<b>1/.test(mail.html) && mail.html.includes("https://lumina.example"), mail.subject);

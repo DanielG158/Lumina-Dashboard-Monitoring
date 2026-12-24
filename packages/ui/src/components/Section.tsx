@@ -1,7 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "./Icons";
 
-function useCollapsed(key: string, initial: boolean): [boolean, () => void] {
+/** Someone looks for one row, such as "storage:local@atlas": the section that holds it opens, without changing what this browser remembers. */
+export const reveal = (row: string) => window.dispatchEvent(new CustomEvent("lumina:reveal", { detail: row }));
+
+function useCollapsed(key: string, initial: boolean, holds?: string): [boolean, () => void] {
   const [collapsed, setCollapsed] = useState(() => {
     try {
       const v = localStorage.getItem(key);
@@ -10,6 +13,12 @@ function useCollapsed(key: string, initial: boolean): [boolean, () => void] {
       return initial;
     }
   });
+  useEffect(() => {
+    if (!holds) return;
+    const look = (e: Event) => { if (String((e as CustomEvent<string>).detail).startsWith(holds)) setCollapsed(false); };
+    window.addEventListener("lumina:reveal", look);
+    return () => window.removeEventListener("lumina:reveal", look);
+  }, [holds]);
   return [
     collapsed,
     () => setCollapsed((c) => {
@@ -25,11 +34,13 @@ interface Props {
   count?: number;
   meta?: string;
   defaultCollapsed?: boolean;
+  /** the rows in it carry `data-row` beginning with this, so that the search can open it */
+  holds?: string;
   children: ReactNode;
 }
 
-export function Section({ id, title, count, meta, defaultCollapsed = false, children }: Props) {
-  const [collapsed, toggle] = useCollapsed(`lumina:section:${id}`, defaultCollapsed);
+export function Section({ id, title, count, meta, defaultCollapsed = false, holds, children }: Props) {
+  const [collapsed, toggle] = useCollapsed(`lumina:section:${id}`, defaultCollapsed, holds);
   return (
     <div className="section">
       <button className="section-head" onClick={toggle} aria-expanded={!collapsed}>

@@ -4,7 +4,8 @@ import { useLumina } from "../context";
 import { ago, every } from "../summaries";
 import { ask } from "../components/Dialog";
 import { Section } from "../components/Section";
-import { habitOf, isKnown, placeOf, quietSince, sortOut, span, titleOf } from "../attention";
+import { habitOf, isKnown, isOld, placeOf, quietSince, sortOut, span, standingOf, titleOf } from "../attention";
+import { jumpTo } from "../jump";
 import { humanKey, plainDetail, press } from "../status";
 
 const when = (s: number) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -37,6 +38,14 @@ export function AlertsPage() {
   const mutedTitle = (key: string) => recent.find((e) => e.key === key)?.title ?? humanKey(key);
   const groups = useMemo(() => sortOut(active), [active]);
   const open = [...groups.problem, ...groups.away];
+  // arriving from the search with one alert to look at
+  useEffect(() => {
+    let stop = () => {};
+    const find = () => { const id = /^#\/?alerts\/(\d+)$/.exec(location.hash)?.[1]; stop(); if (id) stop = jumpTo(() => document.querySelector<HTMLElement>(".alerts-page"), `alert:${id}`); };
+    find();
+    window.addEventListener("hashchange", find);
+    return () => { stop(); window.removeEventListener("hashchange", find); };
+  }, []);
 
   /** what else there is to know about one alert, as small tags after its title */
   const tags = (a: ActiveAlert): ReactNode => {
@@ -45,8 +54,9 @@ export function AlertsPage() {
       a.suppressed && t("in maintenance", "Notifications are muted while a maintenance window is open"),
       a.heldBy && t(`held back: ${a.heldBy} is down`, "Nobody is notified while the device this one depends on is down. If it is still broken once that one is back, it is reported then."),
       a.waitingFor && t(`checking ${a.waitingFor} first`, "Lumina waits a moment to see whether the device this one depends on is down too, before telling anyone"),
-      a.flaps ? t("comes and goes", `It came up ${a.flaps} times within an hour. It is announced once and stays listed until it has been quiet for 15 minutes.`) : null,
+      a.flaps ? t("comes and goes", `It came up ${a.flaps} times within ${a.flapDay ? "a day" : "an hour"}. It is announced once and stays listed until it has been quiet for a while.`) : null,
       quietSince(a) && t(`quiet since ${when(quietSince(a) as number)}`, "It is not there at the moment"),
+      standingOf(a) === "problem" && isOld(a) && t("no longer in the headline", "It has been open for more than three days. The headline and the wall display show what is new; this one stays listed. Acknowledge it if you know about it."),
       a.acknowledged && t(`acknowledged${a.acknowledged.by ? ` by ${a.acknowledged.by}` : ""}${a.acknowledged.until ? `, until ${when(a.acknowledged.until)}` : ", until fixed"}`, "It no longer sets the headline and the badge, and the daily reminder emails skip it"),
       !a.acknowledged && a.origin?.acknowledged && t(`acknowledged at ${a.origin.site}`, "Someone said on the other Lumina that they know about it"),
     ];
@@ -58,13 +68,13 @@ export function AlertsPage() {
         <thead><tr>{L.can.operate && <th><input type="checkbox" aria-label={`Select all ${what}`} checked={rows.every((a) => picked.includes(a.id))} onChange={(e) => { const ids = rows.map((a) => a.id); setPicked((p) => [...p.filter((x) => !ids.includes(x)), ...(e.target.checked ? ids : [])]); }} /></th>}<th></th><th>Problem</th><th>Where</th><th>Since</th>{L.can.operate && <th className="num">Actions</th>}</tr></thead>
         <tbody>
           {rows.map((a) => (
-            <tr key={a.id}>
-              {L.can.operate && <td><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
-              <td><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
-              <td style={{ whiteSpace: "normal" }}><b>{titleOf(a)}</b>{tags(a)}{a.detail && <div className="sub" title={a.detail}>{plainDetail(a.detail)}</div>}{habitOf(a) && <div className="sub habit">{habitOf(a)}</div>}</td>
-              <td data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{placeOf(a)}</span></td>
-              <td className="sub" data-label="Since">{ago(a.since * 1000)}</td>
-              {L.can.operate && <td><div className="actions">
+            <tr key={a.id} data-row={`alert:${a.id}`}>
+              {L.can.operate && <td className="a-pick"><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
+              <td className="a-mark"><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
+              <td className="a-what" style={{ whiteSpace: "normal" }}><b>{titleOf(a)}</b>{tags(a)}{a.detail && <div className="sub" title={a.detail}>{plainDetail(a.detail)}</div>}{habitOf(a) && <div className="sub habit">{habitOf(a)}</div>}</td>
+              <td className="a-where" data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{placeOf(a)}</span></td>
+              <td className="a-since sub" data-label="Since">{ago(a.since * 1000)}</td>
+              {L.can.operate && <td className="a-do"><div className="actions">
                 {a.acknowledged
                   ? <button className="btn sm" disabled={busy === a.key} title="Count it as open again, and send the daily reminders for it" onClick={() => act(a.key, () => api.unacknowledge(a.key, a.instanceId))}>Undo acknowledge</button>
                   : a.severity !== "info" && <select className="field" style={{ height: 28, padding: "0 6px" }} value="" disabled={busy === a.key} aria-label={`Acknowledge ${a.title}`} title="Say you know about it: it moves to Known, no longer turns the Overview red, and the daily reminder emails skip it. You are still told when it is fixed."
@@ -80,11 +90,11 @@ export function AlertsPage() {
   );
 
   return (
-    <div className="stack">
-      <div className="page-title"><h1>Alerts</h1><span className="grow" /><span className="sub">A problem is raised once it lasts, not at the first bad reading.</span>{L.can.operate && <a className="btn sm" href="#/settings/notifications">Get them on your phone</a>}</div>
+    <div className="stack alerts-page">
+      <div className="page-title"><h1>Alerts</h1><span className="grow" /><span className="sub desk">A problem is raised once it lasts, not at the first bad reading.</span>{L.can.operate && <a className="btn sm" href="#/settings/notifications">Get them on your phone</a>}</div>
 
       <section className="panel">
-        <div className="panel-head"><h2>Open <span className="tag">{open.length}</span></h2>{open.length > 0 && L.can.operate && <span className="meta">Acknowledge what you know about: it moves to Known and stops turning the Overview red</span>}</div>
+        <div className="panel-head"><h2>Open <span className="tag">{open.length}</span></h2>{open.length > 0 && L.can.operate && <span className="meta desk">Acknowledge what you know about: it moves to Known and stops turning the Overview red</span>}</div>
         {L.can.operate && chosen.length > 0 && (
           <div className="row bulk">
             <b>{chosen.length} selected</b>
@@ -98,9 +108,9 @@ export function AlertsPage() {
         ) : open.length === 0 ? (
           <div className="empty"><span className="dot up" style={{ marginRight: 8 }} />{groups.known.length ? "Nothing new. What is open is known." : "All clear — nothing needs attention."}</div>
         ) : table(open, "problems")}
-        {groups.known.length > 0 && <Section id="alerts:known" title="Known" count={groups.known.length} meta="acknowledged, not fixed yet">{table(groups.known, "known problems")}</Section>}
-        {groups.held.length > 0 && <Section id="alerts:held" title="Held back" count={groups.held.length} meta="nobody is told while maintenance or an outage explains it">{table(groups.held, "problems held back")}</Section>}
-        {groups.note.length > 0 && <Section id="alerts:notes" title="Notes" count={groups.note.length} meta="worth knowing, nothing to do right now">{table(groups.note, "notes")}</Section>}
+        {groups.known.length > 0 && <Section id="alerts:known" holds="alert:" title="Known" count={groups.known.length} meta="acknowledged, not fixed yet">{table(groups.known, "known problems")}</Section>}
+        {groups.held.length > 0 && <Section id="alerts:held" holds="alert:" title="Held back" count={groups.held.length} meta="nobody is told while maintenance or an outage explains it">{table(groups.held, "problems held back")}</Section>}
+        {groups.note.length > 0 && <Section id="alerts:notes" holds="alert:" title="Notes" count={groups.note.length} meta="worth knowing, nothing to do right now">{table(groups.note, "notes")}</Section>}
       </section>
 
       {muted.length > 0 && (

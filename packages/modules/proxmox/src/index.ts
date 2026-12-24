@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Agent, request } from "node:https";
-import { countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, riseRev, tlsOptions, type AlertCondition, type CountTrend } from "@lumina/sdk";
+import { countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, pinnedAgent, riseRev, twinVolumes, type AlertCondition, type CountTrend } from "@lumina/sdk";
 import { backupHistory, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
 import { guestSetup, type GuestSetup, CRASH_NEWS_S, STOP_NEWS_S, trackGuests, type GuestBook } from "./guests.js";
 
@@ -122,7 +122,7 @@ interface PveLogEntry {
 }
 
 function client(cfg: Config) {
-  const agent = new Agent(tlsOptions(cfg));
+  const agent = cfg.fingerprint?.trim() ? pinnedAgent(cfg.fingerprint, { keepAlive: false }) : new Agent({ rejectUnauthorized: cfg.verifyTls ?? true });
   const headers = { Authorization: `PVEAPIToken=${cfg.tokenId}=${cfg.tokenSecret}` };
 
   function call<T>(method: string, path: string, body?: Record<string, unknown>): Promise<T> {
@@ -562,7 +562,7 @@ export default defineModule<Config>({
         const nowMs = Date.now();
         if (listed) {
           for (const [vmid, at] of meant) if (nowMs - at > 15 * 60_000) meant.delete(vmid);
-          const t = trackGuests(guestBook, guests, tasks, new Set(meant.keys()), Math.floor(nowMs / 1000));
+          const t = trackGuests(guestBook, guests, tasks, new Set(meant.keys()), Math.floor(nowMs / 1000), Object.fromEntries(nodes.filter((n) => typeof n.uptime === "number" && n.uptime > 0).map((n) => [n.node, n.uptime as number])));
           guestBook = t.book;
           if (t.changed) ctx.memory?.set("guests", guestBook);
         }
@@ -717,6 +717,8 @@ export default defineModule<Config>({
             /** it was running and went off without Lumina having been asked for it; `offBy`: who did it, when Proxmox knows */
             offSeen: guestBook?.[g.vmid as number]?.seen === 1,
             offBy: guestBook?.[g.vmid as number]?.by ?? null,
+            /** it did not come back after its host was restarted */
+            offBoot: guestBook?.[g.vmid as number]?.boot === 1 && guestBook?.[g.vmid as number]?.off !== null,
             netin: g.netin ?? 0,
             netout: g.netout ?? 0,
             template: g.template === 1,
@@ -842,9 +844,35 @@ export default defineModule<Config>({
             if (days < 14) out.push({ key: `cert:${n.node}`, severity: days < 3 ? "critical" : "warning", title: days < 0 ? `The web certificate of ${n.node} has expired` : `The web certificate of ${n.node} expires in ${Math.max(0, Math.floor(days))} days`, detail: `${n.details.certName ?? "certificate"}; renew it under the node's System, Certificates` });
           }
         }
+        /** true, but told by another alert: closed without anybody hearing it was fixed */
+        const covered: string[] = [];
+        const twins = twinVolumes((d.storage ?? []) as { name: string; node: string; kind: string; used: number; total: number; shared: boolean }[]);
+        const idOf = new Map<string, string>(((d.storage ?? []) as { id: string; name: string; node: string }[]).map((s) => [`${s.name}@${s.node}`, s.id]));
+        const fill = (key: string, share: number, full: string, nearly: string, detail: string) => {
+          if (share >= 0.97) out.push({ key, severity: "critical", title: full, detail });
+          else if (share >= 0.9) out.push({ key, severity: "warning", title: nearly, detail });
+        };
+        for (const n of d.nodes ?? []) {
+          const root = n.details?.rootfs;
+          if (!root?.total) continue;
+          // the storage "local" is usually a folder on this same disk: then that one tells it
+          const told = ((d.storage ?? []) as { node: string; total: number }[]).some((s) => s.node === n.node && Math.abs(s.total - root.total) <= root.total * 0.005);
+          if (told) covered.push(`root-full:${n.node}`);
+          else fill(`root-full:${n.node}`, root.used / root.total, `The system disk of ${n.node} is full`, `The system disk of ${n.node} is nearly full`, `${Math.round((root.used / root.total) * 100)}% used`);
+        }
+        for (const g of d.guests ?? []) {
+          if (g.template || g.status !== "running") continue;
+          // a VM's disks are known only when its guest agent answers; a container's always are
+          const list: { mount: string; used: number; total: number }[] = g.type === "lxc" ? (g.disk && g.maxdisk ? [{ mount: "/", used: g.disk, total: g.maxdisk }] : []) : ((g.fs ?? []) as { mount: string; used: number; total: number }[]).filter((f) => f.total >= 1e9);
+          const worst = [...list].sort((a, b) => b.used / b.total - a.used / a.total)[0];
+          if (!worst) continue;
+          const also = list.filter((f) => f !== worst && f.used / f.total >= 0.9).length;
+          fill(`guest-disk:${g.vmid}`, worst.used / worst.total, `${g.name}: disk ${worst.mount} is full`, `${g.name}: disk ${worst.mount} is nearly full`, `${Math.round((worst.used / worst.total) * 100)}% of ${(worst.total / 1e9).toFixed(0)} GB used, inside ${g.type === "qemu" ? "VM" : "CT"} ${g.vmid}${also ? `. ${also} more of its disks ${also === 1 ? "is" : "are"} nearly full too` : ""}`);
+        }
         if (d.cluster && !d.cluster.quorate) out.push({ key: "no-quorum", severity: "critical", title: `Cluster ${d.cluster.name} has lost quorum` });
         for (const s of d.storage ?? []) {
           if (s.status && s.status !== "available") out.push({ key: `storage-unavailable:${s.id}`, severity: "critical", title: `Storage ${s.name} on ${s.node} is ${s.status}` });
+          else if (twins.has(`${s.name}@${s.node}`)) covered.push(`storage-full:${s.id}`);
           else if (s.total > 0) {
             const used = s.used / s.total;
             if (used >= 0.97) out.push({ key: `storage-full:${s.id}`, severity: "critical", title: `Storage ${s.name} on ${s.node} is full`, detail: `${Math.round(used * 100)}% used` });
@@ -868,17 +896,19 @@ export default defineModule<Config>({
           if (trend?.rise) out.push({ key: `disk-growth:${k.node}:${k.dev}`, severity: "warning", rev: riseRev(trend), same: same("growth"), title: `Disk ${k.dev} on ${k.node} is getting worse`, detail: `In the last 7 days: ${describeRise(trend.rise)}. ${k.model ?? "The disk"}: a disk whose errors keep growing usually fails, so plan its replacement` });
           if (typeof k.wearout === "number" && k.wearout <= 10) out.push({ key: `disk-wear:${k.node}:${k.dev}`, severity: "warning", title: `SSD ${k.dev} on ${k.node} is nearly worn out`, detail: `${k.wearout}% life left` });
         }
-        const covered: string[] = [];
         for (const g of d.guests ?? []) {
           if (g.template || g.status === "running" || !g.offSeen || typeof g.offSince !== "number") continue;
           const key = `guest-stopped:${g.vmid}`, offFor = Date.now() / 1000 - g.offSince, who = `${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid})`;
           // after a while it is no longer news, only a guest that is off: the alert ends, without anyone being told it was fixed
           if (offFor > (g.offBy ? STOP_NEWS_S : CRASH_NEWS_S)) covered.push(key);
           else if (g.offBy) out.push({ key, severity: "info", title: `${who} was stopped`, detail: `Stopped on purpose by ${g.offBy}, on ${g.node}` });
+          else if (g.offBoot) out.push({ key, severity: "warning", title: `${who} did not start again`, detail: `It ran before ${g.node} was restarted and has not come back.${g.setup && !g.setup.onboot ? " It is not set to start with the server." : ""}` });
           else out.push({ key, severity: "warning", title: `${who} stopped`, detail: `On ${g.node}. It was running, and Proxmox has no record of anyone stopping it: it shut down from inside, or crashed` });
         }
         const maxAge = d.backupPolicy?.maxAgeDays ?? 0;
         const notKnown: string[] = [];
+        // its host has just been started: neither lost nor back
+        for (const g of d.guests ?? []) if (!g.template && g.status !== "running" && g.offSince === null) notKnown.push(`guest-stopped:${g.vmid}`);
         if (maxAge > 0 && d.backupPolicy?.listOk) {
           const nowSec = Date.now() / 1000;
           for (const g of d.guests ?? []) {
@@ -918,10 +948,11 @@ export default defineModule<Config>({
           out.push({ key: `backup:${t.node}:${t.start}`, severity: t.status.startsWith("WARNINGS") ? "warning" : "critical", title: "Backup did not finish cleanly", detail: `${t.id ?? "job"} on ${t.node}: ${t.status}` });
         }
         const unknown: string[] = [...notKnown];
+        for (const g of d.guests ?? []) if (g.type === "qemu" && g.status === "running" && !g.fs) unknown.push(`guest-disk:${g.vmid}`);
         if (d.backupPolicy?.listOk === false && (d.backupPolicy?.maxAgeDays ?? 0) > 0) unknown.push("backup-stale:", "backup-missing:", "backup-nojob");
         if (!nj && maxAge > 0) unknown.push("backup-nojob");
         if (d.zfsPartial) unknown.push("zfs:", "zfs-data:");
-        if (d.listed === false) unknown.push("guest-stopped:", "backup-stale:", "backup-missing:", "backup-nojob", "storage-full:", "storage-unavailable:");
+        if (d.listed === false) unknown.push("guest-stopped:", "backup-stale:", "backup-missing:", "backup-nojob", "storage-full:", "storage-unavailable:", "guest-disk:");
         for (const node of (d.disksUnknown ?? []) as string[]) unknown.push(`disk-health:${node}:`, `disk-defects:${node}:`, `disk-growth:${node}:`, `disk-wear:${node}:`);
         return { conditions: out, unknown, covered };
       },

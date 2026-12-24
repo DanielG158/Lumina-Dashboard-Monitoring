@@ -2,6 +2,55 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.37.0 — 2026-12-24
+This release comes from a critical review of 1.36.0. Most of it is about one question: do the messages arrive, and are they true?
+
+**Security**
+- **A pinned certificate was not checked.** Lumina compared the fingerprint, but went on when it was wrong. It is compared now before anything is sent, so a stranger on the network gets neither the password nor the data. *A device that got a new certificate after it was pinned is shown as not reachable after this update: edit it and press Detect.* More in the [security notes](docs/security-assessment.md).
+- Visitors see the details of an alert only for kinds that are known to hold plain figures. Error texts of checks and monitors named internal addresses.
+- Behind a tunnel or a reverse proxy, a stranger who guessed passwords locked everybody out. People are kept apart now.
+
+**Messages that were missing**
+- A device that was still off when its maintenance ended was never announced.
+- A full disk inside a VM or a container, and a full root disk of a Proxmox host, raise an alert: at 90%, and critical at 97%.
+- When a channel stops working for good (a deleted webhook, a changed password), its messages were thrown away and nothing said so. They are kept, and Lumina raises an alert about it that goes to the other channels.
+- On a phone, a second message about a device took the place of the first one. Every problem has its own notification now.
+- *I know* on a notification did nothing once the sign-in on that phone had ended. It works without a sign-in now, for that alert and that phone only.
+- A channel for critical problems only was not told about the end of a problem that had become milder first.
+- A power cut that lasts a minute is critical, so quiet hours no longer hold it back until the morning. A UPS battery that is nearly empty is told at first sight. Going over the electricity budget is only a warning.
+
+**Messages that were wrong or too many**
+- A website that does not know the request *HEAD*, such as the page of a Proxmox server, was reported as broken (HTTP 501).
+- A problem has to last 20 seconds, and be gone for 30, before there is a message. Two polls in a row can be four seconds for a device that is asked often.
+- Something that comes back all day is a few messages instead of a hundred.
+- When a Proxmox host starts, its guests get ten minutes to come back. Only the ones that did not are named. A restart of a server with 13 guests is two messages now; it was 16.
+- Problems that were told in one message are over in one message too.
+- After a restart of Lumina, a disk that both the iLO and Proxmox report is not announced again under its other name. A website that both Cloudflare and Uptime Kuma watch is one alert, and so are a pool and the folder on it.
+- An alert that is in maintenance, or muted, on another Lumina is not reported here as fixed (for the muted ones, that Lumina needs this version too).
+- One large copy is no longer taken for growth that fills the disk in ten days.
+
+**Figures that were wrong**
+- The report said "all fixed" while a problem that somebody had acknowledged was still open. Such problems have their own part now. For a period in the past it says what was not fixed by the end of it, and leaves out what is only true today.
+- A server whose iLO is read in both ways counted twice in the electricity.
+- A sign-in ended eight hours after it began, also when Lumina was in use all the time.
+
+**The wall can be read from across the room**
+- TV mode has a layout of its own: the headline, five figures, what needs attention, and every device with its state in words. Nothing on it is smaller than 24 pixels at 1920 × 1080 (it was 14). It also works on a screen that stands upright.
+- What is new leads. After three days a problem stays listed in one line, but no longer sets the headline and the colour: a wall that is red for weeks shows nothing when the next thing breaks. A power cut goes before everything, with the minutes left on the battery.
+- When something worse is in the headline, the line under it says what else is new.
+- The Overview on a laptop leaves out less: older problems step back before devices do, and a pool and the folder on it are one line.
+- A device has the same mark on every page. On the Devices page broken ones had a green dot.
+
+**Easier to find and to read**
+- Find ends at the thing itself: the row of a disk, volume, drive bay, link or alert is brought into view and marked. It also finds problems somebody acknowledged, and what is behind another Lumina.
+- Devices: a long name no longer runs over the next tile, seven devices fit on a laptop, and there are no filters any more for kinds with a single device.
+- An open Proxmox card is shorter: healthy pools and disks start closed. On a phone a guest is two lines, and its buttons appear when you tap it; an alert reads like a note.
+- The small grey text is larger everywhere, and long tables on the Summary page start closed.
+- *Worth doing* says when Lumina runs on the very server it watches and nothing outside would notice that it is off.
+
+**Smaller things that did not add up**
+- A bar turns red at 97% on every page. The electricity page shows its times in the time zone it names. The projected bill on the first day of a cycle uses the days before it, not the first few hours. Ages in days are counted the same everywhere. The Network page says that its peaks lasted a moment.
+
 ## 1.36.0 — 2026-12-23
 **A phone layout of its own**
 - The pages are in a bar at the bottom, where the thumb is: Overview, Devices, Alerts, Summary, and More for the rest. The top is one slim row instead of four, so the page itself starts at once.
