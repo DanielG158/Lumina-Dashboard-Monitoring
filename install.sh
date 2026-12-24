@@ -28,6 +28,22 @@ done
 [ "$(id -u)" -eq 0 ] || { echo "Please run as root (sudo)." >&2; exit 1; }
 say() { printf '\n==> %s\n' "$*"; }
 
+# Brings an existing copy up to date. Normally the new version follows on from the old one. When it does not (the history on GitHub was
+# rewritten on 24 December 2026), the published version takes the place of this copy; the old state is kept as the branch "before-update".
+# Files that were changed by hand are never overwritten.
+update_checkout() {
+  local dir="$1"
+  git -C "$dir" pull --quiet --ff-only 2>/dev/null && return 0
+  git -C "$dir" fetch --quiet origin main || { echo "GitHub could not be reached. Nothing was changed; try again later." >&2; return 1; }
+  if [ -n "$(git -C "$dir" status --porcelain --untracked-files=no)" ]; then
+    echo "Files in $dir were changed by hand, so they are not overwritten. Put them aside with:  git -C $dir stash" >&2
+    echo "Then run this installer again." >&2
+    return 1
+  fi
+  git -C "$dir" branch -f before-update HEAD
+  git -C "$dir" reset --quiet --hard FETCH_HEAD
+}
+
 say "Installing prerequisites"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -52,7 +68,7 @@ if [ -n "$SRC" ]; then
     --exclude 'packages/core/data' --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.key' \
     "$SRC"/ "$APP_DIR"/
 elif [ -d "$APP_DIR/.git" ]; then
-  git -C "$APP_DIR" pull --ff-only
+  update_checkout "$APP_DIR"
 else
   rm -rf "$APP_DIR"
   git clone --depth 1 "$REPO" "$APP_DIR"

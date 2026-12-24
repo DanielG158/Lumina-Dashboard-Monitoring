@@ -51,6 +51,9 @@ This release comes from a critical review of 1.36.0. Most of it is about one que
 **Smaller things that did not add up**
 - A bar turns red at 97% on every page. The electricity page shows its times in the time zone it names. The projected bill on the first day of a cycle uses the days before it, not the first few hours. Ages in days are counted the same everywhere. The Network page says that its peaks lasted a moment.
 
+**The installer**
+- The history of this project on GitHub was rewritten once, on 24 December 2026, to correct the author of its early commits; the program itself is the same. The installer copes with that. An older copy that stops with *Not possible to fast-forward* needs the one-line installer from the README once.
+
 ## 1.36.0 — 2026-12-23
 **A phone layout of its own**
 - The pages are in a bar at the bottom, where the thumb is: Overview, Devices, Alerts, Summary, and More for the rest. The top is one slim row instead of four, so the page itself starts at once.

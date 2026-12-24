@@ -62,7 +62,7 @@ It installs Node.js, builds Lumina, creates an unprivileged `lumina` user and a 
 
 Open `https://<your-server>/`, enter the setup code and create the admin account (or choose **Restore from backup** to move from another Lumina). Then add your devices under **Devices**.
 
-Other ways: `sudo ./install.sh --http` (plain HTTP on 8080), `sudo ./install.sh --import-db old.db`, or `docker compose up -d`. Upgrade by running the installer again; your data is kept in `/var/lib/lumina`.
+Other ways: `sudo ./install.sh --http` (plain HTTP on 8080), `sudo ./install.sh --import-db old.db`, or `docker compose up -d`. Upgrade by running the installer again; your data is kept in `/var/lib/lumina`. (The history of this project was rewritten once, on 24 December 2026. If an update of an older copy stops with *Not possible to fast-forward*, run the one-line installer above once; it takes care of that.)
 
 > **Your browser will warn about the certificate** the first time, because Lumina makes its own. You can install your own certificate in Settings.
 
