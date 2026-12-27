@@ -101,5 +101,39 @@ await inst.dispose?.();
   check("[drives] the worst of several reasons counts", stateFromReasons(["Rebuilding", "PredictiveFail"]) === "Predicted to fail" && stateFromReasons(["TransientDataDrive", "Unknown"]) === null && stateFromReasons(["Unrecoverable"]) === "Failed");
   check("[drives] verdicts: worn-out SSD, critical without a reason, a rebuild that is also expected to fail", driveVerdict({ state: "Worn out", health: "Warning" }) === "other" && driveVerdict({ health: "Critical", reasons: [] }) === "failed" && driveVerdict({ state: "Rebuilding", health: "Warning", reasons: ["PredictiveFail"] }) === "predicted" && driveVerdict({ state: "OK", health: "OK", reasons: [] }) === null);
 }
+
+// ===== parts that are gone: what is left of them may well be fine =====
+{
+  const { missingParts } = await import(ROOT + "/packages/modules/ilo4/dist/index.js");
+  const fans = (...n) => { routes["/redfish/v1/Chassis/1/Thermal/"] = { Temperatures: [], Fans: n.map((i) => ({ FanName: `Fan ${i}`, CurrentReading: 19, Units: "Percent", Status: { Health: "OK", State: "Enabled" } })) }; };
+  const entry = (Id, Message, minutesAgo, Severity = "Warning") => ({ Id: String(Id), Created: new Date(Date.now() - minutesAgo * 60_000).toISOString(), Severity, Message });
+  const log = (...e) => { routes["/redfish/v1/Systems/1/LogServices/IML/Entries/"] = { Members: [], Items: e }; };
+  const store = new Map(), memory = { get: (k) => (store.has(k) ? JSON.parse(store.get(k)) : null), set: (k, v) => { store.set(k, JSON.stringify(v)); } };
+  const look = async () => {
+    const i = await mod.create({ host: `http://127.0.0.1:${srv.address().port}`, username: "u", password: "p", verifyTls: false }, { log: { info() {}, warn() {}, error() {} }, memory });
+    let x = await i.poll(); for (let n = 0; n < 60 && !x.logs.iml; n++) { await new Promise((r) => setTimeout(r, 200)); x = await i.poll(); }
+    const a = i.alerts(x); await i.dispose?.();
+    return { x, one: a.conditions.find((c) => c.key === "iml:1"), two: a.conditions.find((c) => c.key === "iml:2"), quiet: a.covered };
+  };
+  const notRedundant = "System Fans Not Redundant (Location System)", cord = "System Power Supply: Input Power Loss or Unplugged Power Cord, Verify Power Supply Input (Power Supply 2)";
+  fans(1, 2, 3, 4, 5, 6, 7); log(entry(9, "Server power restored", 60, "OK")); await look();
+  fans(4, 5, 6, 7); log(entry(1, notRedundant, 10), entry(2, cord, 10));
+  let r = await look();
+  check("[parts] three of seven fans are gone: the warning stays although the other four are fine, and names them, across a restart", r.one?.severity === "warning" && r.one.detail === `${notRedundant}. No longer there: Fan 1, Fan 2, Fan 3` && !r.quiet.includes("iml:1"), JSON.stringify([r.one, r.x.gone]));
+  check("[parts] a cord that is back in is history as before", !r.two && r.quiet.includes("iml:2"), JSON.stringify(r.two));
+  routes["/redfish/v1/Systems/1/"].PowerState = "Off"; fans();
+  r = await look();
+  check("[parts] a server that is off lists no fans, and that is not read as fans that are gone", !r.x.gone.fans, JSON.stringify(r.x.gone));
+  routes["/redfish/v1/Systems/1/"].PowerState = "On"; fans(1, 2, 3, 4, 5, 6, 7);
+  r = await look();
+  check("[parts] all fans are back: the entry is history", !r.one && r.quiet.includes("iml:1") && !r.x.gone.fans, JSON.stringify([r.one, r.x.gone]));
+  fans(4, 5, 6, 7); log(entry(1, notRedundant, 10, "Repaired")); r = await look();
+  check("[parts] an entry that the iLO marks as repaired is over, and may be told as fixed", !r.one && !r.quiet.includes("iml:1"), JSON.stringify([r.one, r.quiet]));
+  log(entry(1, notRedundant, 4 * 1440), entry(2, "A fault of another kind", 4 * 1440)); r = await look();
+  check("[parts] after three days an entry is closed without a word: nobody said that it was fixed", !r.one && !r.two && r.quiet.includes("iml:1") && r.quiet.includes("iml:2"), JSON.stringify(r.quiet));
+  const seen = {}, t0 = 1e12, H = 3600_000;
+  missingParts(seen, ["a", "b"], t0);
+  check("[parts] a part is remembered for three days, and the note is not rewritten with every look", missingParts(seen, ["a", "b"], t0 + 60_000).changed === false && missingParts(seen, ["a"], t0 + 2 * H).gone[0] === "b" && missingParts(seen, ["a"], t0 + 80 * H).gone.length === 0 && !("b" in seen), JSON.stringify(seen));
+}
 srv.close();
 process.exit(ok ? 0 : 1);

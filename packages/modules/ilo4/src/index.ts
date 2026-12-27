@@ -217,12 +217,25 @@ export function newestEntries(items: Obj[], n: number, offsetMs: number): LogEnt
 
 /** What the iLO's own settings say that is worth a look: no time server, the factory certificate, IPMI, SNMP "public", a mounted image. */
 const allFine = (list: Obj[] | null | undefined, health: (x: Obj) => unknown = (x) => x.health) => !!list?.length && list.every((x) => /^(OK|null|undefined)$/i.test(String(health(x) ?? "OK")));
-/** which part a log entry is about, and whether that part is fine now */
-const PARTS_IN_LOG: [RegExp, (d: Obj) => boolean][] = [
-  [/power suppl/i, (d) => allFine(d.supplies)],
-  [/\bfans?\b/i, (d) => allFine(d.fans)],
-  [/\bmemory\b|\bdimm\b/i, (d) => allFine(d.memory?.dimms) && /^OK$/i.test(String(d.memory?.health ?? "OK"))],
+/** which part a log entry is about, whether that part is fine now, and under which name missing ones are kept (see missingParts) */
+const PARTS_IN_LOG: [RegExp, (d: Obj) => boolean, string][] = [
+  [/power suppl/i, (d) => allFine(d.supplies), "supplies"],
+  [/\bfans?\b/i, (d) => allFine(d.fans), "fans"],
+  [/\bmemory\b|\bdimm\b/i, (d) => allFine(d.memory?.dimms) && /^OK$/i.test(String(d.memory?.health ?? "OK")), "dimms"],
 ];
+
+/** how long a warning in the server's log is news, and how long a part that is gone is remembered */
+const NEWS_MS = 3 * 86400_000;
+/**
+ * The iLO only lists the parts that are there: take three of seven fans out, and what is left is "all OK". So Lumina remembers which
+ * parts there were. `seen` (name: last time seen, ms) is brought up to date; `changed` is true when it is worth writing down.
+ */
+export function missingParts(seen: Record<string, number>, here: string[], now = Date.now()): { gone: string[]; changed: boolean } {
+  let changed = false;
+  for (const n of new Set(here)) if (!(now - seen[n] < 3600_000)) { seen[n] = now; changed = true; }
+  for (const [n, t] of Object.entries(seen)) if (now - t > NEWS_MS) { delete seen[n]; changed = true; }
+  return { gone: Object.keys(seen).filter((n) => !here.includes(n)), changed };
+}
 
 /** what the parts are called on the page */
 const SECTION_NAME: Record<string, string> = { manager: "its own settings", storage: "the storage", network: "the network cards", processors: "the processors", dimms: "the memory modules", iml: "the server's log", iel: "its own log", firmware: "the firmware list" };
@@ -280,6 +293,20 @@ export default defineModule<Config>({
     let healthy = false;
     let disposed = false;
     const base = config.host.replace(/\/+$/, "");
+    const partsSeen: Record<string, Record<string, number>> = ctx.memory?.get<Record<string, Record<string, number>>>("parts-seen") ?? {};
+    /** the fans, power supplies and memory modules that were there in the last days and are not any more */
+    const partsGone = (lists: Record<string, string[] | null>): Record<string, string[]> => {
+      const out: Record<string, string[]> = {};
+      let changed = false;
+      for (const [kind, names] of Object.entries(lists)) {
+        if (!names?.length) continue; // not read yet, or the server is off: that says nothing about the parts
+        const r = missingParts((partsSeen[kind] ??= {}), names);
+        changed ||= r.changed;
+        if (r.gone.length) out[kind] = r.gone;
+      }
+      if (changed) ctx.memory?.set("parts-seen", partsSeen);
+      return out;
+    };
 
     // Drive health (SMART) from the server's own operating system, over SSH with a key that can only run lumina-smart.
     // Read every 30 minutes in the background (every 5 while it fails), and attached to the iLO's drives by serial number.
@@ -813,6 +840,29 @@ export default defineModule<Config>({
           const processors = (store.processors ?? null) as Obj[] | null;
           const mem = (store.dimms ?? null) as { dimms: Obj[]; mode: string | null } | null;
           const dimms = mem?.dimms ?? null;
+          const supplies = ((power.PowerSupplies ?? []) as Obj[]).map((s) => ({
+            name: hp(s).BayNumber ? `Bay ${hp(s).BayNumber}` : (s.Name ?? "PSU"),
+            model: s.Model ?? null,
+            serial: s.SerialNumber ?? null,
+            firmware: s.FirmwareVersion ?? null,
+            inputV: num(s.LineInputVoltage),
+            outputW: num(s.LastPowerOutputWatts),
+            avgW: num(hp(s).AveragePowerOutputWatts),
+            mismatched: hp(s).Mismatched === true,
+            maxW: num(hp(s).MaxPowerOutputWatts),
+            capacityW: num(s.PowerCapacityWatts),
+            health: s.Status?.Health ?? null,
+            state: s.Status?.State ?? null,
+          }));
+          const fans = ((thermal.Fans ?? []) as Obj[])
+            .filter((f) => f.Status?.State !== "Absent")
+            .map((f) => ({
+              name: f.FanName ?? f.Name ?? "fan",
+              reading: f.CurrentReading ?? f.Reading ?? null,
+              units: f.Units ?? f.ReadingUnits ?? "Percent",
+              health: f.Status?.Health ?? null,
+            }));
+          const on = system.PowerState === "On";
           return {
             model: system.Model ?? null,
             serial: system.SerialNumber ?? null,
@@ -857,20 +907,7 @@ export default defineModule<Config>({
               autoOn: sys.PowerAutoOn ?? null,
               redundancy: ((power.Redundancy ?? []) as Obj[])[0]?.Mode ?? null,
             },
-            supplies: ((power.PowerSupplies ?? []) as Obj[]).map((s) => ({
-              name: hp(s).BayNumber ? `Bay ${hp(s).BayNumber}` : (s.Name ?? "PSU"),
-              model: s.Model ?? null,
-              serial: s.SerialNumber ?? null,
-              firmware: s.FirmwareVersion ?? null,
-              inputV: num(s.LineInputVoltage),
-              outputW: num(s.LastPowerOutputWatts),
-              avgW: num(hp(s).AveragePowerOutputWatts),
-              mismatched: hp(s).Mismatched === true,
-              maxW: num(hp(s).MaxPowerOutputWatts),
-              capacityW: num(s.PowerCapacityWatts),
-              health: s.Status?.Health ?? null,
-              state: s.Status?.State ?? null,
-            })),
+            supplies,
             temperatures: ((thermal.Temperatures ?? []) as Obj[])
               .filter((t) => typeof t.ReadingCelsius === "number")
               .map((t) => ({
@@ -880,14 +917,9 @@ export default defineModule<Config>({
                 context: t.PhysicalContext ?? null,
                 health: t.Status?.Health ?? null,
               })),
-            fans: ((thermal.Fans ?? []) as Obj[])
-              .filter((f) => f.Status?.State !== "Absent")
-              .map((f) => ({
-                name: f.FanName ?? f.Name ?? "fan",
-                reading: f.CurrentReading ?? f.Reading ?? null,
-                units: f.Units ?? f.ReadingUnits ?? "Percent",
-                health: f.Status?.Health ?? null,
-              })),
+            fans,
+            /** parts that were there in the last three days and are not listed now, by kind */
+            gone: partsGone(on ? { fans: fans.map((f) => String(f.name)), supplies: supplies.map((x) => String(x.name)), dimms: dimms?.map((m) => String(m.slot ?? m.name)) ?? null } : {}),
             ilo: store.manager ?? null,
             storage: withSmart(store.storage as Obj | undefined),
             network: store.network ?? null,
@@ -1011,13 +1043,17 @@ export default defineModule<Config>({
           const zoneSlip = whole !== 0 && Math.abs(off - whole * 3600_000) < 180_000;
           out.push({ key: "ilo-clock", severity: "info", title: `iLO clock is ${amount} ${off > 0 ? "ahead" : "behind"}`, detail: `${zoneSlip ? `It looks set to local time while its time zone is ${d.ilo.clock.timeZone ?? "UTC"}. ` : ""}${d.ilo.clock.ntp && d.ilo.clock.ntp.length ? "Its time servers do not keep it right" : "No time server is set on the iLO"}. Lumina corrects the times of the iLO's logs it shows; on the iLO, set a time server and your time zone under Network, SNTP` });
         }
-        const recent = Date.now() - 3 * 86400_000, settled: string[] = [];
+        const recent = Date.now() - NEWS_MS, settled: string[] = [];
         for (const e of d.logs?.iml ?? []) {
-          if ((e.severity === "Critical" || e.severity === "Warning") && e.time && Date.parse(e.time) > recent) {
-            // the log remembers a fault for good; when the part it names is fine by now, the entry is history and not a problem
+          if ((e.severity === "Critical" || e.severity === "Warning") && e.time) {
+            // after three days it is not news any more; nobody said that it was fixed, so it is closed without a word
+            if (!(Date.parse(e.time) > recent)) { settled.push(`iml:${e.id}`); continue; }
+            // the log remembers a fault for good; when the part it names is fine by now, the entry is history and not a problem.
+            // (Unless parts are missing: what is left of the fans may well be fine.)
             const part = PARTS_IN_LOG.find(([re]) => re.test(String(e.message)));
-            if (part && part[1](d)) { settled.push(`iml:${e.id}`); continue; }
-            out.push({ key: `iml:${e.id}`, severity: e.severity === "Critical" ? "critical" : "warning", title: "Hardware log entry", detail: e.message.slice(0, 200) });
+            const gone = part ? ((d.gone?.[part[2]] ?? []) as string[]) : [];
+            if (part && !gone.length && part[1](d)) { settled.push(`iml:${e.id}`); continue; }
+            out.push({ key: `iml:${e.id}`, severity: e.severity === "Critical" ? "critical" : "warning", title: "Hardware log entry", detail: `${e.message.slice(0, 200)}${gone.length ? `. No longer there: ${gone.join(", ")}` : ""}` });
           }
         }
         // Parts the iLO would not give (an older or newer iLO, a missing licence, a timeout) are listed instead of silently left blank.

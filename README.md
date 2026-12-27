@@ -150,7 +150,8 @@ To let the energy page use the UPS as a power meter, nothing more is needed: the
 
 1. In Uptime Kuma: **Settings → API Keys → Add API Key**. Copy the key.
 2. In Lumina: **Add → Uptime Kuma**. URL `http://<kuma-ip>:3001` (use `https://` only if Kuma itself is on HTTPS) and the key.
-3. **To see what your Push monitors send** (a temperature, a message): in Kuma create a **Status Page**, add the push monitors to it, and put its name (the last part of `/status/<name>`) in Lumina's *Status page name* field. Without it Lumina can only tell whether a push arrived.
+3. **Push monitors** can send a number, such as a temperature: add `&ping=38` to the push address. Lumina shows it with a graph, and names it in the alert when the script itself reports a problem (`status=down`). When nothing comes in any more, the alert says that instead. Uptime Kuma does not pass on the message of a push (`msg=`).
+4. Optional: to see when each push monitor last reported, create a **Status Page** in Kuma, add the push monitors to it, and put its name (the last part of `/status/<name>`) in Lumina's *Status page name* field.
 
 ### Cloudflare tunnels
 

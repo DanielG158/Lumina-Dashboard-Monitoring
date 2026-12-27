@@ -84,7 +84,7 @@ commands are never retried.
 
 **apcupsd.** Speaks the NIS protocol directly. Reports status, battery, load, runtime, voltages and last self-test result.
 
-**Uptime Kuma.** Parses the Prometheus metrics (status, response time, certificate days).
+**Uptime Kuma.** Parses the Prometheus metrics (status, response time, certificate days). For a push monitor the "response time" is the number its script sends (`ping=`). While such a monitor is down, Kuma puts entries of its own without a number between the reports of the script, so the module keeps the last report: a script that says there is a problem and a script that went silent are two different alerts. The message of a push is not in the metrics, and Kuma leaves it out of status pages.
 
 **Cloudflare.** Lists tunnels and their public hostnames; admins can add, edit and remove hostnames (and the matching DNS record when a zone ID is set). See section 4h for hostname checks, DNS records, traffic, dynamic DNS and Access logins.
 
@@ -95,7 +95,7 @@ commands are never retried.
 | Proxmox | node offline, node memory over 95%, quorum lost, storage over 90% / 97% or unavailable, the root disk of a host over 90% / 97%, a disk inside a VM (read by the guest agent) or a container over 90% / 97%, disk SMART failing, a disk that is wearing out (10 or more bad, waiting or unreadable sectors; fewer is a note) or getting worse, SSD worn out, a guest that stops by itself (a note when Proxmox's task list says who stopped it), backup failed or warned in the last day | CPU, memory and root disk per node, running/total guests, storage use |
 | iLO | server health not OK, powered off, CPU/memory health, temperature at 90% / 100% of its limit, fan or PSU fault, RAID controller or drive fault or over 55 degrees, a RAID volume that is degraded, failed or rebuilding, DIMM fault, iLO self-test failed, warning/critical hardware log entries in the last 3 days | power draw, hottest and inlet temperature, average fan speed, hottest drive |
 | apcupsd | communication lost, on battery (a note at first, critical after a minute), battery low, replace battery, load 85% or more, self-test failed | load, battery, runtime, input voltage, estimated watts |
-| Uptime Kuma | monitor down, certificate expiring or expired | monitors up/down, average and per-monitor response time |
+| Uptime Kuma | monitor down (for a push monitor: its script reports a problem, or stopped reporting), certificate expiring or expired | monitors up/down, average and per-monitor response time, numbers sent by push monitors |
 | Cloudflare | tunnel down, degraded or reconnecting again and again; a hostname not resolving, answering with HTTP 5xx or not answering (asked with HEAD, and again with GET when a server does not take that); a certificate expiring (14 and 3 days); dynamic DNS failing; 10 or more refused Access logins in an hour | healthy/total tunnels, connections per tunnel, hostnames up, days until the soonest certificate expires, refused Access logins |
 
 Every instance also gets an **unreachable** alert after 3 failed polls in a row that together span at least 60 seconds (`LUMINA_DOWN_AFTER_SECONDS` changes that). Until then the device is shown as "retrying". A stop you trigger from Lumina is not "unexpected".

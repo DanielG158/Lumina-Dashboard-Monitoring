@@ -2,6 +2,18 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.37.1 — 2026-12-28
+
+**Uptime Kuma push monitors**
+- "Disk SMART is down" did not say what was wrong. When the script behind a push monitor reports a problem itself, the alert is now called "Disk SMART reports a problem" and gives the number the script sent. When nothing comes in any more, it says that.
+- The card said "no push received" also when the script had reported a problem.
+- The graph of the number a push monitor sends had stopped with 1.32.0. It is back, and needs no status page.
+- The hint to add a status page "to see the message" was wrong: Uptime Kuma leaves the message out there. A status page shows when each push monitor last reported.
+
+**HPE iLO**
+- When fans were taken out or lost, Lumina closed the server's own warning ("System Fans Not Redundant") after a few minutes, because the fans that were left were fine. It stays open now and names the ones that are gone. The same goes for power supplies and memory modules.
+- A warning from the server's log that is older than three days is closed without calling it fixed.
+
 ## 1.37.0 — 2026-12-24
 This release comes from a critical review of 1.36.0. Most of it is about one question: do the messages arrive, and are they true?
 
