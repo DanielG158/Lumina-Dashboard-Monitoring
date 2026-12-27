@@ -92,6 +92,51 @@ check("with the normal token home gets only the summary", light.data?.detailed =
 await home.api("PUT", "/api/settings", { body: { sessionIdleMinutes: 480, alertConfirmPolls: 1, metricsRetentionDays: 14, publicView: true } });
 const seen = (await home.api("GET", "/api/instances", { j: none })).data?.find((i) => i.instanceId === "Office detail");
 check("home's own anonymous viewers do not get the office's detail", seen && seen.data?.remote === undefined && seen.data?.detailed === false, JSON.stringify(Object.keys(seen?.data ?? {})));
+check("but they are told that there is more to see after signing in, and why a device is silent stays inside", seen?.data?.more === true && !seen.data.devices.some((x) => /Unreachable \(/.test(x.line)));
+
+// ===== history: kept on the office, drawn at home =====
+{
+  const { createRequire } = await import("node:module");
+  const db = new (createRequire(ROOT + "/packages/core/package.json")("better-sqlite3"))(join(office.dir, "t.db"));
+  db.prepare("INSERT OR IGNORE INTO series (instance_id, key) VALUES ('Office-UPS', 'load')").run();
+  const sid = db.prepare("SELECT id FROM series WHERE instance_id = 'Office-UPS' AND key = 'load'").get().id, t = Math.floor(Date.now() / 60_000) * 60;
+  for (let i = 3; i <= 20; i++) db.prepare("INSERT OR REPLACE INTO samples VALUES (?, ?, ?)").run(sid, t - i * 60, 20 + i);
+  db.close();
+  const at = (device, rest, who = {}) => home.api("GET", `/api/instances/${encodeURIComponent("Office detail")}/devices/${encodeURIComponent(device)}/${rest}`, who);
+  const keys = await at("Office-UPS", "metric-keys"), there = (await office.api("GET", "/api/instances/Office-UPS/metrics?range=1h&keys=load")).data.series.load;
+  check("home lists what the office keeps of a device", keys.status === 200 && keys.data.includes("load"), JSON.stringify(keys.data));
+  const h = await at("Office-UPS", "metrics?range=1h&keys=load");
+  check("and gets the same figures the office has", h.status === 200 && h.data.series.load.length >= 18 && JSON.stringify(h.data.series.load.slice(0, 15)) === JSON.stringify(there.slice(0, 15)), JSON.stringify(h.data).slice(0, 200));
+  check("only devices that are shown there can be asked for", (await at("Office", "metric-keys")).status === 404 && (await at("Checks/../../users", "metric-keys")).status === 404 && (await at("nothing", "metrics?range=1h&keys=load")).status === 404);
+  check("a wrong range or no keys is an error here, not over there", (await at("Office-UPS", "metrics?range=5y&keys=load")).status === 400 && (await at("Office-UPS", "metrics?range=toString&keys=load")).status === 400 && (await at("Office-UPS", "metrics?range=1h")).status === 400);
+  check("visitors get no history of devices they are not shown", (await at("Office-UPS", "metric-keys", { j: none })).status === 404);
+  check("a device of this Lumina has no devices behind it", (await home.api("GET", "/api/instances/Office/devices/Office-UPS/metric-keys")).status === 404);
+
+  // an admin of this Lumina may show the devices to visitors as well: cleaned like the devices of this one
+  await home.api("PUT", "/api/instances/Office%20detail", { body: { config: { url: office.base, label: "Office", token: detailToken, visitors: true } } });
+  const open = async () => (await home.api("GET", "/api/instances", { j: none })).data?.find((i) => i.instanceId === "Office detail");
+  check("switched on, visitors see each device", await until(async () => (await open())?.data?.remote?.some((x) => x.instanceId === "Checks" && x.data)), JSON.stringify((await open())?.data).slice(0, 300));
+  const o = await open(), all = JSON.stringify(o);
+  check("without addresses", o.data.detailed === true && o.data.more === false && o.data.remote.find((x) => x.instanceId === "Checks").data.targets[0].target === "" && !all.includes("127.0.0.1"), all.slice(0, 300));
+  check("with the history", (await at("Office-UPS", "metrics?range=1h&keys=load", { j: none })).data?.series?.load?.length >= 18);
+  check("signed-in people still see everything", (await detailInst()).data.remote.find((x) => x.instanceId === "Checks").data.targets[0].target === "127.0.0.1:1");
+}
+{
+  const { redactState, FOR_VISITORS } = await import(ROOT + "/packages/core/dist/redact.js"), { readdirSync, readFileSync: read } = await import("node:fs");
+  const known = readdirSync(ROOT + "/packages/modules").filter((m) => { try { return read(`${ROOT}/packages/modules/${m}/src/index.ts`).length > 0; } catch { return false; } }).map((m) => /defineModule[^]*?\n {2}id: "([a-z0-9-]+)"/.exec(read(`${ROOT}/packages/modules/${m}/src/index.ts`, "utf8"))?.[1]).filter((x) => x && x !== "lumina").sort();
+  check("every kind of device has been looked at for visitors", JSON.stringify(known) === JSON.stringify([...FOR_VISITORS].sort()), JSON.stringify([known, [...FOR_VISITORS]]));
+  const far = (visitors) => redactState({ instanceId: "O", moduleId: "lumina", error: null, data: { visitors, detailed: true, alerts: [], devices: [{ name: "A", line: "Unreachable (connect ECONNREFUSED 10.9.8.7:443)" }], remote: [{ instanceId: "A", moduleId: "ilo4", error: "connect ECONNREFUSED 10.9.8.7:443", data: { serial: "SECRET1", logs: { iml: ["SECRET2"] }, storage: null } }, { instanceId: "B", moduleId: "from-the-future", error: null, data: { password: "SECRET3" } }] } }).data;
+  check("a kind of device this version does not know shows visitors nothing", far(true).remote[1].data === null && !/SECRET|10\.9\.8\.7/.test(JSON.stringify(far(true))) && far(true).remote[0].error === "unreachable", JSON.stringify(far(true)));
+  check("and nothing at all is shown without the choice", far(false).remote === undefined && far(false).detailed === false && !/SECRET|10\.9\.8\.7/.test(JSON.stringify(far(false))));
+  const { cleanSeries, sharedAnswers } = await import(ROOT + "/packages/modules/lumina-remote/dist/index.js");
+  check("only rows of figures come through", JSON.stringify(cleanSeries({ a: [[1, 2, 3, 4], ["x", 1, 1, 1], null, [1, 2]], b: "<b>", c: [[5, 6, 7, 8, 9]] }, ["a", "b", "d"])) === '{"a":[[1,2,3,4]],"b":[],"d":[]}');
+  let asked = 0; const share = sharedAnswers(async (p) => { asked++; if (p === "/bad") throw new Error("no"); return p; }, 60_000, 3);
+  await Promise.all([share("/a"), share("/a"), share("/a")]); await share("/a"); const once = asked;
+  await share("/bad").catch(() => {}); await share("/bad").catch(() => {}); const twice = asked - once;
+  for (const p of ["/b", "/c", "/d", "/e"]) await share(p); await share("/a");
+  check("several pages asking the same are one question; a failed one is asked again; the store stays small", once === 1 && twice === 2 && asked === once + twice + 5, `${once} ${twice} ${asked}`);
+}
+
 const { detail } = await import(ROOT + "/packages/modules/lumina-remote/dist/index.js");
 check("detail() leaves out other Luminas (no echo loops)", detail([{ instanceId: "A", moduleId: "apcupsd", status: "connected", data: {} }, { instanceId: "B", moduleId: "lumina", status: "connected", data: {} }]).map((x) => x.instanceId).join() === "A");
 

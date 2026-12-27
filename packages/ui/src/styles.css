@@ -312,6 +312,8 @@ tbody tr:hover td { background: color-mix(in srgb, var(--seal) 35%, transparent)
 .pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-devices { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
 .remote-devices > .panel { margin: 0; background: transparent; }
+/* on a phone the name of a device there needs the room; its icon says what kind it is */
+@media (max-width: 560px) { .remote-devices .card-title > .tag { display: none; } }
 .zfs-pool { padding: 10px 0; border-top: 1px solid var(--border); }
 .zfs-pool:first-child { border-top: 0; }
 .cool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 8px; }

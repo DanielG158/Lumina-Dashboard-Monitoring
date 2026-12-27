@@ -236,7 +236,11 @@ To see an office or a second home from this one without a VPN session:
 1. On the **other** Lumina: **Settings → Access tokens → New token**. Tick **Full detail** if you want to see each of its devices here like on that Lumina (otherwise you get a summary). Copy the token; it is shown once.
 2. On **this** Lumina: **Add → Another Lumina**. Its address, a name for its alerts (for example "Office"), and the token.
 
-You see its devices and alerts here, and its alerts are raised here too, so your notifications cover both. A normal token is read-only and sees only what an anonymous viewer sees. A **Full detail** token is still read-only but sees what a signed-in user sees (drives, guests, addresses, serial numbers, logs), so each device is drawn here with its own card; only create one for a Lumina you trust. The detail is not shown to anonymous viewers of this Lumina. This Lumina must be able to reach the other one: over a VPN, a Cloudflare Tunnel, or a reverse proxy with HTTPS. Do not forward a plain HTTP port to the internet; if you expose it, switch off public viewing on that Lumina and rely on the token.
+You see its devices and alerts here, and its alerts are raised here too, so your notifications cover both. A normal token is read-only and sees only what an anonymous viewer sees. A **Full detail** token is still read-only but sees what a signed-in user sees (drives, guests, addresses, serial numbers, logs), so each device is drawn here with its own card and its history graphs; only create one for a Lumina you trust.
+
+Each device is shown to people who are signed in here. If you look at this Lumina without signing in, tick **Show its devices to visitors too** when you add or edit it: visitors then see them as well, without serial numbers, addresses and logs. The names of servers and guests are part of what they see, so think of who can open this Lumina, for example over the internet.
+
+This Lumina fetches everything itself, so nothing has to be opened or sent on the other side; it only must be able to reach the other one: over a VPN, a Cloudflare Tunnel, or a reverse proxy with HTTPS. Do not forward a plain HTTP port to the internet; if you expose it, switch off public viewing on that Lumina and rely on the token.
 
 ## Notifications
 

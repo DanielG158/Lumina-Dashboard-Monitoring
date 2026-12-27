@@ -2,6 +2,15 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.38.0 — 2026-12-28
+
+**Everything of another Lumina, here**
+- With a *Full detail* token, the devices of another Lumina are shown here with their history graphs too. The history stays over there; this Lumina asks for it when a graph is opened.
+- New choice when you add or edit *Another Lumina*: **Show its devices to visitors too**. Without it only people who are signed in see each device. Visitors see them without serial numbers, addresses and logs.
+- Visitors who see only the summary are told that there is more after signing in. The hint about the token was shown to them instead, which did not help.
+- Fixed: with a Full detail token, visitors could read why a device of the other Lumina did not answer, and that text can name its address.
+- Live updates are sent packed. They take about a sixth of the data, which matters on a phone.
+
 ## 1.37.1 — 2026-12-28
 
 **Uptime Kuma push monitors**

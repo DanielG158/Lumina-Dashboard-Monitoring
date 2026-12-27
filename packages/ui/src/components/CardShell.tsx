@@ -1,6 +1,6 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api, type InstanceUpdate } from "../api";
-import { RemoteView, useLumina } from "../context";
+import { useLumina } from "../context";
 import { ago, every, summarize } from "../summaries";
 import { isRetrying, isStale, plainError } from "../status";
 import { isKnown, markOf, markWords, standingOf } from "../attention";
@@ -40,7 +40,6 @@ export const slug = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "-");
 export function CardShell({ instance, tag, children, historyPrefer }: CardProps & { tag: string; children: ReactNode; historyPrefer?: string[] }) {
   const { can, alertsFor, notify, edit, go, instances, reloadInstances, maintenanceFor } = useLumina();
   const remote = instance.remote;
-  const viewRemote = useContext(RemoteView);
   const maint = remote ? null : maintenanceFor(instance.instanceId);
   const [open, toggle] = useOpen(`lumina:card:${instance.instanceId}`);
   const [busy, setBusy] = useState(false);
@@ -81,7 +80,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
         <button className="card-title" onClick={toggle} aria-expanded={open}>
           <ModuleIcon moduleId={instance.moduleId} />
           <span className={`dot ${mark}`} role="img" aria-label={markWords(mark)} title={markWords(mark)} />
-          <span className="name" title={instance.instanceId}>{instance.instanceId}</span>
+          <span className="name" title={instance.instanceId}>{remote ? remote.name : instance.instanceId}</span>
           <span className="tag">{tag}</span>
           {instance.protected && <span className="tag" title="Protected: nothing on it can be stopped, restarted or deleted from Lumina" style={{ borderColor: "var(--accent)" }}>protected</span>}
           <span className="chevron" style={{ marginLeft: 2 }}><Icon name={open ? "chev-down" : "chev-right"} size={14} /></span>
@@ -164,7 +163,7 @@ export function CardShell({ instance, tag, children, historyPrefer }: CardProps 
           <div className={isStale(instance) ? "is-old" : undefined}>
             <ErrorBoundary what={`The details of ${instance.instanceId}`}>{children}</ErrorBoundary>
           </div>
-          {!viewRemote && <HistorySection instanceId={instance.instanceId} prefer={historyPrefer} />}
+          <HistorySection instanceId={instance.instanceId} prefer={historyPrefer} />
         </>
       )}
     </section>

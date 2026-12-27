@@ -4,6 +4,12 @@ import type { InstanceState } from "./registry.js";
 type Obj = Record<string, any>;
 
 /**
+ * Kinds of devices whose data redactData() knows how to clean. A device of another Lumina can be of a kind this version has never
+ * heard of; what such a one holds is not shown to visitors. (A test compares this list with the modules there are.)
+ */
+export const FOR_VISITORS = new Set(["proxmox", "ilo4", "ilo-snmp", "apcupsd", "uptime-kuma", "cloudflare", "netcheck", "snmp", "omada", "tplink-router"]);
+
+/**
  * What an anonymous viewer is allowed to see. Status and numbers stay; anything that identifies hardware, internal addresses
  * or who did what (logs, serials, MACs, URLs, raw error text) is removed. Shapes are kept so the UI never breaks on missing fields.
  */
@@ -43,8 +49,20 @@ function redactData(moduleId: string, d: Obj): Obj {
         logs: { iml: null, iel: null, imlTotal: null, ielTotal: null },
         warnings: [],
       };
-    case "lumina":
-      return { ...d, remote: undefined, detailed: false, alerts: (d.alerts ?? []).map((a: Obj) => forViewer(a as { key: string; detail: string | null })) };
+    case "lumina": {
+      // Its devices are for signed-in users, unless an admin chose to show them to visitors: then each one the way a device of this Lumina is shown to them.
+      const open = d.visitors === true && Array.isArray(d.remote);
+      return {
+        ...d,
+        remote: open ? (d.remote as Obj[]).map((x) => ({ ...x, error: x.error ? "unreachable" : null, data: x.data && typeof x.data === "object" && FOR_VISITORS.has(String(x.moduleId)) ? redactData(String(x.moduleId), x.data as Obj) : null })) : undefined,
+        detailed: open,
+        /** there is more to see for people who are signed in */
+        more: d.detailed === true && !open,
+        // the reason a device does not answer names its address
+        devices: (d.devices ?? []).map((x: Obj) => ({ ...x, line: String(x.line ?? "").replace(/^Unreachable \(.*\)$/s, "Unreachable") })),
+        alerts: (d.alerts ?? []).map((a: Obj) => forViewer(a as { key: string; detail: string | null })),
+      };
+    }
     case "netcheck":
       return { ...d, targets: (d.targets ?? []).map((t: Obj) => ({ ...t, target: "" })) };
     case "omada":

@@ -36,8 +36,12 @@ export interface Lumina {
 
 export const LuminaContext = createContext<Lumina | null>(null);
 
-/** True inside a card that shows a device of another Lumina: it has no local history, and nothing on it can be changed from here. */
-export const RemoteView = createContext(false);
+/**
+ * Set inside a card that shows a device of another Lumina: nothing on it can be changed from here, and its history is kept there. It is
+ * asked for through the device of this Lumina that stands for the other one (`via`), under the name it has over there (`device`).
+ */
+export interface FarDevice { via: string; device: string; data: unknown }
+export const RemoteView = createContext<FarDevice | null>(null);
 
 export function useLumina(): Lumina {
   const ctx = useContext(LuminaContext);

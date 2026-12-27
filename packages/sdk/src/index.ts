@@ -79,6 +79,13 @@ export interface Reading {
   value: number;
 }
 
+export interface DeviceHistory {
+  /** the names of the readings that are kept for a device */
+  keys: (device: string) => Promise<string[]>;
+  /** per reading: time (seconds), average, lowest and highest */
+  series: (device: string, keys: string[], range: string) => Promise<{ range: string; since: number; series: Record<string, [number, number, number, number][]> }>;
+}
+
 export interface ModuleInstance {
   poll: () => Promise<unknown>;
   status: () => Promise<ModuleStatus>;
@@ -92,6 +99,8 @@ export interface ModuleInstance {
   metrics?: (data: any) => Record<string, number>;
   /** Every measurement worth a daily lowest, average and highest (for the Summary page). Metrics not listed here are described by the core when it knows them. */
   readings?: (data: any) => Reading[];
+  /** Devices behind this one that keep their own history (another Lumina): asks for it there. Read-only. */
+  history?: DeviceHistory;
   dispose?: () => Promise<void>;
 }
 

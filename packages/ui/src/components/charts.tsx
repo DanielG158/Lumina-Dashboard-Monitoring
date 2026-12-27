@@ -22,18 +22,18 @@ export function useMetrics(instanceId: string, keys: string[], range: Range, ref
   const [got, setGot] = useState("");
   const k = keys.join(",");
   const want = `${instanceId}|${k}|${range}`;
-  const remote = useContext(RemoteView);
+  const far = useContext(RemoteView), via = far?.via, device = far?.device;
   useEffect(() => {
-    if (!k || remote) return;
+    if (!k) return;
     let alive = true;
     const load = () =>
-      api.metrics(instanceId, k.split(","), range)
+      api.metrics(instanceId, k.split(","), range, via !== undefined && device !== undefined ? { via, device } : null)
         .then((r) => alive && (setSeries(r.series), setGot(want), setError(null)))
         .catch((e) => alive && setError(e instanceof Error ? e.message : String(e)));
     void load();
     const t = setInterval(load, refreshMs);
     return () => { alive = false; clearInterval(t); };
-  }, [instanceId, k, range, refreshMs, remote]);
+  }, [instanceId, k, range, refreshMs, via, device]);
   return { series, error, ready: got === want };
 }
 
@@ -138,8 +138,8 @@ export function HistorySection({ instanceId, prefer }: { instanceId: string; pre
 
 /** The names of a Proxmox's guests: their readings are kept by number. */
 function useGuestNames(instanceId: string): Map<number, string> {
-  const inst = useLumina().instances.find((i) => i.instanceId === instanceId);
-  return new Map((((inst?.data as { guests?: { vmid: number; name: string }[] } | null)?.guests) ?? []).map((g) => [g.vmid, g.name]));
+  const far = useContext(RemoteView), inst = useLumina().instances.find((i) => i.instanceId === instanceId);
+  return new Map(((((far ? far.data : inst?.data) as { guests?: { vmid: number; name: string }[] } | null)?.guests) ?? []).map((g) => [g.vmid, g.name]));
 }
 
 interface BodyProps {
@@ -174,16 +174,17 @@ function choicesOf(keys: string[], nameOf: (k: string) => string): Choice[] {
 
 function HistoryBody({ instanceId, prefer, keys, setKeys, keyName, setKey, range, setRange }: BodyProps) {
   useSpeedUnit();
+  const far = useContext(RemoteView), via = far?.via, device = far?.device;
   useEffect(() => {
     let alive = true;
-    api.metricKeys(instanceId).then((k) => {
+    api.metricKeys(instanceId, via !== undefined && device !== undefined ? { via, device } : null).then((k) => {
       if (!alive) return;
       setKeys(k);
       if (!keyName) setKey(prefer?.find((p) => k.includes(p)) ?? k[0] ?? "");
     }).catch(() => alive && setKeys([]));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [instanceId]);
+  }, [instanceId, via, device]);
 
   const guests = useGuestNames(instanceId);
   const nameOf = (k: string) => { const g = /^gcpu:(\d+)$/.exec(k); return g ? `Processor use · ${guests.get(Number(g[1])) ?? `guest ${g[1]}`}` : describeMetric(k).label; };

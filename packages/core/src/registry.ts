@@ -1,6 +1,6 @@
 import type { Server } from "socket.io";
 import type { FastifyBaseLogger as Logger } from "fastify";
-import type { AlertCondition, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
+import type { AlertCondition, DeviceHistory, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
 
 export interface InstanceOptions {
   intervalMs?: number | null;
@@ -365,6 +365,11 @@ export class ModuleRegistry {
     });
     void this.tick(entry);
     return result;
+  }
+
+  /** Where the history of the devices behind this one is asked for (another Lumina keeps its own). */
+  historyOf(instanceId: string): DeviceHistory | null {
+    return this.running.get(instanceId)?.instance.history ?? null;
   }
 
   schedulableActions(instanceId: string) {

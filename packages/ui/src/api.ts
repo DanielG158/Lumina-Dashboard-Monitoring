@@ -44,7 +44,8 @@ export interface InstanceUpdate {
   /** when the current run of failed polls began (ms); null while it answers */
   failingSince?: number | null;
   /** set on the cards a linked Lumina draws for its devices */
-  remote?: { label: string; alerts: { severity: string; title: string; detail: string | null; acknowledged?: boolean }[] };
+  /** `name`: what it is called on the other Lumina (the instanceId here has that Lumina's name in front) */
+  remote?: { label: string; name: string; alerts: { severity: string; title: string; detail: string | null; acknowledged?: boolean }[] };
 }
 
 export interface ActiveAlert {
@@ -339,6 +340,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 const enc = encodeURIComponent;
+const historyAt = (id: string, far?: { via: string; device: string } | null) => (far ? `/instances/${enc(far.via)}/devices/${enc(far.device)}` : `/instances/${enc(id)}`);
 
 export interface SummaryReading {
   key: string; label: string; kind: string; unit: string;
@@ -382,8 +384,9 @@ export const api = {
   reorder: (order: string[]) => req("/instances-order", json("PUT", { order })),
   refresh: (id: string) => req(`/instances/${enc(id)}/refresh`, { method: "POST" }),
   action: (id: string, action: string, input: unknown) => req<{ ok: boolean; result: unknown }>(`/instances/${enc(id)}/actions/${action}`, json("POST", input)),
-  metrics: (id: string, keys: string[], range: string) => req<MetricSeries>(`/instances/${enc(id)}/metrics?range=${range}&keys=${keys.map(enc).join(",")}`),
-  metricKeys: (id: string) => req<string[]>(`/instances/${enc(id)}/metric-keys`),
+  /** `far`: a device of another Lumina, whose history is kept there and passed on by the device here that stands for that Lumina */
+  metrics: (id: string, keys: string[], range: string, far?: { via: string; device: string } | null) => req<MetricSeries>(`${historyAt(id, far)}/metrics?range=${range}&keys=${keys.map(enc).join(",")}`),
+  metricKeys: (id: string, far?: { via: string; device: string } | null) => req<string[]>(`${historyAt(id, far)}/metric-keys`),
 
   alerts: () => req<AlertsPayload>("/alerts"),
   speedTests: (f: { instance?: string; since?: number; limit?: number } = {}) => {

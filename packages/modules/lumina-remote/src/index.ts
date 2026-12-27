@@ -1,10 +1,12 @@
 import { z } from "zod";
-import { defineModule, httpJson, type AlertCondition } from "@lumina/sdk";
+import { defineModule, httpJson, type AlertCondition, type DeviceHistory } from "@lumina/sdk";
 
 const ConfigSchema = z.object({
   url: z.string().url(),
   token: z.string().trim().max(200).optional(),
   label: z.string().trim().max(40).optional(),
+  /** visitors of this Lumina may see the other one's devices too (without what a visitor there would not see) */
+  visitors: z.boolean().default(false),
   verifyTls: z.boolean().default(false),
   fingerprint: z.string().optional(),
 });
@@ -76,6 +78,28 @@ export function detail(instances: Obj[]): RemoteInstance[] {
     .map((i) => ({ instanceId: String(i.instanceId), moduleId: String(i.moduleId), status: String(i.status), enabled: i.enabled !== false, error: i.error ?? null, at: typeof i.at === "number" ? i.at : null, intervalMs: Number(i.intervalMs) || 20_000, data: i.data ?? null }));
 }
 
+type Series = Awaited<ReturnType<DeviceHistory["series"]>>["series"];
+/** Only rows of four numbers get through: what the other side answers is drawn on a page of this one. */
+export function cleanSeries(v: unknown, keys: string[]): Series {
+  const all = v && typeof v === "object" ? (v as Obj) : {};
+  return Object.fromEntries(keys.map((k) => [k, (Array.isArray(all[k]) ? (all[k] as unknown[]) : []).filter((r): r is [number, number, number, number] => Array.isArray(r) && r.length >= 4 && r.slice(0, 4).every((n) => typeof n === "number" && Number.isFinite(n))).map((r) => r.slice(0, 4) as [number, number, number, number])]));
+}
+
+/** Several open pages asking for the same chart are one question to the other Lumina. */
+export function sharedAnswers<T>(ask: (path: string) => Promise<T>, keepMs = 30_000, most = 200) {
+  const got = new Map<string, { at: number; answer: Promise<T> }>();
+  return (path: string): Promise<T> => {
+    const now = Date.now(), had = got.get(path);
+    if (had && now - had.at < keepMs) return had.answer;
+    for (const [p, x] of got) if (now - x.at >= keepMs || got.size >= most) got.delete(p);
+    const answer = ask(path);
+    got.set(path, { at: now, answer });
+    // a question that failed is asked again the next time
+    answer.catch(() => { if (got.get(path)?.answer === answer) got.delete(path); });
+    return answer;
+  };
+}
+
 export default defineModule<Config>({
   id: "lumina",
   name: "Another Lumina",
@@ -88,6 +112,10 @@ export default defineModule<Config>({
       label: "Access token",
       type: "password",
       help: "Created on the other Lumina under Settings → Access tokens. Needed when it does not allow public viewing. Normally it lets this Lumina read what an anonymous visitor could see; make the token with \"Full detail\" to see each device here like on the other Lumina.",
+    },
+    {
+      key: "visitors", label: "Show its devices to visitors too", type: "boolean", default: false,
+      help: "Needs a Full detail token. Without this, only people who are signed in here see each device; visitors get a summary. With it, visitors see the devices as well, without serial numbers, addresses and logs. Think of who can open this Lumina: names of servers and guests are part of what they see.",
     },
     { key: "verifyTls", label: "Verify TLS certificate", type: "boolean", default: false },
     { key: "fingerprint", label: "Certificate fingerprint (optional)", type: "text", help: "SHA-256 fingerprint. When set, Lumina only talks to a server presenting exactly this certificate, even if it is self-signed. Use Detect to read it." },
@@ -102,7 +130,19 @@ export default defineModule<Config>({
     const base = config.url.replace(/\/+$/, "");
     const headers: Record<string, string> = config.token ? { authorization: `Bearer ${config.token}` } : {};
     const opts = { headers, verifyTls: config.verifyTls, fingerprint: config.fingerprint, timeoutMs: 15_000 };
+    const ask = sharedAnswers((path) => httpJson<unknown>(`${base}${path}`, opts));
+    const enc = encodeURIComponent;
     return {
+      history: {
+        async keys(device) {
+          const r = await ask(`/api/instances/${enc(device)}/metric-keys`);
+          return Array.isArray(r) ? r.filter((k): k is string => typeof k === "string").slice(0, 500) : [];
+        },
+        async series(device, keys, range) {
+          const r = (await ask(`/api/instances/${enc(device)}/metrics?range=${enc(range)}&keys=${keys.map(enc).join(",")}`)) as Obj | null;
+          return { range, since: Number(r?.since) || 0, series: cleanSeries(r?.series, keys) };
+        },
+      },
       async poll() {
         try {
           const [instances, alerts, health, info] = await Promise.all([
@@ -115,7 +155,7 @@ export default defineModule<Config>({
           healthy = true;
           const d = digest(instances, alerts);
           const detailed = info.detail === true;
-          return { label: config.label || "Remote", ...d, remoteUptime: typeof health.uptime === "number" ? health.uptime : null, detailed, remote: detailed ? detail(instances) : undefined };
+          return { label: config.label || "Remote", ...d, remoteUptime: typeof health.uptime === "number" ? health.uptime : null, detailed, visitors: detailed && config.visitors, remote: detailed ? detail(instances) : undefined };
         } catch (err) {
           healthy = false;
           const m = err instanceof Error ? err.message : String(err);

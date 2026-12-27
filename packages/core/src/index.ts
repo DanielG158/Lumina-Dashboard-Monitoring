@@ -1,6 +1,6 @@
 import { hostname, networkInterfaces, uptime as osUptime } from "node:os";
 import Fastify from "fastify";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import { Server as SocketServer } from "socket.io";
@@ -40,7 +40,7 @@ import { findDoubles, EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, comput
 import { forecastConditions, forecastStorage, type StorageForecast } from "./forecast.js";
 import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } from "./setup-code.js";
 import { connect as tlsConnect } from "node:tls";
-import { ensureSshKey, parseSshTarget, isFingerprint, smartSetup, sourceAddressFor, twinVolumes, type AlertCondition } from "@lumina/sdk";
+import { ensureSshKey, parseSshTarget, isFingerprint, smartSetup, sourceAddressFor, twinVolumes, type AlertCondition, type DeviceHistory } from "@lumina/sdk";
 import { DEFAULT_CONFIG, applyPendingRestore, dataDir, dbPath, ensureDataDir, envOverrides, loadServerConfig, quarantineConfig, readFileConfig, restartSupported, saveFileConfig } from "./config.js";
 import { createBackup, openBackup, stageRestore, type BackupBundle } from "./backup.js";
 import { DEFAULT_COPIES, beat, copyDue, exposition, listCopies, lookForUpdate, makeCopy, newer, room, selfConditions, stageCopy, vitals, type Beat, type CopySettings, type UpdateInfo } from "./selfcare.js";
@@ -110,6 +110,8 @@ const io = new SocketServer(app.server, {
     }
     cb(null, same);
   },
+  // The state of a device is text that repeats itself: packed, it is a sixth. (Nothing is kept between messages, which costs the most memory.)
+  perMessageDeflate: { threshold: 4096, zlibDeflateOptions: { level: 4 }, serverNoContextTakeover: true, clientNoContextTakeover: true, concurrencyLimit: 4 },
 });
 io.use((socket, next) => {
   try {
@@ -244,7 +246,7 @@ app.setErrorHandler((err: Error & { statusCode?: number; issues?: { path: (strin
 // Read-only data that anonymous visitors may fetch while public viewing is on. Everything else needs a signed-in account.
 /** requests made with an access token that was created with "full detail" */
 const fullDetail = new WeakSet<FastifyRequest>();
-const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/metrics$/, /^\/api\/report$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
+const ANONYMOUS_READS = [/^\/api\/modules$/, /^\/api\/instances$/, /^\/api\/metrics$/, /^\/api\/report$/, /^\/api\/token-info$/, /^\/api\/instances\/[^/]+\/metrics$/, /^\/api\/instances\/[^/]+\/metric-keys$/, /^\/api\/instances\/[^/]+\/devices\/[^/]+\/metric(s|-keys)$/, /^\/api\/alerts$/, /^\/api\/alerts\/history$/, /^\/api\/alerts\/noisy$/, /^\/api\/speedtests$/, /^\/api\/maintenance$/, /^\/api\/energy$/, /^\/api\/forecast$/, /^\/api\/summary$/, /^\/api\/uptime$/];
 
 app.addHook("onRequest", async (req, reply) => {
   if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store");
@@ -513,6 +515,30 @@ app.get("/api/uptime", async (req) => {
 });
 
 app.get("/api/instances/:id/metric-keys", async (req) => store.metrics.keys((req.params as { id: string }).id));
+
+// A device of another Lumina keeps its history there; what a chart here asks for is passed on, read-only. Only for devices that are shown
+// to whoever asks: everything for signed-in users, and for visitors where an admin switched that on.
+async function farHistory<T>(req: FastifyRequest, reply: FastifyReply, ask: (h: DeviceHistory, device: string) => Promise<T>) {
+  const { id, device } = req.params as { id: string; device: string };
+  const d = registry.state(id)?.data as { remote?: { instanceId: string }[]; visitors?: boolean } | null | undefined;
+  const history = registry.historyOf(id);
+  if (!history || !(req.user || d?.visitors === true) || !d?.remote?.some((x) => x.instanceId === device)) return reply.code(404).send({ error: "No such device" });
+  try {
+    return await ask(history, device);
+  } catch (err) {
+    req.log.warn({ err }, "history of a device of another Lumina");
+    return reply.code(502).send({ error: "The other Lumina did not answer" });
+  }
+}
+app.get("/api/instances/:id/devices/:device/metric-keys", async (req, reply) => farHistory(req, reply, (h, device) => h.keys(device)));
+app.get("/api/instances/:id/devices/:device/metrics", async (req, reply) => {
+  const q = req.query as { keys?: string; range?: string };
+  const range = q.range ?? "1h";
+  if (!Object.hasOwn(RANGES, range)) return reply.code(400).send({ error: "range must be one of " + Object.keys(RANGES).join(", ") });
+  const keys = String(q.keys ?? "").split(",").filter((k) => k && k.length <= 200).slice(0, 40);
+  if (!keys.length) return reply.code(400).send({ error: "keys is missing" });
+  return farHistory(req, reply, (h, device) => h.series(device, keys, range));
+});
 
 // ---- alerts & notifications ------------------------------------------------------------------------------------
 

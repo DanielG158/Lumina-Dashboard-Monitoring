@@ -1,4 +1,4 @@
-// A linked Lumina made with a full-detail token shows each of the other Lumina's devices with its own card, read-only and with no history requests.
+// A linked Lumina made with a full-detail token shows each of the other Lumina's devices with its own card, read-only, with the history that is kept over there.
 import { fileURLToPath as __f } from "node:url";
 const ROOT = __f(new URL("..", import.meta.url)).replace(/\/$/, "");
 import net from "node:net";
@@ -46,6 +46,16 @@ const token = (await office.api("POST", "/api/tokens", { name: "Home", detail: t
 await home.api("POST", "/api/instances", { moduleId: "lumina", instanceId: "Lumina Office", config: { url: office.base, label: "Office", token }, pollIntervalSec: 10 });
 check("home has the full detail of the office", await until(async () => (await home.api("GET", "/api/instances")).data.find((i) => i.instanceId === "Lumina Office")?.data?.remote?.length === 2));
 
+// some history on the office, as if it had been running for a while
+{
+  const db = new (createRequire(ROOT + "/packages/core/package.json")("better-sqlite3"))(join(office.dir, "lumina.db"));
+  for (const [id, key, base] of [["Office-UPS", "load", 20], ["Office-UPS", "battery", 90]]) {
+    db.prepare("INSERT OR IGNORE INTO series (instance_id, key) VALUES (?, ?)").run(id, key);
+    const sid = db.prepare("SELECT id FROM series WHERE instance_id = ? AND key = ?").get(id, key).id, t = Math.floor(Date.now() / 60_000) * 60;
+    for (let i = 2; i <= 55; i++) db.prepare("INSERT OR REPLACE INTO samples VALUES (?, ?, ?)").run(sid, t - i * 60, base + (i % 7));
+  }
+  db.close();
+}
 const browser = await chromium.launch({ args: ["--no-sandbox"] });
 const errors = [], requests = [];
 const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
@@ -60,7 +70,7 @@ await page.waitForTimeout(2500);
 await page.locator("section.inst", { hasText: "Lumina Office" }).first().locator(".card-title").first().click();
 await page.waitForTimeout(1500);
 const titles = await page.locator(".remote-devices .card-title").allInnerTexts();
-check("each device of the office has its own card inside the office card", titles.length === 2 && titles.some((t) => /Office: Office-UPS/.test(t)) && titles.some((t) => /Office: Checks/.test(t)), JSON.stringify(titles));
+check("each device of the office has its own card inside the office card", titles.length === 2 && titles.some((t) => /^\s*Office-UPS/.test(t)) && titles.some((t) => /^\s*Checks/.test(t)), JSON.stringify(titles));
 const toolsBox = page.locator(".remote-devices .card-tools").first();
 const tools = await toolsBox.innerText();
 const iconButtons = await toolsBox.locator('button[title="Refresh now"], button[title="Move up"], button[title="Move down"]').count();
@@ -74,7 +84,13 @@ await page.locator(".remote-devices section.inst", { hasText: "Checks" }).locato
 await page.waitForTimeout(1200);
 const checks = await page.locator(".remote-devices section.inst", { hasText: "Checks" }).innerText();
 check("the network-check card shows the address that anonymous viewers would not see", /127\.0\.0\.1:1/.test(checks), checks.slice(0, 200).replace(/\n/g, " | "));
-check("no history is asked for from home for the office's devices", !requests.some((u) => /\/api\/instances\/Office[^/]*\/metrics|\/api\/instances\/[^/]*Office[^/]*\/metrics/.test(decodeURIComponent(u)) && /Office-UPS|Checks/.test(decodeURIComponent(u))), requests.filter((u) => /metrics/.test(u)).map((u) => decodeURIComponent(u).slice(0, 90)).join(" | "));
+const upsCard = page.locator(".remote-devices section.inst", { hasText: "Office-UPS" });
+check("the small curve on it is the office's", await until(async () => (await upsCard.locator("svg.spark path").count()) >= 2, 8000));
+await upsCard.getByRole("button", { name: /History/ }).first().click();
+check("its history opens with the readings the office keeps", await until(async () => /Now/.test(await upsCard.innerText()) && /Avg/.test(await upsCard.innerText()), 8000), (await upsCard.innerText()).slice(-300).replace(/\n/g, " | "));
+if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/remote-history.png`, fullPage: true });
+const asked = requests.map(decodeURIComponent).filter((u) => /Office-UPS|Checks/.test(u) && /metric/.test(u));
+check("the page asks home for it, under the office's name for the device, and never the office itself", asked.length > 0 && asked.every((u) => u.startsWith(`${home.base}/api/instances/Lumina Office/devices/`)) && !requests.some((u) => u.startsWith(office.base)), asked.slice(0, 3).join(" | "));
 check("no browser errors", errors.length === 0, errors.join(" | ").slice(0, 300));
 
 // the card of a summary-only token stays as it was
@@ -85,5 +101,29 @@ await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(2500);
 const body = await page.locator("section.inst", { hasText: "Lumina Office" }).first().innerText();
 check("and says how to get the detail", (await page.locator(".remote-devices").count()) === 0 && /Full detail/.test(body), body.slice(0, 200).replace(/\n/g, " | "));
+// visitors: a summary and a word about signing in, until an admin shows them the devices as well
+await home.api("PUT", "/api/instances/Lumina%20Office", { config: { url: office.base, label: "Office", token } });
+await home.api("PUT", "/api/settings", { sessionIdleMinutes: 480, alertConfirmPolls: 1, metricsRetentionDays: 14, publicView: true });
+const guest = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+guest.on("pageerror", (e) => errors.push(e.message));
+const seenBy = async () => (await (await fetch(`${home.base}/api/instances`)).json()).find((i) => i.instanceId === "Lumina Office")?.data;
+await until(async () => (await seenBy())?.more === true);
+const openOffice = async () => {
+  await guest.goto(`${home.base}/#/instances`, { waitUntil: "networkidle" }); await guest.reload({ waitUntil: "networkidle" }); await guest.waitForTimeout(1500);
+  const c = guest.locator("section.inst", { hasText: "Lumina Office" }).first();
+  if ((await c.locator(".card-title").first().getAttribute("aria-expanded")) !== "true") await c.locator(".card-title").first().click();
+  await guest.waitForTimeout(1200); return c;
+};
+let c = await openOffice();
+check("a visitor sees the summary and is told to sign in for more", /Sign in to see each device/.test(await c.innerText()) && (await guest.locator(".remote-devices").count()) === 0, (await c.innerText()).slice(-160).replace(/\n/g, " | "));
+await home.api("PUT", "/api/instances/Lumina%20Office", { config: { url: office.base, label: "Office", token, visitors: true } });
+await until(async () => (await seenBy())?.remote?.length === 2);
+c = await openOffice();
+check("switched on, a visitor sees each device on a phone too, without its address", (await guest.locator(".remote-devices .card-title").count()) === 2 && !/127\.0\.0\.1/.test(await c.innerText()), (await c.innerText()).slice(0, 200).replace(/\n/g, " | "));
+await guest.locator(".remote-devices section.inst", { hasText: "Office-UPS" }).locator(".card-title").first().click();
+check("with the curves", await until(async () => (await guest.locator(".remote-devices svg.spark path").count()) >= 2, 8000));
+check("nothing sticks out on the phone", await guest.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), String(await guest.evaluate(() => document.documentElement.scrollWidth)));
+if (process.env.SHOTS) await guest.screenshot({ path: `${process.env.SHOTS}/remote-visitor-phone.png`, fullPage: true });
+check("no browser errors for the visitor either", errors.length === 0, errors.join(" | ").slice(0, 300));
 await browser.close(); office.child.kill(); home.child.kill(); nis.close();
 process.exit(ok ? 0 : 1);
