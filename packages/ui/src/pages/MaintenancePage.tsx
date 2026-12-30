@@ -3,6 +3,7 @@ import { api, type MaintenanceWindow, type ScheduleRow, type ScheduleTarget } fr
 import { useLumina } from "../context";
 import { ask } from "../components/Dialog";
 import { HoldButton } from "../components/HoldButton";
+import { LimitList } from "../components/TimeLimit";
 import { WorthDoing } from "../components/WorthDoing";
 import { clockTime, dateTime, duration, fromLocalInput, toLocalInput } from "../format";
 
@@ -116,6 +117,8 @@ export function MaintenancePage() {
           </div>
         )}
       </section>
+
+      <LimitList />
 
       <ScheduledActions />
     </div>

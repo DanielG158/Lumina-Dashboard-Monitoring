@@ -1,3 +1,5 @@
+import { guestUid } from "./limits.js";
+
 /**
  * Which guests are off, since when, and whether anybody meant it. Kept across restarts of Lumina: a machine that crashed while
  * Lumina was being updated must still be reported, and one that has been off for months must not look like news.
@@ -81,6 +83,8 @@ export interface GuestSetup {
   leftover: string[];
   /** a CD image that is still in the drive */
   cdrom: string | null;
+  /** (VMs) tells it from another one that gets its number later */
+  uid?: string | null;
 }
 export function guestSetup(type: string | undefined, c: Record<string, unknown>): GuestSetup {
   const text = (k: string) => (c[k] === undefined || c[k] === null ? "" : String(c[k]));
@@ -90,5 +94,6 @@ export function guestSetup(type: string | undefined, c: Record<string, unknown>)
     agent: type === "qemu" ? /^(1|enabled=1)(,|$)/.test(text("agent")) || /(^|,)enabled=1(,|$)/.test(text("agent")) : null,
     leftover: Object.keys(c).filter((k) => /^unused\d+$/.test(k)).map((k) => text(k).split(",")[0]),
     cdrom: cd ? cd.split(",")[0] : null,
+    ...(type === "qemu" ? { uid: guestUid(c) } : {}),
   };
 }

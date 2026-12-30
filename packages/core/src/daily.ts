@@ -90,6 +90,16 @@ export function dayStart(day: string, tz: string | null): number {
   return t;
 }
 
+/** What the hour hand shows at a moment, in the given time zone. */
+export const hourOf = (tsMs: number, tz: string | null): number => parts(tsMs, tz).hour;
+
+/** The moment (seconds) at which a clock there shows this hour on that day. */
+export function atHour(day: string, hour: number, tz: string | null): number {
+  const t = dayStart(day, tz) + hour * 3_600_000;
+  // a day on which the clocks are changed has 23 or 25 hours
+  return Math.floor((t - (hourOf(t, tz) - hour) * 3_600_000) / 1000);
+}
+
 export function addDays(day: string, n: number): string {
   const [y, m, d] = day.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);

@@ -6,7 +6,7 @@ import { healthDot, isDown, levelDot, plainDetail, press, type Level } from "../
 import { useOverviewDetail } from "../overviewPref";
 import { orderOf, useBurnInLayout, useDisplayPrefs } from "../shuffle";
 import { forecastText, useForecasts } from "../hooks";
-import { deviceMark, deviceOf, isKnown, markWords, placeOf, quietSince, titleOf } from "../attention";
+import { deviceMark, deviceOf, isKnown, markWords, placeOf, quietSince, titleOf, guestOf } from "../attention";
 import { Ghost, SkelRows, lastDeviceCount } from "../components/Skeleton";
 import { useFitText, type Side } from "../fit";
 import { rank, useWall } from "../wall";
@@ -310,7 +310,7 @@ export function Overview() {
                 : <div className="arow"><span className="dot up" style={{ marginTop: 5 }} /><span>{old.length ? "Nothing new in the last three days." : sorted.known.length || sorted.away.length ? "Nothing new. What is open is known." : "All clear — nothing needs attention."}</span></div>)}
               {heldBack > 0 && <div className="sub">{heldBack} alert{heldBack === 1 ? " is" : "s are"} being held back by maintenance.</div>}
               {fresh.slice(0, rv.alerts).map((a) => (
-                <div key={a.id} className={`arow click ${a.severity}`} title={rv.detail ? undefined : `${placeOf(a)}${a.detail ? `: ${a.detail}` : ""}`} {...press(open(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>
+                <div key={a.id} className={`arow click ${a.severity}`} title={rv.detail ? undefined : `${placeOf(a)}${a.detail ? `: ${a.detail}` : ""}`} {...press(open(a.instanceId, guestOf(a)))}>
                   <span className={`dot ${a.severity}`} />
                   {rv.detail ? (
                     <div style={{ minWidth: 0 }}>

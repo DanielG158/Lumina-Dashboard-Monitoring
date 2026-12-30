@@ -29,13 +29,15 @@ import { MetricsRecorder, RANGES, clockOffset } from "./metrics.js";
 import { DailyStats, addDays, buildSummary, buildUptime, dayOf, dayStart } from "./daily.js";
 import { CHANNEL_TYPES, deliver } from "./notify.js";
 import { createNotifier } from "./notifier.js";
-import { createReminders } from "./email.js";
+import { createReminders, parseAddresses } from "./email.js";
 import { PushGone, ackCode, allowedEndpoint, sendPush, vapidKeys } from "./push.js";
 import { loadTls, startHttpRedirect } from "./tls.js";
 import { redactState, forViewer } from "./redact.js";
 import { sha256 } from "./crypto.js";
 import { Maintenance } from "./maintenance.js";
 import { Scheduler, nextRun } from "./scheduler.js";
+import { EVENING, LimitBody, Limits, SpanQuery, limitDates, type SeenGuest } from "./limits.js";
+import { createLetters } from "./letters.js";
 import { findDoubles, EnergySettingsSchema, MAX_CUSTOM_DAYS, RANGE_NAMES, computeEnergy, formatMoney, linkServers, listSources, loadEnergySettings, rawKwhBetween, rollupEnergy } from "./energy.js";
 import { forecastConditions, forecastStorage, type StorageForecast } from "./forecast.js";
 import { checkSetupCode, clearSetupCode, ensureSetupCode, setupCodeRequired } from "./setup-code.js";
@@ -143,7 +145,9 @@ registry.memoryOf = (id) => ({ get: (key) => store.memory.get(id, key), set: (ke
 for (const mod of [proxmox, apcupsd, ilo4, cloudflare, uptimeKuma, luminaRemote, netcheck, snmpModule, omada, tplinkRouter, iloSnmp]) registry.register(mod);
 registry.redact = redactState;
 
-const notifier = createNotifier(store, app.log, { active: () => engine.active(), blocks: (s) => gate.blocks(s), timezone: () => siteTz() });
+const notifier = createNotifier(store, app.log, { active: () => engine.active(), blocks: (s) => gate.blocks(s), timezone: () => siteTz(), told: (ch, n) => letters.told(ch, n) });
+/** Mails to the owners of VMs with a time limit, with a copy to the admins. */
+const letters = createLetters(store, app.log, (id) => registry.resend(id), (s) => new Intl.DateTimeFormat("en-GB", { timeZone: siteTz() ?? undefined, day: "numeric", month: "long", year: "numeric" }).format(s * 1000));
 const maintenance = new Maintenance(store, io);
 /** The time zone people mean when they type a time (reminders, quiet hours) without naming one: the Energy page's, else the server's. */
 const siteTz = () => store.settings.get<{ timezone?: string | null } | null>("energy", null)?.timezone || null;
@@ -188,6 +192,29 @@ const daily = new DailyStats(store, siteTz);
 const protectedSet = () => new Set(store.settings.get<string[]>("protected", []));
 registry.isProtected = (id) => protectedSet().has(id);
 
+// Time limits of VMs: suspended when their time is over, and never deleted unless an admin says so (see limits.ts).
+type SeenProxmox = { listed?: boolean; nodes?: { node: string; uptime?: number }[]; guests?: (SeenGuest & { type?: string; template?: boolean; node?: string })[] } | null;
+const limits = new Limits({
+  store,
+  guests: (id) => {
+    const s = registry.state(id), d = s?.data as SeenProxmox;
+    if (!s?.enabled || s.status !== "connected" || !d || d.listed === false) return null;
+    return { at: Math.floor((s.okAt ?? 0) / 1000), list: (d.guests ?? []).filter((g) => g.type === "qemu" && !g.template).map((g) => ({ ...g, hostUp: d.nodes?.find((n) => n.node === g.node)?.uptime ?? null })) };
+  },
+  control: (id) => registry.guestsOf(id),
+  locked: (id) => registry.isProtected(id),
+  inMaintenance: (id) => maintenance.activeFor(id) !== null,
+  tz: () => siteTz(),
+  ownMacs: () => Object.values(networkInterfaces()).flatMap((l) => (l ?? []).filter((a) => !a.internal).map((a) => a.mac)),
+  tell: (n) => gate.send(n),
+  mail: { admins: () => letters.admins(), queue: (m) => { letters.queue(m); void letters.flush(); }, drop: (id, vmid) => letters.drop(id, vmid) },
+  refresh: (id) => registry.refresh(id),
+  changed: (id) => { registry.resend(id); io.emit("alerts:changed"); },
+  close: (id, prefix) => engine.closeQuietly(id, [prefix]),
+  log: app.log,
+});
+registry.enrich = (id, moduleId, data) => (moduleId === "proxmox" ? limits.enrich(id, data) : data);
+
 // When most devices stop answering in the same moment, the likely cause is this Lumina's own network (a router restart, a
 // cable), not every device at once. Then one alert says so, and no new "unreachable" alert is raised per device until it is over.
 const SITE = "This Lumina";
@@ -224,7 +251,8 @@ registry.onPoll = (info) => {
   }
   const twins = ok && info.moduleId === "proxmox" ? twinVolumes(((info.data as { storage?: { name: string; node: string; kind: string; used: number; total: number; shared: boolean }[] } | null)?.storage) ?? []) : new Map<string, string>();
   const derived = ok && info.moduleId === "proxmox" ? forecastConditions(forecasts(), info.instanceId, settings().forecastWarnDays, twins) : [];
-  void engine.evaluate(info.instanceId, { conditions: info.conditions ? [...info.conditions, ...derived] : null, down: info.status === "disconnected" && !outage && Date.now() - startedAt >= startupGraceMs, error: info.error, unknown: info.unknown, covered: info.covered });
+  const planned = ok && info.moduleId === "proxmox" ? limits.conditions(info.instanceId, (info.data as SeenProxmox)?.guests) : { conditions: [], covered: [] };
+  void engine.evaluate(info.instanceId, { conditions: info.conditions ? [...info.conditions, ...derived, ...planned.conditions] : null, down: info.status === "disconnected" && !outage && Date.now() - startedAt >= startupGraceMs, error: info.error, unknown: info.unknown, covered: [...info.covered, ...planned.covered] });
 };
 registry.onRemoved = (id) => {
   unreachableNow.delete(id);
@@ -706,6 +734,7 @@ app.put("/api/channels/:id", { preHandler: admin }, async (req, reply) => {
   checkChannel(row.type, config);
   store.channels.update(id, { name: body.name, config, enabled: body.enabled, minSeverity: body.minSeverity, route: body.route });
   notifier.works(`channel:${id}`); // until the next message says otherwise
+  letters.retryNow();
   audit(req, "channel-edited", body.name);
   return { ok: true };
 });
@@ -725,6 +754,7 @@ app.post("/api/channels/:id/test", { preHandler: admin }, async (req, reply) => 
     await deliver(ch, { severity: "warning", resolved: false, instanceId: "lumina", title: "Test notification from Lumina", lines: [`Sent by ${req.user!.username}. If you can read this, the channel works.`] });
     store.channels.recordResult(id, null);
     notifier.works(`channel:${id}`);
+    letters.retryNow();
     return { ok: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -947,7 +977,7 @@ async function careFor() {
   // one that fails (no room, a disk that is read-only) is tried again after an hour, not every minute
   if (s.enabled && Date.now() - copyTriedAt > 3600_000 && copyDue(last, new Date(), siteTz(), Date.now() - startedAt)) { copyTriedAt = Date.now(); await copyNow().catch(() => undefined); }
   const cert = tls && !tls.generated ? { validTo: Date.parse(new X509Certificate(tls.cert).validTo) } : null;
-  aboutLumina = selfConditions({ disk: room(), copies: { settings: s, last: listCopies()[0]?.at ?? null, error: copyError }, certificate: cert, undelivered: notifier.broken() });
+  aboutLumina = selfConditions({ disk: room(), copies: { settings: s, last: listCopies()[0]?.at ?? null, error: copyError }, certificate: cert, undelivered: [...notifier.broken(), ...letters.broken()] });
   if (!outage && (aboutLumina.length || engine.forInstance(SITE).length)) await engine.evaluate(SITE, { conditions: aboutLumina, down: false, error: null });
   // only while the work gets done: devices are being asked, whatever they answer
   const polled = registry.polled(), working = !polled.length || registry.snapshot().some((i) => i.enabled && i.at !== null && Date.now() - i.at < 15 * 60_000);
@@ -1104,6 +1134,54 @@ app.delete("/api/maintenance/:id", { preHandler: admin }, async (req) => {
   audit(req, "maintenance-deleted", String(id));
   return { ok: true };
 });
+
+// ---- time limits of VMs ------------------------------------------------------------------------------------------
+
+const Vm = z.object({ id: z.string().min(1).max(64), vmid: z.coerce.number().int().min(1) });
+/** Does anybody get a message about it, or are the warnings only shown here? */
+const takesWarnings = () => (letters.admins()?.length ?? 0) > 0 || store.channels.list().some((c) => c.enabled && c.route !== "escalation" && c.minSeverity !== "critical") || store.push.list().some((d) => d.minSeverity !== "critical");
+const byWhom = (req: FastifyRequest) => ({ user: req.user!.username, ip: clientIp(req) });
+/** What a VM needs before it can have a time limit: the rights of Lumina's account there, room for its memory, and nothing in it that Proxmox cannot suspend. */
+app.get("/api/instances/:id/guests/:vmid/limit", { preHandler: admin }, async (req) => {
+  const { id, vmid } = Vm.parse(req.params);
+  const check = await limits.check(id, vmid), row = store.limits.get(id, vmid);
+  return { check, obstacle: limits.obstacle(check), protected: registry.isProtected(id), told: takesWarnings(), mail: { ready: letters.admins() !== null, admins: letters.admins() ?? [] }, limit: row ? limits.view(row) : null };
+});
+app.put("/api/instances/:id/guests/:vmid/limit", { preHandler: admin }, async (req) => {
+  const { id, vmid } = Vm.parse(req.params);
+  return limits.set(id, vmid, LimitBody.parse(req.body), byWhom(req));
+});
+app.post("/api/instances/:id/guests/:vmid/limit/suspend", { preHandler: admin }, async (req) => {
+  const { id, vmid } = Vm.parse(req.params);
+  return { limit: await limits.suspendNow(id, vmid, byWhom(req)) };
+});
+app.post("/api/instances/:id/guests/:vmid/limit/keep", { preHandler: admin }, async (req) => {
+  const { id, vmid } = Vm.parse(req.params);
+  return { limit: await limits.keep(id, vmid, byWhom(req)) };
+});
+app.post("/api/instances/:id/guests/:vmid/limit/delete", { preHandler: admin }, async (req) => {
+  const { id, vmid } = Vm.parse(req.params);
+  const { name } = z.object({ name: z.string().max(200) }).parse(req.body);
+  return limits.remove(id, vmid, name, byWhom(req));
+});
+// The mails about time limits: which e-mail channel they go through, and which admins get a copy.
+const mailState = () => { const u = letters.setup(); return { channels: letters.channels().map((c) => ({ id: c.id, name: c.name })), channel: u.channel?.id ?? null, admins: u.admins, own: letters.settings().admins !== null, ...letters.status() }; };
+app.get("/api/limit-mail", { preHandler: admin }, async () => mailState());
+app.put("/api/limit-mail", { preHandler: admin }, async (req) => {
+  const b = z.object({ channel: z.number().int().nullable(), admins: z.string().max(2000).nullable() }).parse(req.body);
+  if (b.channel !== null && !letters.channels().some((c) => c.id === b.channel)) throw Object.assign(new Error("There is no such e-mail channel"), { statusCode: 400 });
+  const admins = b.admins === null ? null : parseAddresses(b.admins, 20);
+  letters.save({ channel: b.channel, admins });
+  audit(req, "limit-mail-settings", b.channel === null ? null : String(b.channel), admins === null ? "admins: whoever the channel writes to" : `admins: ${admins.join(", ") || "nobody"}`);
+  void letters.flush();
+  return mailState();
+});
+app.post("/api/limit-mail/test", { preHandler: admin, config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
+  try { const to = await letters.example(limits.example()); audit(req, "limit-mail-example", null, `to ${to.join(", ")}`); return { ok: true, to }; }
+  catch (err) { if ((err as { statusCode?: number }).statusCode) throw err; return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+});
+/** The dates that go with "6 months, and then 30 days": worked out here, so that the page shows exactly what will happen. */
+app.get("/api/limit-dates", { preHandler: admin }, async (req) => ({ ...limitDates(Date.now(), SpanQuery.parse(req.query), siteTz()), hour: EVENING, tz: siteTz() }));
 
 // ---- scheduled actions -----------------------------------------------------------------------------------------
 
@@ -1400,6 +1478,7 @@ const rulesTimer = setInterval(() => {
     finally { ruling = false; }
   })();
 }, 10_000);
+const limitTimer = setInterval(() => void limits.tick().then(() => letters.flush()).catch((err) => app.log.error({ err }, "looking after the time limits failed")), Math.max(1, Number(process.env.LUMINA_LIMIT_SECONDS) || 20) * 1000);
 const dailyTimer = setInterval(() => {
   try { daily.flush(); } catch (err) { app.log.error({ err }, "saving the daily summary failed"); }
 }, 60_000);
@@ -1431,6 +1510,7 @@ async function shutdown() {
   clearInterval(reminderTimer);
   clearInterval(rulesTimer);
   clearInterval(dailyTimer);
+  clearInterval(limitTimer);
   clearInterval(careTimer);
   if (energyTimer) clearInterval(energyTimer);
   scheduler.stop();

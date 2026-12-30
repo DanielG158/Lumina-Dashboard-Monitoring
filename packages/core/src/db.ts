@@ -2,6 +2,7 @@ import { statSync, statfsSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { decrypt, encrypt, isEncrypted, loadKey } from "./crypto.js";
+import type { Letter } from "./email.js";
 import type { Notification } from "./notify.js";
 
 export interface InstanceRow {
@@ -51,6 +52,63 @@ export interface ScheduleRow {
   lastStatus: string | null;
   lastMessage: string | null;
   createdBy: string | null;
+}
+
+export type SpanUnit = "days" | "months" | "years";
+
+/** The time limit of one VM: when it is suspended, and what became of it. */
+export interface LimitRow {
+  instanceId: string;
+  vmid: number;
+  /** which VM it was set for: a number can be given to another one later */
+  uid: string | null;
+  name: string;
+  amount: number;
+  unit: SpanUnit;
+  graceAmount: number;
+  graceUnit: SpanUnit;
+  /** the project it is for */
+  note: string | null;
+  /** who is reminded by mail: addresses, separated by commas */
+  owner: string | null;
+  createdBy: string | null;
+  /** when it was given its time (0: warn about the end in any case) */
+  setAt: number;
+  /** when it is suspended */
+  endsAt: number;
+  /** since when it has been suspended (or off) because its time was over; null while its time runs */
+  sleptAt: number | null;
+  /** when Lumina asks whether to delete it */
+  askAt: number | null;
+  /** an admin chose to keep it: it stays suspended, and nobody is asked again */
+  kept: boolean;
+  /** started again without more time: since when, and whether it only came up with its server */
+  wokeAt: number | null;
+  wokeWithHost: boolean;
+  /** what Proxmox is doing with it right now */
+  task: { kind: "suspend" | "delete"; id: string; at: number } | null;
+  /** the last try, why it failed, or what it is waiting for */
+  triedAt: number | null;
+  error: string | null;
+  waiting: string | null;
+  /** the mails that were written about it since it got its time ("soon14", "suspended", ...) */
+  mailed: string[];
+  /** why its owner does not get them */
+  mailError: string | null;
+}
+
+/** A mail that is on its way: it stays here until the mail server has taken it. */
+export interface MailRow {
+  id: number;
+  /** the VM it is about, so that a problem with it can be shown there */
+  instanceId: string;
+  vmid: number;
+  to: string[];
+  cc: string[];
+  letter: Letter;
+  createdAt: number;
+  tries: number;
+  nextTry: number;
 }
 
 export interface EventRow {
@@ -241,6 +299,46 @@ export function openDb(path: string) {
       last_message TEXT,
       created_by   TEXT
     );
+    -- Time limits of VMs: when each is suspended, and what became of it.
+    CREATE TABLE IF NOT EXISTS guest_limits (
+      instance_id    TEXT NOT NULL,
+      vmid           INTEGER NOT NULL,
+      uid            TEXT,
+      name           TEXT NOT NULL,
+      amount         INTEGER NOT NULL,
+      unit           TEXT NOT NULL,
+      grace_amount   INTEGER NOT NULL,
+      grace_unit     TEXT NOT NULL,
+      note           TEXT,
+      created_by     TEXT,
+      set_at         INTEGER NOT NULL,
+      ends_at        INTEGER NOT NULL,
+      slept_at       INTEGER,
+      ask_at         INTEGER,
+      kept           INTEGER NOT NULL DEFAULT 0,
+      woke_at        INTEGER,
+      woke_with_host INTEGER NOT NULL DEFAULT 0,
+      task           TEXT,
+      tried_at       INTEGER,
+      error          TEXT,
+      waiting        TEXT,
+      owner          TEXT,
+      mailed         TEXT NOT NULL DEFAULT '[]',
+      mail_error     TEXT,
+      PRIMARY KEY (instance_id, vmid)
+    );
+    -- Mails about them that the mail server has not taken yet.
+    CREATE TABLE IF NOT EXISTS limit_mails (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      instance_id TEXT NOT NULL,
+      vmid        INTEGER NOT NULL,
+      send_to     TEXT NOT NULL,
+      copy_to     TEXT NOT NULL,
+      letter      TEXT NOT NULL,
+      created_at  INTEGER NOT NULL,
+      tries       INTEGER NOT NULL DEFAULT 0,
+      next_try    INTEGER NOT NULL DEFAULT 0
+    );
     -- Every internet speed test result (the speed test itself runs in the Network checks module).
     CREATE TABLE IF NOT EXISTS speed_results (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -346,6 +444,16 @@ export function openDb(path: string) {
     enabled: r.enabled === 1, lastRunTs: r.last_run_ts, lastStatus: r.last_status, lastMessage: r.last_message, createdBy: r.created_by,
   });
 
+  type RawLimit = {
+    instance_id: string; vmid: number; uid: string | null; name: string; amount: number; unit: SpanUnit; grace_amount: number; grace_unit: SpanUnit; note: string | null; created_by: string | null;
+    set_at: number; ends_at: number; slept_at: number | null; ask_at: number | null; kept: number; woke_at: number | null; woke_with_host: number; task: string | null; tried_at: number | null; error: string | null; waiting: string | null; owner: string | null; mailed: string; mail_error: string | null;
+  };
+  const toLimit = (r: RawLimit): LimitRow => ({
+    instanceId: r.instance_id, vmid: r.vmid, uid: r.uid, name: r.name, amount: r.amount, unit: r.unit, graceAmount: r.grace_amount, graceUnit: r.grace_unit, note: r.note, createdBy: r.created_by,
+    setAt: r.set_at, endsAt: r.ends_at, sleptAt: r.slept_at, askAt: r.ask_at, kept: r.kept === 1, wokeAt: r.woke_at, wokeWithHost: r.woke_with_host === 1,
+    task: r.task ? (JSON.parse(r.task) as LimitRow["task"]) : null, triedAt: r.tried_at, error: r.error, waiting: r.waiting, owner: r.owner, mailed: JSON.parse(r.mailed) as string[], mailError: r.mail_error,
+  });
+
   type RawChannel = { id: number; name: string; type: string; config: string; enabled: number; min_severity: ChannelRow["minSeverity"]; route: string | null; last_error: string | null; last_sent_at: number | null };
   const toChannel = (r: RawChannel): ChannelRow => ({
     id: r.id, name: r.name, type: r.type, config: open(r.config), enabled: r.enabled === 1, minSeverity: r.min_severity, route: r.route === "both" || r.route === "escalation" ? r.route : "normal", lastError: r.last_error, lastSentAt: r.last_sent_at,
@@ -418,15 +526,17 @@ export function openDb(path: string) {
         dropSeries(id);
         db.prepare("DELETE FROM daily_stats WHERE instance_id = ?").run(id);
         db.prepare("DELETE FROM module_memory WHERE instance_id = ?").run(id);
+        db.prepare("DELETE FROM guest_limits WHERE instance_id = ?").run(id);
+        db.prepare("DELETE FROM limit_mails WHERE instance_id = ?").run(id);
       },
-      /** Everything that refers to an instance by name follows it: history, alerts, schedules, maintenance windows, energy and speed results. */
+      /** Everything that refers to an instance by name follows it: history, alerts, schedules, time limits, maintenance windows, energy and speed results. */
       rename: (from: string, to: string) =>
         db.transaction(() => {
           db.prepare("UPDATE module_instances SET instance_id = ? WHERE instance_id = ?").run(to, from);
           dropSeries(to);
           db.prepare("UPDATE series SET instance_id = ? WHERE instance_id = ?").run(to, from);
           seriesIds.clear();
-          for (const table of ["daily_stats", "module_memory", "events", "schedules", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
+          for (const table of ["daily_stats", "module_memory", "events", "schedules", "guest_limits", "limit_mails", "energy_guest_buckets", "speed_results"]) db.prepare(`UPDATE ${table} SET instance_id = ? WHERE instance_id = ?`).run(to, from);
           for (const metric of ["watts", "power"]) db.prepare("UPDATE energy_buckets SET source_key = ? WHERE source_key = ?").run(`${metric}:${to}`, `${metric}:${from}`);
           for (const m of db.prepare("SELECT id, scope FROM maintenance").all() as { id: number; scope: string }[]) {
             const scope = JSON.parse(m.scope) as string[];
@@ -779,6 +889,37 @@ export function openDb(path: string) {
       delete: (id: number) => db.prepare("DELETE FROM schedules WHERE id = ?").run(id),
     },
 
+    limits: {
+      list: () => (db.prepare("SELECT * FROM guest_limits ORDER BY ends_at, vmid").all() as RawLimit[]).map(toLimit),
+      of: (instanceId: string) => (db.prepare("SELECT * FROM guest_limits WHERE instance_id = ? ORDER BY ends_at, vmid").all(instanceId) as RawLimit[]).map(toLimit),
+      get: (instanceId: string, vmid: number) => {
+        const r = db.prepare("SELECT * FROM guest_limits WHERE instance_id = ? AND vmid = ?").get(instanceId, vmid) as RawLimit | undefined;
+        return r && toLimit(r);
+      },
+      add: (l: LimitRow) =>
+        db.prepare(`INSERT OR REPLACE INTO guest_limits (instance_id, vmid, uid, name, amount, unit, grace_amount, grace_unit, note, created_by, set_at, ends_at, slept_at, ask_at, kept, woke_at, woke_with_host, task, tried_at, error, waiting, owner, mailed, mail_error)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(l.instanceId, l.vmid, l.uid, l.name, l.amount, l.unit, l.graceAmount, l.graceUnit, l.note, l.createdBy, l.setAt, l.endsAt, l.sleptAt, l.askAt, l.kept ? 1 : 0, l.wokeAt, l.wokeWithHost ? 1 : 0, l.task ? JSON.stringify(l.task) : null, l.triedAt, l.error, l.waiting, l.owner, JSON.stringify(l.mailed), l.mailError),
+      /** Only an entry that is still there: its device may have been removed or renamed while Proxmox was working. */
+      save: (l: LimitRow) =>
+        db.prepare(`UPDATE guest_limits SET name = ?, set_at = ?, ends_at = ?, slept_at = ?, ask_at = ?, kept = ?, woke_at = ?, woke_with_host = ?, task = ?, tried_at = ?, error = ?, waiting = ?, mailed = ? WHERE instance_id = ? AND vmid = ?`)
+          .run(l.name, l.setAt, l.endsAt, l.sleptAt, l.askAt, l.kept ? 1 : 0, l.wokeAt, l.wokeWithHost ? 1 : 0, l.task ? JSON.stringify(l.task) : null, l.triedAt, l.error, l.waiting, JSON.stringify(l.mailed), l.instanceId, l.vmid),
+      /** what became of the last mail to its owner (null: it arrived) */
+      mailResult: (instanceId: string, vmid: number, error: string | null) => db.prepare("UPDATE guest_limits SET mail_error = ? WHERE instance_id = ? AND vmid = ?").run(error, instanceId, vmid),
+      delete: (instanceId: string, vmid: number) => db.prepare("DELETE FROM guest_limits WHERE instance_id = ? AND vmid = ?").run(instanceId, vmid),
+    },
+
+    limitMails: {
+      add: (m: Pick<MailRow, "instanceId" | "vmid" | "to" | "cc" | "letter">) =>
+        db.prepare("INSERT INTO limit_mails (instance_id, vmid, send_to, copy_to, letter, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(m.instanceId, m.vmid, JSON.stringify(m.to), JSON.stringify(m.cc), JSON.stringify(m.letter), now()),
+      list: (): MailRow[] => (db.prepare("SELECT * FROM limit_mails ORDER BY id").all() as { id: number; instance_id: string; vmid: number; send_to: string; copy_to: string; letter: string; created_at: number; tries: number; next_try: number }[])
+        .map((r) => ({ id: r.id, instanceId: r.instance_id, vmid: r.vmid, to: JSON.parse(r.send_to) as string[], cc: JSON.parse(r.copy_to) as string[], letter: JSON.parse(r.letter) as Letter, createdAt: r.created_at, tries: r.tries, nextTry: r.next_try })),
+      /** what is still waiting about one VM and no longer true */
+      drop: (instanceId: string, vmid: number, reminders: boolean) => { for (const m of db.prepare("SELECT id, letter FROM limit_mails WHERE instance_id = ? AND vmid = ?").all(instanceId, vmid) as { id: number; letter: string }[]) if (!reminders || (JSON.parse(m.letter) as Letter).reminder) db.prepare("DELETE FROM limit_mails WHERE id = ?").run(m.id); },
+      later: (id: number, tries: number, nextTry: number) => db.prepare("UPDATE limit_mails SET tries = ?, next_try = ? WHERE id = ?").run(tries, nextTry, id),
+      remove: (id: number) => db.prepare("DELETE FROM limit_mails WHERE id = ?").run(id),
+    },
+
     energy: {
       upsert: (rows: { sourceKey: string; ts: number; avg: number; peak: number; min: number; samples: number }[]) => {
         const stmt = db.prepare(
@@ -841,7 +982,7 @@ function shrink(db: Database.Database, path: string) {
 }
 
 /** Everything except these: they are large, or of no use in a copy. */
-const NOT_COPIED = new Set(["samples", "metrics", "sessions"]);
+const NOT_COPIED = new Set(["samples", "metrics", "sessions", "limit_mails" /* a copy that is put back must not send old mails again */]);
 function smallCopy(from: string, to: string) {
   const out = new Database(to);
   try {

@@ -98,9 +98,9 @@ function inside(L: Lumina, i: { instanceId: string; moduleId: string }, d: Obj, 
     case "proxmox":
       for (const g of (d.guests ?? []) as Obj[]) {
         const vm = g.type === "qemu" ? "VM" : "CT", up = g.status === "running", row = String(g.vmid);
-        add(`g${g.vmid}`, { label: g.name, sub: [`${vm} ${g.vmid}`, g.node, g.template ? "template" : up ? "running" : "off", (g.ips ?? [])[0]].filter(Boolean).join(" · "), words: `${g.vmid} ${(g.ips ?? []).join(" ")} ${(g.tags ?? []).join(" ")} ${g.pool ?? ""}`, kind: g.type === "qemu" ? "Virtual machine" : "Container", dot: up ? "up" : "unknown", weight: up ? 6 : 2, row });
+        add(`g${g.vmid}`, { label: g.name, sub: [`${vm} ${g.vmid}`, g.node, g.template ? "template" : up ? "running" : g.suspended ? "suspended" : "off", (g.ips ?? [])[0]].filter(Boolean).join(" · "), words: `${g.vmid} ${(g.ips ?? []).join(" ")} ${(g.tags ?? []).join(" ")} ${g.pool ?? ""}`, kind: g.type === "qemu" ? "Virtual machine" : "Container", dot: up ? "up" : "unknown", weight: up ? 6 : 2, row });
         if (g.template) continue;
-        if (!up && operate) add(`start${g.vmid}`, { label: `Start ${g.name}`, sub: `${vm} ${g.vmid} on ${g.node}`, verb: "start", kind: "Action", icon: "bolt", weight: 5, run: () => act.start(id, { node: g.node, type: g.type, vmid: g.vmid, name: g.name }) });
+        if (!up && operate) add(`start${g.vmid}`, { label: `${g.suspended ? "Wake up" : "Start"} ${g.name}`, sub: `${vm} ${g.vmid} on ${g.node}`, verb: "start", kind: "Action", icon: "bolt", weight: 5, run: () => act.start(id, { node: g.node, type: g.type, vmid: g.vmid, name: g.name }) });
         if (up && !far && typeof g.consoleUrl === "string" && /^https?:\/\//i.test(g.consoleUrl)) add(`con${g.vmid}`, { label: `Console of ${g.name}`, sub: "opens in Proxmox", verb: "console", kind: "Action", icon: "screen", weight: 5, run: () => { window.open(g.consoleUrl, "_blank", "noopener,noreferrer"); } });
       }
       for (const s of (d.storage ?? []) as Obj[]) if (s.total) add(`s${s.node}${s.name}`, { label: s.name, sub: `${Math.round((s.used / s.total) * 100)}% of ${gb(s.total)} used · ${s.node}`, kind: "Storage", icon: "disk", row: `storage:${s.name}@${s.node}` });

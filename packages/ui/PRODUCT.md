@@ -32,7 +32,7 @@ A self-hosted, open-source dashboard built to stay on a screen all day: the Over
 
 - Pages: Overview, Devices, Alerts, Maintenance, Energy, Network, Settings, plus setup and sign-in screens.
 - Integrations: Proxmox VE (nodes, guests, storage, ZFS, backups, forecasts), HP iLO 4, apcupsd UPS, Uptime Kuma, Cloudflare tunnels/DNS, ping/TCP/DNS/web checks, SNMP, speed tests, other Lumina sites.
-- Alerts with acknowledge, maintenance windows, scheduled actions, notifications (email, Discord, Slack, Telegram, ntfy, webhook), energy cost with tariffs.
+- Alerts with acknowledge, maintenance windows, scheduled actions, time limits for VMs, notifications (email, Discord, Slack, Telegram, ntfy, webhook), energy cost with tariffs.
 - Hard constraints: the Overview fits one screen without scrolling at every size; no-login viewing stays; dark and light themes must both work; a strict Content Security Policy (no external fonts or scripts at runtime unless bundled); React 19 + Vite, plain CSS in `src/styles.css`.
 - Terminology: say "device", not "instance", in user-facing text.
 

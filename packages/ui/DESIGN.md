@@ -295,6 +295,11 @@ The status sentence at display size beside its status mark and the clock, with a
 ### Finder
 A sheet of paper over the page (Ctrl K): one input without a box, a hairline, rows of 36px (44px on touch) with the kind in mono caps at the right. The chosen row has a seal wash. Actions appear only when their verb is typed, and none that stops something.
 
+### Time limits
+- In a VM's details: the state as one line, what comes next in muted text under it, then the buttons. In the list a tag says the same in two or three words; it is amber only when somebody has to do something.
+- One step at a time: while something is missing (a role in Proxmox), the dialog shows only that, in an amber outline with a 6% tint: what is allowed and what is not (mark and word), the commands wrapped so that all of them can be read, *Copy* and *Check again*. The form comes after it.
+- Before anything is saved, the dates it leads to stand in one sentence between two rules, and under the owner's address who gets which mail. Opened again, the time stays as it is until another one is chosen.
+
 ### Plain words
 Two places speak in sentences instead of figures: *In short* on the Summary page and *Worth doing* on Maintenance.
 - *In short*: the headline of the period over a 2px rule in its status ink, then short lists in up to three columns; a line is text, a small note under it, and at most one value at the right.

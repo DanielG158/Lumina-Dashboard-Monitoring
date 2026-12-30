@@ -45,6 +45,11 @@ passwords or tokens in logs, and the right 401 or 403 on every API route for ano
 | | Going back to a file from elsewhere | Only names Lumina made itself, in its own folder |
 | Sign of life | The address holds a key | Stored encrypted; the page and the audit log show only the host |
 | Looking for new versions | Tells others about the installation | Off by default; two plain downloads without any detail; what comes back is shown as text and never run |
+| Time limits for VMs | Lumina suspends or deletes the wrong VM | Deleting needs an admin who types its name, and works only when its time and its grace period are over and it is off. Right before either, Proxmox is asked for its hardware ID, so a number that was given to another VM is left alone |
+| | Lumina's token may do more than before | View-only stays the default. The commands add one role for the VM or VMs you choose and keep what is there; deleting is a choice of its own. Whoever gets hold of such a token can stop those VMs, so give it to as few as you need |
+| | Somebody else uses it | Admins only, never through an access token; *Protect* switches it off for a device; every step is in the audit log |
+| | The project or the owner's address is seen by strangers | Signed-in people and the messages only, never visitors |
+| | Lumina sends mail to addresses somebody typed | Admins only, five for each VM. An address is checked before it is stored, so nothing else can get into the mail. Every mail is in the audit log |
 | `/api/metrics`, `/api/report` | Visitors learn more than before | The same figures as the charts and the alert list they can see; suggestions about weak points are for signed-in users only |
 
 ## Worth checking on your own installation

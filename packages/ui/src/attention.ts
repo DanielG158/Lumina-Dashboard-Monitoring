@@ -57,13 +57,16 @@ export function markWords(mark: string): string {
   return ({ connected: "Connected, no problems", critical: "Connected, with a critical problem", warning: "Connected, with a problem", degraded: "Not answering, trying again", disconnected: "Cannot be reached", disabled: "Paused", unknown: "Waiting for first data" } as Record<string, string>)[what] ?? what;
 }
 
+/** The guest an alert is about, so that a click on the alert leads to it. */
+export const guestOf = (a: ActiveAlert): string | undefined => /^(?:guest-stopped|guest-disk|backup-stale|backup-missing|limit):(\d+)(?::|$)/.exec(a.key)?.[1];
+
 /** The device it is about, which can be one behind another Lumina. */
 export const deviceOf = (a: ActiveAlert) => a.origin?.device ?? a.instanceId;
 export const placeOf = (a: ActiveAlert) => (a.origin ? `${a.origin.device}, ${a.origin.site}` : a.instanceId);
 /** The problem in its own words, without the place in front (that is shown next to it). */
 export const titleOf = (a: ActiveAlert) => a.origin?.title ?? a.title;
 /** The problem and where, as one line: for a headline. One that names a place already ("Storage backup on atlas…") needs no second. */
-export const headlineOf = (a: ActiveAlert) => (titleOf(a).toLowerCase().includes(deviceOf(a).toLowerCase()) || / on [\w.-]+/.test(titleOf(a)) ? titleOf(a) : `${titleOf(a)} on ${deviceOf(a)}`);
+export const headlineOf = (a: ActiveAlert) => (titleOf(a).endsWith("?") || titleOf(a).toLowerCase().includes(deviceOf(a).toLowerCase()) || / on [\w.-]+/.test(titleOf(a)) ? titleOf(a) : `${titleOf(a)} on ${deviceOf(a)}`);
 
 /** "4 min", "3 h", "2 days": how long something usually takes */
 export const span = (s: number) => (s < 90 ? `${Math.max(1, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172_800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86_400)} days`);

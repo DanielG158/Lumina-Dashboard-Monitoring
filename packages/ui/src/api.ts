@@ -73,6 +73,8 @@ export interface ActiveAlert {
   flapDay?: boolean;
   /** (one that keeps coming and going) not there at the moment, since this time in seconds */
   goneAt?: number | null;
+  /** a planned step (a VM that will be suspended): a note here, but sent to everyone who gets messages of this severity */
+  tell?: Severity;
   /** passed on by another Lumina: the device there, and the problem in its own words */
   origin?: { site: string; device: string; title: string; acknowledged?: boolean; goneAt?: number };
   /** how often it came up lately, and how long it usually lasted */
@@ -222,6 +224,43 @@ export interface MaintenanceWindow {
 export interface ActiveMaintenance { id: number; name: string; scope: string[]; endsAt: number; note: string | null; recurring: boolean }
 export interface UpcomingMaintenance { id: number; name: string; scope: string[]; start: number; end: number; recurring: boolean }
 export interface MaintenanceStatus { now: number; active: ActiveMaintenance[]; upcoming: UpcomingMaintenance[]; windows: MaintenanceWindow[] }
+
+export type SpanUnit = "days" | "months" | "years";
+export interface TimeSpan { amount: number; unit: SpanUnit; graceAmount: number; graceUnit: SpanUnit }
+/** The time limit of one VM, next to it in its device's data. */
+export interface LimitView extends TimeSpan {
+  /** ask: the grace period is over, and nobody has said yet whether it is deleted or kept */
+  state: "running" | "suspending" | "suspended" | "ask" | "kept" | "deleting";
+  endsAt: number;
+  sleptAt: number | null;
+  askAt: number | null;
+  /** started again after its time was over, without more of it */
+  woke: boolean;
+  /** signed-in people only: the project it is for, and who is reminded by mail */
+  note: string | null;
+  owner: string | null;
+  by: string | null;
+  /** why the last try did not work, or what it waits for */
+  problem: string | null;
+  /** why its owner does not get the mails */
+  mailProblem: string | null;
+}
+/** The mails about time limits: through which e-mail channel, and which admins get a copy. */
+export interface LimitMail { channels: { id: number; name: string }[]; channel: number | null; admins: string[]; /** entered here, instead of whoever the channel writes to */ own: boolean; waiting: number; error: string | null; /** an admin's address that the mail server does not take */ refused: string | null }
+/** What a VM needs before it can have a time limit (see the server's GuestCheck). */
+export interface LimitCheck {
+  check: {
+    vmid: number; name: string; node: string; running: boolean; suspended: boolean; blockers: string[]; rights: { suspend: boolean; store: boolean; remove: boolean };
+    room: { storage: string; need: number; free: number | null }; startsWithHost: boolean; account: string;
+    setup: { owner: string | null; one: { plain: string; remove: string }; all: { plain: string; remove: string } } | null;
+  };
+  obstacle: string | null;
+  protected: boolean;
+  /** some channel or phone takes warnings; otherwise they are only shown here */
+  told: boolean;
+  mail: { ready: boolean; admins: string[] };
+  limit: LimitView | null;
+}
 
 export interface ScheduleRow {
   id: number;
@@ -463,6 +502,16 @@ export const api = {
   createWindow: (b: unknown) => req("/maintenance", json("POST", b)),
   updateWindow: (id: number, b: unknown) => req(`/maintenance/${id}`, json("PUT", b)),
   deleteWindow: (id: number) => req(`/maintenance/${id}`, { method: "DELETE" }),
+
+  limitCheck: (id: string, vmid: number) => req<LimitCheck>(`/instances/${enc(id)}/guests/${vmid}/limit`),
+  setLimit: (id: string, vmid: number, b: (TimeSpan & { note: string | null; owner: string | null }) | { keep: true; graceAmount: number; graceUnit: SpanUnit; note: string | null; owner: string | null } | { permanent: true }) => req<{ limit: LimitView | null; woken: boolean }>(`/instances/${enc(id)}/guests/${vmid}/limit`, json("PUT", b)),
+  suspendGuest: (id: string, vmid: number) => req<{ limit: LimitView }>(`/instances/${enc(id)}/guests/${vmid}/limit/suspend`, { method: "POST" }),
+  keepGuest: (id: string, vmid: number) => req<{ limit: LimitView }>(`/instances/${enc(id)}/guests/${vmid}/limit/keep`, { method: "POST" }),
+  deleteGuest: (id: string, vmid: number, name: string) => req<{ done: boolean }>(`/instances/${enc(id)}/guests/${vmid}/limit/delete`, json("POST", { name })),
+  limitDates: (b: TimeSpan, over?: number) => req<{ endsAt: number; askAt: number; hour: number; tz: string | null }>(`/limit-dates?amount=${b.amount}&unit=${b.unit}&graceAmount=${b.graceAmount}&graceUnit=${b.graceUnit}${over ? `&over=${over}` : ""}`),
+  limitMail: () => req<LimitMail>("/limit-mail"),
+  saveLimitMail: (b: { channel: number | null; admins: string | null }) => req<LimitMail>("/limit-mail", json("PUT", b)),
+  limitMailExample: () => req<{ ok: boolean; error?: string; to?: string[] }>("/limit-mail/test", { method: "POST" }),
 
   schedules: () => req<ScheduleRow[]>("/schedules"),
   scheduleTargets: () => req<ScheduleTarget[]>("/schedule-targets"),

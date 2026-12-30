@@ -49,7 +49,8 @@ export function buildReport(o: ReportInput): Report {
   // one that came and went, or got worse step by step, is one line with the time it was there altogether
   const seen = new Map<string, { title: string; place: string; severity: string; times: number; seconds: number; lastEnd: number; key: string; instanceId: string; ended: boolean }>();
   for (const e of o.store.events.between(o.startS, endS)) {
-    if (e.severity === "info") continue;
+    // "keep or delete it?" was answered: a decision, not a problem that was fixed
+    if (e.severity === "info" || /(^|:)limit:\d+:ask$/.test(e.key)) continue;
     const k = `${e.instanceId}\u0000${e.key}`, a = Math.max(e.ts, o.startS), b = Math.min(e.resolvedTs ?? nowS, endS);
     const p = seen.get(k) ?? { title: e.title, place: e.instanceId, severity: e.severity, times: 0, seconds: 0, lastEnd: 0, key: e.key, instanceId: e.instanceId, ended: true };
     if (a - p.lastEnd > 1 || !p.times) p.times++;

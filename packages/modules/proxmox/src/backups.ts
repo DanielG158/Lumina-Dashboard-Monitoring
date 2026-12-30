@@ -7,7 +7,7 @@ type Get = <T>(path: string) => Promise<T>;
 type Perms = Record<string, Record<string, number>>;
 
 /** The privileges on one path: its own entry when it has one, otherwise what the nearest parent passes down. */
-function has(perms: Perms, path: string, priv: string): boolean {
+export function has(perms: Perms, path: string, priv: string): boolean {
   if (perms[path]) return priv in perms[path];
   for (let p = path; p !== "/"; ) {
     p = p.slice(0, p.lastIndexOf("/")) || "/";

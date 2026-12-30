@@ -12,6 +12,7 @@ const PAGES: Record<string, [string, string[]]> = {
   instances: ["Devices", [
     "Each card is one thing Lumina watches. Open a card for the details.",
     "Pause stops checking a device and takes it out of the health status. Protect switches off every stop, restart and delete action for it.",
+    "A VM can have a time limit: open it on its Proxmox card. When its time is over it is suspended with everything in it kept, and after a grace period Lumina asks whether to delete it.",
   ]],
   alerts: ["Alerts", [
     "Acknowledge says you know about a problem: daily reminders skip it and it stays listed.",
@@ -22,7 +23,7 @@ const PAGES: Record<string, [string, string[]]> = {
   summary: ["Summary", ["First the period in plain words: what is still open, what came up and was fixed, electricity, backups and room on the disks. The same text can be sent every week or month (Settings, Notifications).", "For every reading of every device (each temperature sensor, fan, power supply, voltage, link and response time): its lowest and highest with the time, and its average, for today, yesterday, 7 or 30 days, or any day. Also how many problems each device raised and how many checks failed."]],
   energy: ["Energy", ["Usage is measured from the UPS or the server's power readings. Prices and settings (admins) sets the tariff and calibrates against your meter."]],
   network: ["Network", ["Checks ping, ports, DNS, web pages and internet speed. SNMP devices add traffic per link."]],
-  maintenance: ["Maintenance", ["Worth doing lists things that are not wrong now but will cost something one day, with the reason and what to do. Hide what does not apply; only signed-in people see it.", "While maintenance is on, alerts are recorded but nobody is notified. Scheduled actions run a snapshot, backup or power action at a set time."]],
+  maintenance: ["Maintenance", ["Worth doing lists things that are not wrong now but will cost something one day, with the reason and what to do. Hide what does not apply; only signed-in people see it.", "While maintenance is on, alerts are recorded but nobody is notified. Scheduled actions run a snapshot, backup or power action at a set time.", "Time limits for VMs suspend a server when its project is over. Its owner and the admins are reminded by mail before, more time wakes it up, and nothing is deleted unless an admin types its name."]],
   settings: ["Settings", ["Accounts, notifications (with quiet hours, escalation and the report), HTTPS, access tokens and backups. Lumina itself shows how Lumina is doing, and can call a service that notices when it is off. Two-step sign-in is optional and is switched on under My account."]],
   audit: ["Audit log", ["Who did what, and from which address."]],
 };

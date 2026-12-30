@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Rise, type CountTrend } from "./Trend";
 import { api } from "../api";
 import { useConfirmed } from "./useConfirmed";
@@ -11,6 +11,7 @@ import { Section } from "./Section";
 import { forecastText, useForecasts } from "../hooks";
 import { ExpandSearch } from "./ExpandSearch";
 import { ask, Modal } from "./Dialog";
+import { LimitBlock, LimitDialog, LimitTag, confirmWake, isAsleep, limitActions, type LimitActions, type LimitGuest } from "./TimeLimit";
 
 interface NodeDetails {
   version: string | null; kernel: string | null; cpuModel: string | null; cpus: number | null; sockets: number | null;
@@ -28,7 +29,7 @@ interface PveNode {
   details?: NodeDetails;
 }
 interface PveGuestBackup { lastBackup: number | null; backupCount: number; backupCovered: boolean; backupExcluded: boolean; backupKnown?: "files" | "history" | null }
-interface PveGuest extends Partial<PveGuestBackup> {
+interface PveGuest extends Partial<PveGuestBackup>, Pick<LimitGuest, "suspended" | "limit" | "may"> {
   vmid: number; name: string; type: "qemu" | "lxc"; status: string; node: string; cpu: number; mem: number; maxmem: number;
   maxdisk: number; uptime: number; template: boolean;
   /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
@@ -101,6 +102,8 @@ interface GuestTableProps {
   onDialog: (kind: "snapshot" | "backup", g: PveGuest) => void;
   /** admins: leave a guest out of the backup warnings, or watch it again */
   onNeedsBackup?: (g: PveGuest, needed: boolean) => void;
+  /** admins: give a VM a time limit, suspend it, keep it or delete it */
+  limit?: LimitActions;
 }
 
 function backupCell(g: PveGuest, maxAgeDays: number) {
@@ -115,7 +118,7 @@ function backupCell(g: PveGuest, maxAgeDays: number) {
   return g.backupCovered ? <span className="warn" style={{ color: "var(--warn)" }}>none found</span> : <span className="sub">not in a job</span>;
 }
 
-function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog, onNeedsBackup }: GuestTableProps) {
+function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOperate, locked, crashed, waiting, onAction, onDialog, onNeedsBackup, limit }: GuestTableProps) {
   const running = guests.filter((g) => g.status === "running").length;
   const unprotected = guests.filter((g) => !g.template && !g.backupExcluded && !g.backupCovered && !g.lastBackup).length;
   const [q, setQ] = useState("");
@@ -123,8 +126,10 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
   const toggle = (vmid: number) => setOpen((o) => { const n = new Set(o); if (n.has(vmid)) n.delete(vmid); else n.add(vmid); return n; });
   const cols = 9 + (manyNodes ? 1 : 0) + (canOperate ? 1 : 0);
   const stale = (g: PveGuest) => !g.template && !g.backupExcluded && maxAgeDays > 0 && g.backupKnown !== null && (g.lastBackup ? (Date.now() / 1000 - g.lastBackup) / 86400 > maxAgeDays : !!g.backupCovered);
+  /** somebody has to say what becomes of it */
+  const undecided = (g: PveGuest) => g.limit?.state === "ask" || g.limit?.state === "deleting";
   // problems first: stopped by itself, then old or missing backups, then the rest by host and number
-  const score = (g: PveGuest) => (crashed.has(String(g.vmid)) && g.status !== "running" ? 0 : stale(g) ? 1 : 2);
+  const score = (g: PveGuest) => (crashed.has(String(g.vmid)) && g.status !== "running" ? 0 : undecided(g) || stale(g) ? 1 : 2);
   const wanted = q.trim().toLowerCase();
   // Guests that have been off for days are folded away: they are off on purpose, and dozens of them push everything else down the page.
   // One that is searched for, or that a link points at, is always shown.
@@ -132,7 +137,10 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
   const [all, setAll] = useState(() => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } });
   const showAll = (on: boolean) => { setAll(on); try { localStorage.setItem(KEY, on ? "1" : "0"); } catch { /* not remembered */ } };
   const linked = location.hash.split("/")[3];
-  const resting = (g: PveGuest) => g.status !== "running" && !crashed.has(String(g.vmid)) && !waiting(g.vmid) && typeof g.offSince === "number" && Date.now() / 1000 - g.offSince > 2 * 86400;
+  // an alert about its time limit leads here: what can be done about it is in its details
+  const wantsAnswer = guests.some((g) => String(g.vmid) === linked && g.limit);
+  useEffect(() => { if (wantsAnswer) setOpen((o) => new Set(o).add(Number(linked))); }, [linked, wantsAnswer]);
+  const resting = (g: PveGuest) => g.status !== "running" && !crashed.has(String(g.vmid)) && !waiting(g.vmid) && !undecided(g) && typeof g.offSince === "number" && Date.now() / 1000 - g.offSince > 2 * 86400;
   const folded = guests.filter((g) => resting(g) && String(g.vmid) !== linked).length;
   const fold = folded > 3 && !all && !wanted;
   const sorted = guests
@@ -161,12 +169,13 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
             return (
               <Fragment key={`${g.node}-${g.vmid}`}>
               <tr data-row={g.vmid} className={more ? "is-open" : undefined}>
-                <td><span className={`dot ${up ? "running" : crashed.has(String(g.vmid)) ? "stopped" : "idle"}`} title={up ? "running" : crashed.has(String(g.vmid)) ? `${g.status}, by itself` : g.status} /></td>
+                <td><span className={`dot ${up ? "running" : crashed.has(String(g.vmid)) ? "stopped" : "idle"}`} title={up ? "running" : g.suspended ? "suspended" : crashed.has(String(g.vmid)) ? `${g.status}, by itself` : g.status} /></td>
                 <td className="g-id" data-label="ID">{g.vmid}</td>
                 <td className="guest-cell">
                   <button type="button" className="guest-name" aria-expanded={more} title={more ? "Hide details" : "Addresses, filesystems and snapshots"} onClick={() => toggle(g.vmid)}>{g.name}</button>
                   {snaps.length > 0 && <span className={`tag${oldSnap ? " warn" : ""}`} style={{ marginLeft: 6 }} title={oldSnap ? `The oldest is ${age(oldest!)}: old snapshots keep growing and slow the disk down` : snaps.map((x) => x.name).join(", ")}>{snaps.length} snapshot{snaps.length === 1 ? "" : "s"}</span>}
                   {g.template && <span className="tag" style={{ marginLeft: 6 }}>template</span>}
+                  <LimitTag g={g} />
                   {g.ha && <span className="tag" style={{ marginLeft: 6 }}>HA</span>}
                   {g.pool && <span className="tag" style={{ marginLeft: 6 }}>pool: {g.pool}</span>}
                   {g.tags.map((t) => <span className="tag" key={t} style={{ marginLeft: 6 }}>{t}</span>)}
@@ -193,12 +202,13 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
                 {canOperate && <td className="g-do">
                   <div className="actions">
                     {waiting(g.vmid) && <span className="sub" role="status">{waiting(g.vmid)}…</span>}
-                    {!g.template && !up && <button className="btn sm" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("start", g)}>{busy("start") ? "…" : "Start"}</button>}
+                    {!g.template && !up && <button className="btn sm" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("start", g)}>{busy("start") ? "…" : g.suspended ? "Wake up" : "Start"}</button>}
                     {!g.template && up && !locked && <button className="btn sm" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("reboot", g)}>{busy("reboot") ? "…" : "Reboot"}</button>}
                     {!g.template && up && !locked && <button className="btn sm danger" disabled={!!pending || !!waiting(g.vmid)} onClick={() => onAction("stop", g)}>{busy("stop") ? "…" : "Stop"}</button>}
                     {!g.template && up && g.consoleUrl && /^https?:\/\//i.test(g.consoleUrl) && <a className="btn sm" href={g.consoleUrl} target="_blank" rel="noopener noreferrer" title="Open the console in Proxmox (you sign in there)">Console</a>}
-                    {!g.template && <button className="btn sm" disabled={!!pending} title="Take a snapshot" onClick={() => onDialog("snapshot", g)}>Snapshot</button>}
-                    {!g.template && <button className="btn sm" disabled={!!pending} title="Back up now" onClick={() => onDialog("backup", g)}>Backup</button>}
+                    {/* Proxmox does neither of these to a suspended VM */}
+                    {!g.template && !g.suspended && <button className="btn sm" disabled={!!pending} title="Take a snapshot" onClick={() => onDialog("snapshot", g)}>Snapshot</button>}
+                    {!g.template && !g.suspended && <button className="btn sm" disabled={!!pending} title="Back up now" onClick={() => onDialog("backup", g)}>Backup</button>}
                   </div>
                 </td>}
               </tr>
@@ -241,6 +251,7 @@ function GuestTable({ id, manyNodes, title, guests, pending, maxAgeDays, canOper
                           </div>
                         ) : <div className="sub">{up ? "Measured after the first minute" : "Not running"}</div>}
                       </div>
+                      {g.type === "qemu" && !g.template && (g.limit || limit) && <LimitBlock g={g} act={limit ?? null} busy={!!pending || !!waiting(g.vmid)} />}
                       {onNeedsBackup && !g.template && (
                         <div>
                           <div className="cap">Backup warnings</div>
@@ -466,6 +477,7 @@ export function ProxmoxCard(props: CardProps) {
   const [pending, setPending] = useState<string | null>(null);
   const forecasts = useForecasts();
   const [dialog, setDialog] = useState<{ kind: "snapshot" | "backup"; guest: PveGuest } | null>(null);
+  const [timing, setTiming] = useState<{ guest: LimitGuest; forDeleting?: boolean } | null>(null);
   const sid = (name: string) => `proxmox:${instance.instanceId}:${name}`;
 
   /** Leave one guest out of the backup warnings, or watch it again: the list of IDs in this device's settings. */
@@ -500,13 +512,19 @@ export function ProxmoxCard(props: CardProps) {
     }
   }
 
+  const runs = (vmid: number) => (d: unknown) => ((d as ProxmoxData | null)?.guests ?? []).some((x) => x.vmid === vmid && x.status === "running");
+  const limitDo = limitActions(instance.instanceId, notify, (guest, forDeleting) => setTiming({ guest, forDeleting }), track.expect);
+  const wakes = (g: LimitGuest) => track.expect(String(g.vmid), { doing: "waking up", success: `${g.name} is running again`, done: runs(g.vmid) }, 1800);
+
   async function run(op: "start" | "stop" | "reboot", g: PveGuest) {
     const verb = op === "stop" ? "Stop" : "Reboot";
+    if (op === "start" && isAsleep(g) && !(await confirmWake(g))) return;
     if (op !== "start" && !(await confirmTyped(`${verb} ${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid}) on ${g.node}?`, g.name, `${verb} guest`,
       <span>It has been running for {span(g.uptime)}. {op === "stop" ? "Stopping cuts it off without shutting its system down, and it stays off until someone starts it." : "It is unavailable while it restarts."}</span>))) return;
     setPending(`${g.vmid}:${op}`);
     try {
       await api.action(instance.instanceId, op, { node: g.node, type: g.type, vmid: g.vmid });
+      if (op === "start" && g.suspended) { notify(`${g.name} is waking up`); wakes(g); return; }
       notify(`${op} sent to ${g.name}`);
       const find = (d: unknown) => ((d as ProxmoxData | null)?.guests ?? []).find((x) => x.vmid === g.vmid && x.node === g.node);
       track.expect(String(g.vmid), {
@@ -560,7 +578,7 @@ export function ProxmoxCard(props: CardProps) {
             : <>Backup warnings are off for this Proxmox.<button className="btn sm" disabled={pending === "backup-warnings"} onClick={() => void backupWarnings(true)}>Turn on</button></>}
         </div>
       )}
-      {vms.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} onNeedsBackup={can.admin ? (g, needed) => void needsBackup(g, needed) : undefined} />}
+      {vms.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("vms")} title="Virtual machines" guests={vms} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} onNeedsBackup={can.admin ? (g, needed) => void needsBackup(g, needed) : undefined} limit={can.admin ? limitDo : undefined} />}
       {cts.length > 0 && <GuestTable manyNodes={data.nodes.length > 1} id={sid("cts")} title="Containers" guests={cts} pending={pending} maxAgeDays={data.backupPolicy?.maxAgeDays ?? 0} canOperate={can.operate} locked={instance.protected === true || isStale(instance)} crashed={crashed} waiting={(v) => track.waiting(String(v))} onAction={run} onDialog={(kind, guest) => setDialog({ kind, guest })} onNeedsBackup={can.admin ? (g, needed) => void needsBackup(g, needed) : undefined} />}
 
       {data.storage.length > 0 && (
@@ -748,6 +766,7 @@ export function ProxmoxCard(props: CardProps) {
           </table>
         </Section>
       )}
+      {timing && <LimitDialog instanceId={instance.instanceId} guest={timing.guest} forDeleting={timing.forDeleting} onClose={() => setTiming(null)} onDone={(msg, woken) => { const g = timing.guest; setTiming(null); notify(msg); if (woken) wakes(g); }} onRemove={limitDo.remove} />}
       {dialog && (
         <GuestDialog
           instanceId={instance.instanceId}

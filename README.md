@@ -34,6 +34,7 @@ The homelab in the pictures does not exist. To look around in it yourself: clone
 - **Wall display.** The Overview fits one screen with no scrolling at any size. **TV mode** has a layout of its own that can be read from across the room: a headline, five figures, what needs attention, and every device with its state in words. What is new leads; a problem that has been open for days stays in one line, so it does not hide the next one. The screen stays awake, and things move every 15 seconds to prevent burn-in. If the connection to Lumina drops, the screen greys out and says so instead of showing old numbers.
 - **More than one server.** Two or more Proxmox hosts or iLOs each get their own row on the Overview (load per node, power per server, the node named on every stopped guest and storage volume). On the Devices page, closed devices sit side by side as tiles (name, status line and alerts) and an opened one takes the full width; a search box, filter chips and Collapse/Expand all appear once you have four or more.
 - **Proxmox.** Nodes, VMs and containers, storage, disks, backup jobs, tasks. Start, stop, reboot, **Snapshot**, **Back up now** and a **Console** link for each guest. A panel per host shows processor, memory (what programs use apart from the ZFS cache), swap, disks with their SMART health, the running kernel, waiting updates, a restart needed for a new kernel and when the web certificate runs out. Click a guest for its addresses, filesystems, snapshots and traffic. Warns when a guest has no recent backup, and forecasts when a storage volume will fill up. Shows **ZFS pools** like `zpool status` (health, disks with error counts, scrub and resilver progress) and alerts when a pool is degraded, faulted or resilvering.
+- **Time limits for VMs.** Give the server of a project six months: it is suspended when they are over, with everything in it kept, and after a grace period you are asked whether to delete it. The owner and the admins are reminded by mail before that, and nothing is deleted by itself.
 - **HPE iLO 4 and iLO 5.** Power, temperatures, fans (with 24-hour charts), power supplies, RAID volumes and drives (including "rebuilding"), memory, logs, and power on/off buttons. **Drive health behind a hardware RAID controller**: hours powered on, bad sectors and unrecoverable errors of every drive. An iLO 5 reports the unrecoverable errors itself; the rest is read over SSH with a key that can only run one read-only script. Older ProLiants can be read over SNMP instead.
 - **Network monitoring.** Ping, TCP, DNS and web checks with a history strip that shows when each one was down and how often it answered (24 hours to 30 days), latency charts, traffic over time for every link of pfSense, OPNsense, OpenWrt and managed switches (SNMP), and an optional internet speed test.
 - **An app on your phone.** A layout of its own with the pages at the bottom. Add Lumina to the home screen and get alerts straight from it, without another app or account.
@@ -90,6 +91,7 @@ Use a dedicated, least-privilege account or token for Lumina on every device, ne
    - **View only:** role `PVEAuditor`. Proxmox does not show backup files to this role, so Lumina reads the age of each guest's backup from the job history instead.
    - **View and start/stop/reboot/snapshot:** `PVEAuditor` plus `PVEVMAdmin`.
    - **Also "Back up now":** the role also needs `Datastore.AllocateSpace` and `VM.Backup` (the built-in `PVEVMAdmin` and `PVEDatastoreUser` roles together cover it).
+   - **Time limits for VMs:** nothing to prepare. When you give a VM a time limit, Lumina shows which rights are missing and the commands that add them, for that VM or for all of them.
    - Guest addresses and filesystems come from the QEMU guest agent, which needs `VM.GuestAgent.Audit` (Proxmox 9) or `VM.Monitor` (older versions); `PVEVMAdmin` covers both. Without it, a guest's addresses and filesystems are simply not shown.
 4. In Lumina: **Add → Proxmox VE**. Host URL `https://<proxmox-ip>:8006`, the Token ID and the Secret.
 5. Proxmox uses a self-signed certificate by default. Leave **Verify TLS certificate** off and press **Detect** next to *Certificate fingerprint* to pin it. Lumina then talks only to that exact certificate, and says so when it changes.
@@ -283,7 +285,7 @@ Lumina tries to tell you about each problem once, and only when it is one:
 
 - **Anyone** who can reach the page can view it, with sensitive details (serial numbers, addresses, logs) hidden. You can turn this off under Settings → General, and everyone then has to sign in.
 - **Operators** sign in to start, stop, reboot, snapshot and back up guests, use the iLO power buttons, refresh, mute alerts and start maintenance. Make one under Settings → Users.
-- **Admins** also add, edit and remove instances, manage users, notifications, settings, tokens, backups, and see the audit log.
+- **Admins** also give VMs a time limit and decide whether to delete them afterwards, add, edit and remove instances, manage users, notifications, settings, tokens, backups, and see the audit log.
 
 If you lose the admin password, run `sudo -u lumina LUMINA_DATA=/var/lib/lumina node /opt/lumina/scripts/reset-password.mjs admin`.
 
@@ -291,6 +293,7 @@ If you lose the admin password, run `sudo -u lumina LUMINA_DATA=/var/lib/lumina 
 
 - **Maintenance windows** (Maintenance tab): during a window alerts for the chosen instances are recorded but not sent, and anything still broken afterwards is reported then. Shutting down an iLO server from Lumina opens a 30-minute window automatically.
 - **Scheduled actions**: snapshot, backup, start, stop or reboot a guest, or power on/shut down an iLO server, once or on a repeat. Hard resets cannot be scheduled.
+- **Time limits for VMs** (admins; in a VM's details on its Proxmox card, or on the Maintenance tab): so many days, months or years, or permanent. Enter the owner's e-mail address, and the owner and the admins are reminded 14, 3 and 1 days before; answering the mail is enough to ask for more time. Then the VM is suspended to disk at 20:00, like a PC that hibernates: it is switched off, and carries on where it was when it is started again. After the grace period Lumina asks whether to keep or delete it. More time wakes it up. Lumina's token needs a higher role in Proxmox for this; the dialog shows the commands. More in the [documentation](docs/DOCUMENTATION.md#time-limits-for-vms).
 
 ## Electricity cost
 

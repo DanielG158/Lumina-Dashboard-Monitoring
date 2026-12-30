@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 /** Open dialogs, oldest first: only the newest one answers Escape. */
@@ -35,11 +36,13 @@ export function Modal({ label, onClose, children, className = "", role = "dialog
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return (
+  // It belongs to the window, not to the card it was opened from: inside a page, the bars at the top and bottom would lie over it.
+  return createPortal(
     // Closing needs the press to start on the backdrop, so dragging a text selection out of the box does not close it.
     <div className={`overlay ${className}`} onMouseDown={(e) => { if (e.target === e.currentTarget) close.current(); }}>
       <div ref={ref} className="modal-box" role={role} aria-modal="true" aria-label={label}>{children}</div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

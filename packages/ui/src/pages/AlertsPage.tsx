@@ -4,7 +4,7 @@ import { useLumina } from "../context";
 import { ago, every } from "../summaries";
 import { ask } from "../components/Dialog";
 import { Section } from "../components/Section";
-import { habitOf, isKnown, isOld, placeOf, quietSince, sortOut, span, standingOf, titleOf } from "../attention";
+import { habitOf, isKnown, isOld, placeOf, quietSince, sortOut, span, standingOf, titleOf, guestOf } from "../attention";
 import { jumpTo } from "../jump";
 import { humanKey, plainDetail, press } from "../status";
 
@@ -72,7 +72,7 @@ export function AlertsPage() {
               {L.can.operate && <td className="a-pick"><input type="checkbox" aria-label={`Select ${a.title}`} checked={picked.includes(a.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id)))} /></td>}
               <td className="a-mark"><span className={`dot ${a.severity}`} title={a.severity} /><span className="sr-only">{a.severity}</span></td>
               <td className="a-what" style={{ whiteSpace: "normal" }}><b>{titleOf(a)}</b>{tags(a)}{a.detail && <div className="sub" title={a.detail}>{plainDetail(a.detail)}</div>}{habitOf(a) && <div className="sub habit">{habitOf(a)}</div>}</td>
-              <td className="a-where" data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, a.key.startsWith("guest-stopped:") ? a.key.slice("guest-stopped:".length) : undefined))}>{placeOf(a)}</span></td>
+              <td className="a-where" data-label="Where"><span className="link" {...press(() => L.show(a.instanceId, guestOf(a)))}>{placeOf(a)}</span></td>
               <td className="a-since sub" data-label="Since">{ago(a.since * 1000)}</td>
               {L.can.operate && <td className="a-do"><div className="actions">
                 {a.acknowledged

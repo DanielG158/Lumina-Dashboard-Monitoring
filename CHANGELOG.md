@@ -2,6 +2,25 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.39.0 — 2026-12-31
+
+**Time limits for VMs**
+- An admin can give a VM a time limit in days, months or years, for example six months for the development server of a project. "Permanent" means never suspended, and that is how every VM starts. Open the VM on its Proxmox card, or use *Time limits for VMs* on the Maintenance page.
+- When its time is over, the VM is suspended in the evening: its memory is written to disk and it is switched off. Everything in it carries on where it was when it is started again. When Proxmox cannot suspend it, it keeps running and you are told why; it is never switched off instead.
+- Reminders come 14, 3 and 1 days before, on every channel that takes warnings. The dialog says so when nobody would get them.
+- **By mail to the owner, with a copy to the admins.** Enter the owner's address with the time limit. The owner gets a mail when it is set, before the VM is suspended, when it is, and before it can be deleted. Answering is enough to ask an admin for more time. The mails go through an e-mail channel, also one that is set to critical alerts only. Who the admins are, and an example to look at, is under the list on the Maintenance page.
+- After a grace period (30 days unless you choose another) Lumina asks whether to keep or delete the VM. Nothing is deleted without an admin typing its name.
+- A VM that is started again without more time gets seven days. One that only came up with its server goes back to sleep the same evening.
+- Lumina's token in Proxmox needs a higher role than view-only for this. Lumina shows what is missing, and the commands that add it: for one VM or for all of them, with or without deleting.
+
+**Proxmox**
+- A suspended VM is shown as suspended, and its button says "Wake up".
+- A backup job that failed only because some of its VMs are suspended no longer raises an alert. Proxmox does not back up a suspended VM and calls the whole job failed.
+
+**Also**
+- A tall dialog no longer disappears under the bar at the top, or at the bottom of a phone.
+- A click on an alert about a guest's disk or its backup leads to that guest.
+
 ## 1.38.0 — 2026-12-28
 
 **Everything of another Lumina, here**

@@ -53,6 +53,11 @@ export interface AlertCondition {
   same?: { ids: string[]; weight: number };
   /** Set by a device that passes on the alerts of others (another Lumina): the device there, and the problem in its own words. */
   origin?: AlertOrigin;
+  /**
+   * A planned step that nobody should miss (a VM that is about to be suspended): shown as what it is, usually a note, but sent to
+   * everyone who gets messages of this severity.
+   */
+  tell?: AlertSeverity;
 }
 
 export interface AlertOrigin {
@@ -86,6 +91,51 @@ export interface DeviceHistory {
   series: (device: string, keys: string[], range: string) => Promise<{ range: string; since: number; series: Record<string, [number, number, number, number][]> }>;
 }
 
+/** What it takes to suspend, wake or delete one guest, and what is in the way. */
+export interface GuestCheck {
+  vmid: number;
+  name: string;
+  node: string;
+  /** the same for as long as it is the same guest: its number can be given to another one later (null: not known) */
+  uid: string | null;
+  running: boolean;
+  /** its memory is on disk and it is switched off; it carries on where it was when it is started */
+  suspended: boolean;
+  /** why it cannot be suspended the way it is set up now, in words */
+  blockers: string[];
+  /** what Lumina may do with it: suspend and wake it, write its memory to that storage, delete it */
+  rights: { suspend: boolean; store: boolean; remove: boolean };
+  /** where its memory is written: the room that is set aside there, and what is free (bytes) */
+  room: { storage: string; need: number; free: number | null };
+  /** it comes back by itself when its server restarts */
+  startsWithHost: boolean;
+  /** the hardware addresses of its network cards: so Lumina can tell the VM it runs in itself */
+  macs: string[];
+  /** the account Lumina uses there */
+  account: string;
+  /**
+   * What to run on the server to give it the missing rights, for this guest or for all of them, without or with deleting (empty: it
+   * cannot be worked out). `owner`: the user the token belongs to, when nobody could say what that one may do. Null: nothing is missing.
+   */
+  setup: { owner: string | null; one: { plain: string; remove: string }; all: { plain: string; remove: string } } | null;
+}
+
+/** Guests that Lumina can put to sleep when their time is over. Whether it should is decided by the core (time limits, Protect, maintenance). */
+export interface GuestControl {
+  check: (vmid: number) => Promise<GuestCheck>;
+  /** These start something and answer with the number of the task. `uid` is the guest that is meant: another one with its number is left alone. */
+  suspend: (vmid: number, uid: string | null) => Promise<string>;
+  wake: (vmid: number, uid: string | null) => Promise<string>;
+  remove: (vmid: number, uid: string | null) => Promise<string>;
+  /** how a task ended; null while it is still running */
+  outcome: (task: string) => Promise<{ ok: boolean; said: string } | null>;
+}
+
+/** It cannot be done right now, but later: a backup of the guest is running, or it was switched off a moment ago. */
+export class GuestBusy extends Error {}
+/** The number belongs to another guest than the one that was meant. */
+export class OtherGuest extends Error {}
+
 export interface ModuleInstance {
   poll: () => Promise<unknown>;
   status: () => Promise<ModuleStatus>;
@@ -101,6 +151,8 @@ export interface ModuleInstance {
   readings?: (data: any) => Reading[];
   /** Devices behind this one that keep their own history (another Lumina): asks for it there. Read-only. */
   history?: DeviceHistory;
+  /** Guests that can be suspended when their time limit is over. */
+  guests?: GuestControl;
   dispose?: () => Promise<void>;
 }
 

@@ -75,7 +75,7 @@ Refresh rates: default and the lowest an admin may choose. Each instance can ove
 
 **Proxmox.** Reads nodes, guests, storage, disks with SMART health, network, backup jobs, recent tasks, cluster log, HA and pools; each
 endpoint is read separately so a missing permission only hides that section. Actions: start, stop, reboot, **snapshot** and **back up now** for each VM and container (not templates). Snapshot asks for an optional name (otherwise `lumina-<date>-<time>`) and description; for VMs the running memory is not included. Back up now asks for a backup-capable storage (shown with its usage and free space, with a warning at 90% full) and a mode: snapshot (no downtime, the default), suspend or stop. Backups use zstd compression. Progress and results appear under Recent tasks, and a failed backup raises an alert. Proxmox's own error text is shown when something is refused (for example a duplicate snapshot name). The token needs a
-role on `/` for the user and, if privilege separation is on, for the token too.
+role on `/` for the user and, if privilege separation is on, for the token too. A VM can also be given a time limit, see [Time limits for VMs](#time-limits-for-vms).
 
 **iLO 4.** The iLO web server drops overlapping connections, so all requests go through one queue with retries. Slow data (drives,
 CPUs, DIMMs, NICs, firmware, logs) loads in the background and is cached, so the live poll stays quick. Actions: Power on, Shut down
@@ -132,9 +132,9 @@ A place that refuses (wrong address, wrong password, a webhook that was deleted)
 
 **Drives and RAID on iLO 4.** Redfish gives each drive's model, size, temperature and a health word, and only says "Warning" for a volume that is rebuilding. Every two minutes Lumina also reads the iLO's own web page data (`/json/health_drives` and `/json/health_phy_drives`) with one login session that is reused and closed when the instance stops. From it come: each drive's state (OK, Rebuilding, Failed, Predicted to fail), what it is used as (a named RAID volume, Unassigned, Spare), the drives of each volume, the drive a rebuild is writing onto, and drives Redfish did not list. Alerts name the bay, model, size and serial, the volume a failed drive belongs to and what to do; a drive being rebuilt onto is not reported as broken; a drive that appears while Lumina is running is marked "new" for a day (an info alert). If the pages cannot be read (iLO 5, or the web login is refused) the Redfish view is shown as before and the pages are not tried again for an hour. The web data has no rebuild percentage; the **iLO (SNMP)** module shows one ("recovering, 37% done") when SNMP is enabled on the iLO.
 
-**Safety around stopping things.** Lumina never stops, restarts or powers off anything by itself; only a signed-in operator or admin pressing a button, or a schedule an admin created, can. Three guards sit on top of that:
+**Safety around stopping things.** Lumina never stops, restarts or powers off anything by itself; only a signed-in operator or admin pressing a button, a schedule an admin created, or the time limit an admin gave a VM, can. It never deletes a guest unless an admin types its name. Three guards sit on top of that:
 - *Type the name.* Stop and reboot of a guest, and shutdown, hard reset and force-off of a server, ask you to type the machine's name first.
-- *Protect.* An admin can press **Protect** on any card. Every action marked dangerous (stop, reboot, shutdown, hard reset, force-off, deleting Cloudflare records) is then refused for that instance: the buttons disappear, the API answers 403, and a schedule fails with the reason. It follows a rename and is written to the audit log.
+- *Protect.* An admin can press **Protect** on any card. Every action marked dangerous (stop, reboot, shutdown, hard reset, force-off, suspending or deleting a VM whose time is over, deleting Cloudflare records) is then refused for that instance: the buttons disappear, the API answers 403, and a schedule fails with the reason. It follows a rename and is written to the audit log.
 - *No late runs.* A scheduled stop, reboot or shutdown that is more than 2 minutes late is skipped (see Scheduled actions).
 
 **One alert when the network goes.** When at least three devices and at least half of all enabled ones stop answering at the same time, Lumina raises a single critical alert ("N of M devices stopped answering at once") on the pseudo-instance "Lumina" and raises no further per-device "unreachable" alerts until it is over; devices that are still down afterwards are then reported by name. The one or two devices that failed before the pattern was clear keep their own alert.
@@ -173,6 +173,43 @@ the reminders back. An acknowledgement ends by itself when the problem is fixed.
 **Maintenance windows** (Maintenance tab). While a window covers an instance (or everything), its alerts are still recorded and shown, marked "in maintenance", but **nobody is notified**. When a window ends, anything still wrong is reported a few minutes later ("still active after maintenance"), also a device that is still off, so nothing is lost; a problem that comes and goes entirely inside a window sends nothing. Operators can start a window now (15 min to a custom length) and end it early. Admins can schedule one-off or repeating (daily or weekly) windows. Ending a repeating window early skips only that occurrence. Repeating windows repeat every 24 hours or 7 days from their first start, so a daylight-saving change would shift them by an hour. Shutting down, or hard-resetting, a server from its iLO card opens a 30-minute window for that device by itself.
 
 **Scheduled actions** (Maintenance tab, admins). Run an action at a time or on a repeat: snapshot, backup, start, stop or reboot a VM or container, or iLO power on or a graceful shutdown. Hard resets cannot be scheduled. Each run is recorded (result, or Proxmox's reason for failing), written to the audit log as "scheduler", and a failure sends a notification. A harmless run (snapshot, backup, start, power on) that is more than 30 minutes late (1 hour for one-offs), for example because Lumina was restarting, is skipped, not made up later. An action that stops or restarts something (stop, reboot, shutdown) gets only 2 minutes: if Lumina was restarting at that moment it is skipped, written to the audit log as "scheduled-action-skipped" and a warning is sent, so a shutdown can never happen unexpectedly after a restart or an update. Every scheduled stop, reboot or shutdown also sends a warning notification as it starts.
+
+### Time limits for VMs
+
+For servers that are only needed for a while, such as the development server of a project (admins; in a VM's details on its Proxmox card, or under *Time limits for VMs* on the Maintenance tab).
+
+1. **Its time.** So many days, months or years, or *permanent* (never suspended, which is how every VM starts). Reminders come 14, 3 and 1 days before the end, at 09:00: a note on the Alerts page that is also sent to every channel and phone that takes warnings, and a mail to the VM's owner and the admins (see *Mails* below). When nobody would get them, the dialog says so. The project and the owner's address are optional; visitors see neither. When you open the dialog again, the time stays as it is unless you choose another.
+2. **Suspended.** At 20:00 on its last day (in the time zone chosen on the Energy page, otherwise the server's) the VM is suspended to disk, which Proxmox calls *Hibernate*: its memory is written to a storage and it is switched off. When it is started again, in Lumina or in Proxmox, it carries on where it was. Several VMs on one evening are done one after the other.
+3. **Grace period.** 30 days unless you choose another. On the morning after it ends Lumina asks: *Keep* (it stays suspended and nobody is asked again), *Give it more time*, or *Delete…*. Until somebody answers, nothing happens.
+4. **Deleted.** Only by an admin who types the VM's name, only after its time and its grace period are over, and only while it is off. Its disks, snapshots and saved memory go, and Proxmox takes it out of backup jobs. Backup files stay, and so do disks that Proxmox no longer lists for it.
+
+*Give it more time* wakes a sleeping VM. *Suspend now* ends its time early.
+
+**Mails.** With the address of its owner (up to five) next to the time limit, the owner gets a mail when the limit is set or changed, 14, 3 and 1 days before the end, when the VM is suspended, when it was started again without more time, three days before the grace period ends, when it may be deleted, and when it was kept or deleted. The admins get a copy of all of these except what an admin has just done. For a VM without an owner they get the reminders themselves, and they alone are told when a VM could not be suspended. Answers go to the admins, so an owner only has to answer to ask for more time.
+
+The mails go out through an e-mail channel (Settings, Notifications), whatever its lowest severity is, and also during quiet hours. The admins are the people that channel writes to, unless others are entered under the list on the Maintenance page; *Send an example* there shows them what an owner gets. Somebody who would get the same alert by mail gets one mail about it, not two. A mail the mail server does not take waits for up to three days, and is thrown away when it is no longer true. When it refuses an owner's address, an alert says so. Each mail is in the audit log.
+
+**When it is started again without more time**, it gets seven days, people are told, and then it is suspended again. When it only came up because its server was restarted (*Start at boot*), it goes back to sleep the same evening, and the grace period goes on as before.
+
+**When it cannot be suspended**, it keeps running and an alert says why. It is never switched off instead. While a backup of it runs, or during a maintenance window, Lumina tries again every ten minutes until midnight and then on the next evening; what Proxmox refused is tried again on the next evening. A failed attempt can leave the VM locked in Proxmox; then the alert gives the command that unlocks it (`qm unlock <number>`). If Lumina was not running when the time ended, the VM gets one more day, with a warning, so nothing happens that nobody expected.
+
+**What cannot have a time limit:** VMs with a passed-through PCI card or a shared folder (virtiofs), with encrypted memory (SEV, TDX) or under high availability, because Proxmox cannot suspend them; containers, because Proxmox calls suspending those experimental; and the VM that Lumina itself runs in, because nothing would be left to wake it up.
+
+**Room.** Proxmox sets aside twice the VM's memory and 500 MB, on the storage named in the VM's settings (*VM State storage*), else on a shared storage that holds one of its disks, else on a local one. With less room than that Lumina does not try: a storage that runs full stops every other VM on it.
+
+**Good to know.** Proxmox does not back up, snapshot or move a suspended VM. A backup job that includes one ends with an error for it; Lumina raises no alert when that is the only reason. Wake it up before you move it to another server. A VM that slept for months wakes up with the clock it had then: check that it was set right, and restart its time service if it was not. Its network connections are gone; most programs cope, some clusters and licences do not.
+
+**What Lumina's token needs.** View-only is not enough. The dialog shows what is missing and the commands for the Proxmox server, for this VM only or for every VM, and with or without deleting:
+
+| For | Privileges | On |
+|---|---|---|
+| Suspending and waking | `VM.PowerMgmt`, `VM.Config.Disk` | `/vms/<number>` or `/vms` |
+| Its memory | `Datastore.AllocateSpace` | `/storage/<name>` or `/storage` |
+| Deleting, optional | `VM.Allocate` | `/vms/<number>` or `/vms` |
+
+The commands add a role of their own (`LuminaTimeLimit`, or `LuminaTimeLimitDelete` with deleting; a few characters are added when the token may do other things there already). In Proxmox a role on a deeper path takes the place of what comes from above, so the role also holds what the token may do there already: nothing is lost. A token never has more rights than its user, so the user gets the role too when it lacks them. `VM.PowerMgmt` also allows starting and stopping. To take it back: `pveum acl delete /vms/104 --roles LuminaTimeLimit --tokens 'user@pam!name' --users 'user@pam'`, and the same for the storage.
+
+A VM is recognised by its hardware ID (SMBIOS UUID). When its number is given to another VM, that one is left alone: the limit is dropped and people are told. The same happens an hour after a VM disappeared from Proxmox. Every step is in the audit log; those Lumina does by itself are under *time limit*.
 
 **Backup age.** The Proxmox card has a "Last backup" column read from your backup storages (cached 10 minutes). The Overview shows a "Backups fresh" tile. Two settings per Proxmox instance: the age that counts as stale (default 8 days, 0 turns it off) and guest IDs that need no backups. A warning is raised for a guest whose newest backup is older than the limit, or that is in a backup job but has no backup file. Guests not in any job are shown as "not in a job" and do not raise alerts. Admins can switch the whole check off or on with the button above the guest list (it sets the age to 0 or back to 8); the open stale/missing-backup alerts of that server are closed without a "fixed" message for each, and failed backup jobs are still reported.
 
@@ -299,7 +336,7 @@ Storage: the table `series` has one row per reading with its device and name, `s
 |---|---|
 | **Anyone** (no login) | View the dashboard, history and alerts, with sensitive details removed |
 | **Operator** | Start, stop, reboot, snapshot and back up guests; iLO power buttons; refresh now; mute alerts; start and end maintenance; view scheduled actions; change own password |
-| **Admin** | Everything: add, edit, pause, reorder and remove instances; Cloudflare hostnames; users; notification channels; settings; electricity prices; maintenance schedules and scheduled actions; HTTPS and certificates; backup and restore; audit log |
+| **Admin** | Everything: time limits for VMs, and deleting them afterwards; add, edit, pause, reorder and remove instances; Cloudflare hostnames; users; notification channels; settings; electricity prices; maintenance schedules and scheduled actions; HTTPS and certificates; backup and restore; audit log |
 
 - **Guessing passwords.** Ten wrong ones from one address, or for one name from one address, close the sign-in for that address for ten minutes. Behind a tunnel or a reverse proxy everybody arrives from the proxy's address; Lumina then keeps people apart by the address the proxy names (`CF-Connecting-IP`, `X-Forwarded-For`), with a limit for all of them together. Set `LUMINA_TRUST_PROXY=1` when only your proxy can reach Lumina: the audit log then shows the real addresses.
 - **Public viewing** can be switched off (Settings, General); then every page needs a sign-in. Recommended if Lumina is reachable from the internet.
@@ -321,7 +358,7 @@ Storage: the table `series` has one row per reading with its device and name, `s
 | **Devices** | One card per module instance, collapsed to a single summary line. Open a card for full detail and history. Buttons (by role): refresh, pause/resume, move, edit, remove. Admins add devices here |
 | **Alerts** | Open problems (worst first), known ones, notes, what comes up most often, muted alerts, history |
 | **Energy** | kWh and cost for today, yesterday, 7 and 30 days and the billing cycle, a bar chart, where the power goes, a typical day, and (admins) all the price settings |
-| **Maintenance** | Start or schedule maintenance windows; scheduled actions |
+| **Maintenance** | Start or schedule maintenance windows; time limits for VMs; scheduled actions |
 | **Settings** | General (public viewing, timeout, alert confirmation, history length), Server and HTTPS, Notifications, Users, Backup and restore, My account |
 | **Audit log** | Admin only |
 
@@ -467,6 +504,8 @@ State-changing requests must be same-origin JSON.
 | `POST /api/maintenance/start`, `/api/maintenance/:id/end` | op | Start now, end early |
 | `POST /api/maintenance`, `PUT`/`DELETE /api/maintenance/:id` | admin | Scheduled windows |
 | `GET /api/schedules`; `GET /api/schedule-targets`; `POST /api/schedules`, `PUT`/`DELETE /api/schedules/:id`, `POST .../enabled`, `POST .../run-now` | op (read); admin | Scheduled actions |
+| `GET`/`PUT /api/instances/:id/guests/:vmid/limit`, `POST .../suspend`, `.../keep`, `.../delete` (with its name); `GET /api/limit-dates` | admin | Time limit of a VM: what it needs, set, end early, keep, delete |
+| `GET`/`PUT /api/limit-mail`, `POST /api/limit-mail/test` | admin | Mails about time limits: the channel, the admins who get a copy, an example |
 | `GET /api/energy?range=` | anon | kWh and cost for a period |
 | `GET`/`PUT /api/energy/settings`, `POST /api/energy/preview`, `POST /api/energy/calibrate` | admin | Prices, preview, meter calibration |
 | `GET /api/forecast` | anon | Storage forecasts |
@@ -498,6 +537,8 @@ Realtime: Socket.io on the same address sends `snapshot`, `module:update`, `aler
 | **APCUPS: connection refused** on a different subnet | A firewall rejected it; allow Lumina's IP to the UPS host on TCP 3551. On the UPS host set `NETSERVER on` and `NISIP` to an address the dashboard can reach. If `NISIP` is its own IP, give that host a DHCP reservation |
 | **Uptime Kuma: "wrong version number"** | The URL says `https://` but the port is plain HTTP; use `http://` |
 | **Proxmox card shows "no permissions"** or NaN | Give the token's user a role at `/` with Propagate, and the token too if privilege separation is on |
+| **The owner of a VM gets no mails** | There has to be an e-mail channel (Settings, Notifications); *Send an example* on the Maintenance page shows whether it works. An address that was refused is named at the VM and in an alert |
+| **A VM was not suspended when its time was over** | Its details and the alert say why: a backup was running, too little room for its memory, a missing right, or the device is protected in Lumina. "Is locked (suspending)" means an earlier attempt failed: `qm unlock <number>` on its server |
 | **Proxmox: 401** | Token ID must be `user@realm!tokenname` and the secret current |
 | **iLO: "socket hang up"** | iLO 4 drops overlapping connections; Lumina queues and retries. If it persists, raise the refresh interval |
 | Browser warns about the certificate | Expected with the automatic certificate. Accept once, upload your own, or use a tunnel |
@@ -517,6 +558,7 @@ The tests live in `tests/` and run with `pnpm test` (everything, needs Chromium)
 - **history.test.mjs:** the compact chart storage, converting the old one, days by the local clock. **selfcare.test.mjs, selfcare-ui.test.mjs:** nightly copies and going back to one, own alerts, sign of life, new versions, Prometheus.
 - **report.test.mjs, report-ui.test.mjs:** every suggestion with and without its cause, hiding them, the wording and timing of the report, what visitors see.
 - **features.test.mjs:** maintenance windows, scheduled actions, backup freshness, storage forecast, and the energy engine (tariffs, gap filling, billing cycles, calibration, custom date ranges).
+- **limits.test.mjs, limits-api.test.mjs, limits-ui.test.mjs:** time limits for VMs. The dates, where Proxmox writes the memory, and the commands for the server, run against Proxmox's own rules for roles and paths; then the whole life of a VM with a clock that is turned by hand (warnings, suspending, waiting, failing, waking, a restarted server, a number that belongs to another VM, asking, deleting); the mails to owners and admins, with a mail server that refuses an address, says "not now" or is down; who may do what, the messages, also through a second Lumina; and the pages in a real browser, on a desktop and a phone.
 - **guest-cost.test.mjs:** how the server's electricity is split between guests, with hand-calculated answers.
 - **security.test.mjs:** setup code, a permission matrix over every API route, cross-site posts, injection payloads, size limits, error leakage, headers, redaction over HTTP and WebSocket, an XSS payload rendered in a real browser, file permissions, no secrets in logs.
 - **cloudflare.test.mjs, cloudflare-ui.test.mjs:** the Cloudflare module against a fake API and local HTTPS servers (certificate dates, HTTP errors, refused connections, reconnect counting, DNS actions, dynamic DNS, missing permissions, redaction), and its card in a real browser as a viewer and as an admin.
@@ -526,9 +568,9 @@ The tests live in `tests/` and run with `pnpm test` (everything, needs Chromium)
 - **tv-ui.test.mjs:** the wall display at eight screen sizes with old and new problems, a power cut and forty devices; the same mark for a device on every page; the search that ends at the row itself.
 - **features-ui.test.mjs, snapshot-backup-ui.test.mjs:** the Energy, Maintenance, Overview and Proxmox pages in a real browser, including TV mode fitting at 1920x1080 and 1366x768 with nothing cut off.
 
-Modules were exercised against fake devices speaking their real protocols (including every iLO power command and its safety checks), and the Proxmox, apcupsd, iLO and Uptime Kuma modules have run against real hardware.
+Modules were exercised against fake devices speaking their real protocols (including every iLO power command and its safety checks), and the Proxmox, apcupsd, iLO and Uptime Kuma modules have run against real hardware. Time limits for VMs (suspending, waking, being started again, deleting) have run on a real Proxmox VE 9.3, with a VM made for it.
 
-**Not tested:** the Docker image, the Cloudflare module's DNS, traffic, dynamic DNS and Access parts against a real account, iLO power commands and Proxmox start/stop/snapshot/backup buttons against real devices (deliberately), and scheduled actions against real devices.
+**Not tested:** the commands that give Lumina's token its role on a real Proxmox (they were checked against its source, versions 7 to 9), the Docker image, the Cloudflare module's DNS, traffic, dynamic DNS and Access parts against a real account, iLO power commands and Proxmox start/stop/snapshot/backup buttons against real devices (deliberately), and scheduled actions against real devices.
 
 ## 13. Not done yet
 

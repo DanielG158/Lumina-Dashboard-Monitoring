@@ -1,6 +1,6 @@
 import type { Server } from "socket.io";
 import type { FastifyBaseLogger as Logger } from "fastify";
-import type { AlertCondition, DeviceHistory, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
+import type { AlertCondition, DeviceHistory, GuestControl, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
 
 export interface InstanceOptions {
   intervalMs?: number | null;
@@ -91,6 +91,8 @@ export class ModuleRegistry {
   isProtected: (instanceId: string) => boolean = () => false;
   /** Set by the core: where an instance keeps what it must remember across restarts. */
   memoryOf: (instanceId: string) => ModuleMemory | undefined = () => undefined;
+  /** Set by the core: puts what Lumina itself knows (the time limits of VMs) next to what a device said. */
+  enrich: (instanceId: string, moduleId: string, data: unknown) => unknown = (_id, _module, data) => data;
   onPoll: (info: PollInfo) => void = () => undefined;
   onRemoved: (instanceId: string) => void = () => undefined;
 
@@ -211,7 +213,7 @@ export class ModuleRegistry {
     let metrics: Record<string, number> = {};
     let readings: Reading[] = [];
     try {
-      entry.lastData = await entry.instance.poll();
+      entry.lastData = this.enrich(entry.instanceId, entry.moduleId, await entry.instance.poll());
       entry.lastStatus = await entry.instance.status();
       entry.lastError = null;
       entry.failures = 0;
@@ -365,6 +367,19 @@ export class ModuleRegistry {
     });
     void this.tick(entry);
     return result;
+  }
+
+  /** What Lumina itself knows about this device has changed: open pages get it now, without asking the device. */
+  resend(instanceId: string) {
+    const entry = this.running.get(instanceId), meta = this.meta.get(instanceId);
+    if (!entry || !meta || entry.lastData === null) return;
+    entry.lastData = this.enrich(instanceId, entry.moduleId, entry.lastData);
+    this.broadcast(this.stateOf(meta, entry));
+  }
+
+  /** The guests on this device that can be suspended, woken and deleted (Protect and the time limits are the core's to look at). */
+  guestsOf(instanceId: string): GuestControl | null {
+    return this.running.get(instanceId)?.instance.guests ?? null;
   }
 
   /** Where the history of the devices behind this one is asked for (another Lumina keeps its own). */

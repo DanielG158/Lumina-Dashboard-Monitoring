@@ -114,7 +114,7 @@ function proxmox(i: InstanceState, d: Obj, store: Store, nowS: number): Advice[]
     items: leftover.flatMap((g) => (g.setup.leftover as string[]).map((v) => ({ ...guest(g, v), id: `${g.vmid}/${v}` }))),
   });
 
-  const long = guests.filter((g) => g.status !== "running" && g.offSince && nowS - g.offSince > 90 * DAY);
+  const long = guests.filter((g) => g.status !== "running" && g.offSince && nowS - g.offSince > 90 * DAY && !g.limit); // one with a time limit is asked about anyway
   add("unused", {
     weight: 1, title: `${count(long.length, "guest has", "guests have")} been off for more than three months`,
     why: `${long.length === 1 ? "It still takes" : "They still take"} disk space, and ${long.length === 1 ? "misses" : "miss"} every update in the meantime.`, how: "Keep a last backup and remove what is no longer needed.",

@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { Agent, request } from "node:https";
 import { countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, pinnedAgent, riseRev, twinVolumes, type AlertCondition, type CountTrend } from "@lumina/sdk";
-import { backupHistory, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
+import { backupHistory, has, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
 import { guestSetup, type GuestSetup, CRASH_NEWS_S, STOP_NEWS_S, trackGuests, type GuestBook } from "./guests.js";
+import { NEED, failedGuests, guestControl, onlyAsleep } from "./limits.js";
 
 const ConfigSchema = z.object({
   host: z.string().url(),
@@ -169,6 +170,7 @@ function client(cfg: Config) {
   return {
     post: <T>(path: string, body: Record<string, unknown>) => call<T>("POST", path, body),
     get: <T>(path: string) => call<T>("GET", path),
+    del: <T>(path: string) => call<T>("DELETE", path),
     nodes: () => call<PveNode[]>("GET", "/nodes"),
     power: (node: string, type: "qemu" | "lxc", vmid: number, op: "start" | "stop" | "reboot") =>
       call<string>("POST", `/nodes/${node}/${type}/${vmid}/status/${op}`),
@@ -368,7 +370,7 @@ export default defineModule<Config>({
   description: "Nodes, VMs and containers via the Proxmox REST API",
   fields: [
     { key: "host", label: "Host URL", type: "text", required: true, placeholder: "https://pve.local:8006" },
-    { key: "tokenId", label: "API token ID", type: "text", required: true, placeholder: "user@pam!tokenname" },
+    { key: "tokenId", label: "API token ID", type: "text", required: true, placeholder: "user@pam!tokenname", help: "The role PVEAuditor is enough to look. The buttons and the time limits for VMs need a higher role; when you set a time limit, Lumina shows what is missing and the commands that add it." },
     { key: "tokenSecret", label: "API token secret", type: "password", required: true },
     { key: "verifyTls", label: "Verify TLS certificate", type: "boolean", default: false, help: "Leave off for self-signed certificates — and pin the certificate below instead" },
     { key: "backupMaxAgeDays", label: "Warn when a guest's last backup is older than (days)", type: "number", default: 8, help: "0 turns the backup-age warning off. A weekly job needs at least 8." },
@@ -483,8 +485,13 @@ export default defineModule<Config>({
     let guestBook = ctx.memory?.get<GuestBook>("guests") ?? null;
     /** guests Lumina itself was asked to stop or reboot just now: that is not "it stopped by itself" */
     const meant = new Map<number, number>();
+    // writing a lot of memory to a slow storage can take an hour or more
+    const control = guestControl(pve, config.tokenId, { expect: (vmid) => { meant.set(vmid, Date.now() + 2 * 3600_000); }, forget: (vmid) => { meant.delete(vmid); } }, () => { cache.delete("perms"); });
+    /** backup jobs that failed only because some of their guests are suspended, by task: a finished job never changes */
+    const asleepJobs = new Map<string, boolean>();
 
     return {
+      guests: control,
       async poll() {
         const warnings: string[] = [];
         // A missing permission on one endpoint must not blank the whole card.
@@ -558,13 +565,24 @@ export default defineModule<Config>({
         );
 
         const guests = resources.filter((r) => r.type === "qemu" || r.type === "lxc");
+        // Proxmox renews who is running only every ten seconds or so, but knows at once that a VM was suspended: that one is off.
+        for (const g of guests) if (g.lock === "suspended" && g.status === "running") Object.assign(g, { status: "stopped", uptime: 0, cpu: 0, mem: 0 });
         refreshDetails(guests);
+        // Proxmox does not back up a suspended VM, and calls the whole job failed for it. The log says whether that was all.
+        const lately = tasks.filter((t) => t.type === "vzdump" && t.endtime && t.endtime > Date.now() / 1000 - 86400 && t.status !== "OK" && !t.status?.startsWith("WARNINGS"));
+        for (const t of lately.filter((x) => !asleepJobs.has(x.upid)).slice(0, 5)) {
+          const log = await pve.get<{ t?: string }[]>(`/nodes/${encodeURIComponent(t.node)}/tasks/${encodeURIComponent(t.upid)}/log?limit=50000`).catch(() => null);
+          asleepJobs.set(t.upid, log ? onlyAsleep(failedGuests(log.map((l) => String(l.t ?? "")))) : false);
+        }
+        for (const u of asleepJobs.keys()) if (!lately.some((t) => t.upid === u)) asleepJobs.delete(u);
         const nowMs = Date.now();
         if (listed) {
           for (const [vmid, at] of meant) if (nowMs - at > 15 * 60_000) meant.delete(vmid);
           const t = trackGuests(guestBook, guests, tasks, new Set(meant.keys()), Math.floor(nowMs / 1000), Object.fromEntries(nodes.filter((n) => typeof n.uptime === "number" && n.uptime > 0).map((n) => [n.node, n.uptime as number])));
           guestBook = t.book;
           if (t.changed) ctx.memory?.set("guests", guestBook);
+          // it sleeps, as it was meant to: from now on a stop is news again
+          for (const g of guests) if (g.lock === "suspended") meant.delete(g.vmid as number);
         }
         for (const g of guests) {
           const k = `${g.node}/${g.vmid}`;
@@ -711,6 +729,10 @@ export default defineModule<Config>({
             fs: details.get(`${g.node}/${g.vmid}`)?.fs ?? null,
             snapshots: details.get(`${g.node}/${g.vmid}`)?.snaps ?? null,
             setup: details.get(`${g.node}/${g.vmid}`)?.cfg ?? null,
+            /** its memory is on disk: it is off, and carries on where it was when it is started */
+            suspended: g.lock === "suspended",
+            /** what the token may do with this VM, for its time limit (null: not known) */
+            may: g.type === "qemu" && perms ? { suspend: NEED.suspend.every((p) => has(perms, `/vms/${g.vmid}`, p)), remove: NEED.remove.every((p) => has(perms, `/vms/${g.vmid}`, p)) } : null,
             uptime: g.uptime ?? 0,
             /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
             offSince: guestBook?.[g.vmid as number]?.off ?? null,
@@ -791,6 +813,8 @@ export default defineModule<Config>({
               status: t.endtime ? (t.status ?? "") : "running",
               start: t.starttime,
               end: t.endtime ?? null,
+              /** (a failed backup job) the only guests it could not back up are suspended */
+              ...(asleepJobs.get(t.upid) ? { asleep: true } : {}),
             })),
           log: clusterLog
             .sort((a, b) => b.time - a.time)
@@ -900,7 +924,8 @@ export default defineModule<Config>({
           if (g.template || g.status === "running" || !g.offSeen || typeof g.offSince !== "number") continue;
           const key = `guest-stopped:${g.vmid}`, offFor = Date.now() / 1000 - g.offSince, who = `${g.name} (${g.type === "qemu" ? "VM" : "CT"} ${g.vmid})`;
           // after a while it is no longer news, only a guest that is off: the alert ends, without anyone being told it was fixed
-          if (offFor > (g.offBy ? STOP_NEWS_S : CRASH_NEWS_S)) covered.push(key);
+          if (offFor > (g.offBy || g.suspended ? STOP_NEWS_S : CRASH_NEWS_S)) covered.push(key);
+          else if (g.suspended) out.push({ key, severity: "info", title: `${who} was suspended`, detail: `${g.offBy ? `Suspended on purpose by ${g.offBy}` : "Suspended on purpose"}, on ${g.node}. Its memory is on disk, and it carries on where it was when it is started` });
           else if (g.offBy) out.push({ key, severity: "info", title: `${who} was stopped`, detail: `Stopped on purpose by ${g.offBy}, on ${g.node}` });
           else if (g.offBoot) out.push({ key, severity: "warning", title: `${who} did not start again`, detail: `It ran before ${g.node} was restarted and has not come back.${g.setup && !g.setup.onboot ? " It is not set to start with the server." : ""}` });
           else out.push({ key, severity: "warning", title: `${who} stopped`, detail: `On ${g.node}. It was running, and Proxmox has no record of anyone stopping it: it shut down from inside, or crashed` });
@@ -945,6 +970,7 @@ export default defineModule<Config>({
         const dayAgo = Date.now() / 1000 - 86400;
         for (const t of d.tasks ?? []) {
           if (t.type !== "vzdump" || !t.end || t.end < dayAgo || t.status === "OK" || t.status === "running") continue;
+          if (t.asleep) { covered.push(`backup:${t.node}:${t.start}`); continue; }
           out.push({ key: `backup:${t.node}:${t.start}`, severity: t.status.startsWith("WARNINGS") ? "warning" : "critical", title: "Backup did not finish cleanly", detail: `${t.id ?? "job"} on ${t.node}: ${t.status}` });
         }
         const unknown: string[] = [...notKnown];

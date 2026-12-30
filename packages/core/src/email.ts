@@ -97,12 +97,58 @@ export function renderEmail(n: Notification, link?: string): Mail {
 
 const list = (s: string | undefined) => (s ?? "").split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
 
-export async function sendEmail(c: Record<string, string>, n: Notification): Promise<void> {
+/**
+ * The addresses in what somebody typed, separated by commas, semicolons or spaces: each once, in the order they were typed. Throws when
+ * one of them cannot be an address, so that a slip is seen by whoever makes it and not weeks later.
+ */
+export function parseAddresses(s: string | null | undefined, most = 10): string[] {
+  const out: string[] = [];
+  for (const a of list(s ?? undefined)) {
+    if (a.length > 254 || !/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:".]+$/.test(a)) throw Object.assign(new Error(`"${a.slice(0, 60)}" is not an e-mail address`), { statusCode: 400 });
+    if (!out.some((x) => x.toLowerCase() === a.toLowerCase())) out.push(a);
+  }
+  if (out.length > most) throw Object.assign(new Error(`That is more than ${most} addresses. Use the address of a group instead`), { statusCode: 400 });
+  return out;
+}
+
+/** A mail to people instead of a list of problems: what happens to a server, when, and what they can do. */
+export interface Letter {
+  subject: string;
+  heading: string;
+  /** one paragraph each */
+  body: string[];
+  /** what it is about, as a small table */
+  facts: [string, string][];
+  tone: Severity;
+  /** for people who can do something about it in Lumina */
+  link?: boolean;
+  /** why somebody gets it, at the bottom */
+  why: string;
+  /** it says what will happen: a later mail about the same server makes it worthless */
+  reminder?: boolean;
+  /** it is written to the owner of the server (not only to the admins) */
+  toOwner?: boolean;
+}
+
+export function renderLetter(l: Letter, o: { link?: string; late?: string } = {}): Mail {
+  const url = l.link ? o.link : undefined, facts = l.facts.filter(([, v]) => v);
+  const text = [l.heading, "", ...l.body.flatMap((p) => [p, ""]), ...(o.late ? [o.late, ""] : []), ...facts.map(([k, v]) => `${k}: ${v}`), ...(url ? ["", `Open Lumina: ${url}`] : []), "", "-- ", l.why].join("\n");
+  const html = `<!doctype html><html><body style="margin:0;background:#f3f4f6;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif">`
+    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">`
+    + `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #d1d5db;text-align:left">`
+    + `<tr><td style="border-top:4px solid ${COLOR[l.tone]};padding:20px 20px 4px;color:#111827;font-size:20px;line-height:1.3">${esc(l.heading)}</td></tr>`
+    + `<tr><td style="padding:4px 20px 12px">${[...l.body, ...(o.late ? [o.late] : [])].map((p) => `<p style="margin:12px 0;font-size:15px;line-height:1.5;color:#111827">${esc(p)}</p>`).join("")}</td></tr>`
+    + (facts.length ? `<tr><td style="padding:0 20px 16px"><table role="presentation" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;width:100%">${facts.map(([k, v]) => `<tr><td style="padding:7px 16px 0 0;font-size:13px;color:#6b7280;white-space:nowrap;vertical-align:top">${esc(k)}</td><td style="padding:7px 0 0;font-size:13px;color:#111827;width:100%">${esc(v)}</td></tr>`).join("")}</table></td></tr>` : "")
+    + `<tr><td style="padding:12px 20px;border-top:1px solid #e5e7eb;font-size:12px;line-height:1.5;color:#6b7280">${url ? `<a href="${esc(url)}" style="color:#2563eb">Open Lumina</a> &middot; ` : ""}${esc(l.why)}</td></tr>`
+    + `</table></td></tr></table></body></html>`;
+  return { subject: `[Lumina] ${l.subject}`.replace(/[\r\n]+/g, " "), text, html };
+}
+
+/** The connection to the mail server of an e-mail channel. */
+function connect(c: Record<string, string>) {
   const security = (c.security || "starttls").toLowerCase();
   if (!["starttls", "tls", "none"].includes(security)) throw new Error(`Security must be starttls, tls or none (not "${c.security}")`);
-  const to = list(c.to);
-  if (!to.length) throw new Error("No recipient address");
-  const transport = nodemailer.createTransport({
+  return nodemailer.createTransport({
     host: c.host,
     port: Number(c.port) || (security === "tls" ? 465 : security === "none" ? 25 : 587),
     secure: security === "tls",
@@ -114,6 +160,24 @@ export async function sendEmail(c: Record<string, string>, n: Notification): Pro
     greetingTimeout: 10_000,
     socketTimeout: 20_000,
   });
+}
+
+/** Sends one letter. Answers with the addresses the mail server did not take; throws when it took none of them. */
+export async function sendLetter(c: Record<string, string>, l: Letter, who: { to: string[]; cc: string[]; replyTo: string[] }, late?: string): Promise<{ address: string; why: string }[]> {
+  const transport = connect(c);
+  try {
+    const m = renderLetter(l, { link: c.url || undefined, late });
+    const r = await transport.sendMail({ from: c.from, to: who.to, ...(who.cc.length ? { cc: who.cc } : {}), ...(who.replyTo.length ? { replyTo: who.replyTo } : {}), subject: m.subject, text: m.text, html: m.html,
+      headers: { "Auto-Submitted": "auto-generated" } /* no answer from somebody's "I am on holiday" */ });
+    const errors = (r as { rejectedErrors?: { recipient?: string; response?: string; message?: string }[] }).rejectedErrors ?? [];
+    return ((r.rejected ?? []) as string[]).map((address) => { const e = errors.find((x) => x.recipient === address); return { address, why: e?.response ?? e?.message ?? "refused" }; });
+  } finally { transport.close(); }
+}
+
+export async function sendEmail(c: Record<string, string>, n: Notification): Promise<void> {
+  const to = list(c.to);
+  if (!to.length) throw new Error("No recipient address");
+  const transport = connect(c);
   try {
     const m = renderEmail(n, c.url || undefined);
     await transport.sendMail({ from: c.from, to, subject: m.subject, text: m.text, html: m.html });

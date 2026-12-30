@@ -44,16 +44,24 @@ const servers = [];
 
 const STORAGE = [["ssd", "zfspool", "images,rootdir", 1280, 1920, 0.4], ["tank", "zfspool", "images", 7100, 16000, 6], ["backup", "dir", "backup", 3650, 4000, 11], ["local", "dir", "iso,vztmpl,snippets", 41, 94, 0.05]];
 const DISKS = [["/dev/sda", "HUS728T8TALE6L4", "hdd", 8e12], ["/dev/sdb", "HUS728T8TALE6L4", "hdd", 8e12], ["/dev/sdc", "HUS728T8TALE6L4", "hdd", 8e12], ["/dev/nvme0n1", "Samsung SSD 990 PRO", "nvme", 2e12], ["/dev/nvme1n1", "Samsung SSD 990 PRO", "nvme", 2e12]];
+/** VMs that Lumina suspended: a time limit can be tried out here from beginning to end */
+const asleep = new Set();
 const pve = https.createServer(tls, (q, s) => {
   q.resume();
   q.on("end", () => {
     const t = Date.now() / 1000, p = q.url.replace("/api2/json", ""), path = p.split("?")[0];
     const send = (data, code = 200) => { s.statusCode = code; s.setHeader("content-type", "application/json"); s.end(JSON.stringify({ data })); };
-    if (q.method !== "GET") return send("UPID:atlas:demo");
+    const vm = /^\/nodes\/atlas\/qemu\/(\d+)(?:\/status\/(suspend|start|current))?$/.exec(path), g = vm && GUESTS.find((x) => x[0] === Number(vm[1]));
+    if (q.method !== "GET") {
+      if (g && vm[2] === "suspend") { asleep.add(g[0]); g[3] = 0; } else if (g && vm[2] === "start") { asleep.delete(g[0]); g[3] = 1; } else if (g && q.method === "DELETE") GUESTS.splice(GUESTS.indexOf(g), 1);
+      return send("UPID:atlas:demo");
+    }
+    if (g && vm[2] === "current") return send({ status: g[3] ? "running" : "stopped", ...(asleep.has(g[0]) ? { lock: "suspended" } : {}) });
+    if (path.startsWith("/nodes/atlas/tasks/")) return send({ status: "stopped", exitstatus: "OK" });
     const mem = GUESTS.reduce((a, g) => a + (g[3] ? g[5] * 0.62 * GB : 0), 14 * GB), up = 47 * DAY;
     if (path === "/nodes") return send([{ node: "atlas", status: "online", cpu: cpuNow(t) / 32, mem, maxmem: 128 * GB, disk: 41 * GB, maxdisk: 94 * GB, uptime: up }]);
     if (path === "/cluster/resources") return send([
-      ...GUESTS.map(([vmid, name, type, on, cores, gb, , disk]) => ({ type, id: `${type}/${vmid}`, vmid, name, node: "atlas", status: on ? "running" : "stopped", template: 0, cpu: on ? use(GUESTS.find((g) => g[0] === vmid), t) / cores : 0, maxcpu: cores, mem: on ? gb * GB * (0.4 + 0.4 * rnd(vmid)) : 0, maxmem: gb * GB, disk: type === "lxc" ? disk * GB * 0.4 : 0, maxdisk: disk * GB, uptime: on ? up - vmid * 900 : 0, netin: t * 2000 * rnd(vmid), netout: t * 900 * rnd(vmid + 1), diskread: t * 40000 * rnd(vmid + 2), diskwrite: t * 90000 * rnd(vmid + 3), tags: vmid < 112 ? "core" : "" })),
+      ...GUESTS.map(([vmid, name, type, on, cores, gb, , disk]) => ({ type, id: `${type}/${vmid}`, vmid, name, node: "atlas", status: on ? "running" : "stopped", ...(asleep.has(vmid) ? { lock: "suspended" } : {}), template: 0, cpu: on ? use(GUESTS.find((g) => g[0] === vmid), t) / cores : 0, maxcpu: cores, mem: on ? gb * GB * (0.4 + 0.4 * rnd(vmid)) : 0, maxmem: gb * GB, disk: type === "lxc" ? disk * GB * 0.4 : 0, maxdisk: disk * GB, uptime: on ? up - vmid * 900 : 0, netin: t * 2000 * rnd(vmid), netout: t * 900 * rnd(vmid + 1), diskread: t * 40000 * rnd(vmid + 2), diskwrite: t * 90000 * rnd(vmid + 3), tags: vmid < 112 ? "core" : "" })),
       ...STORAGE.map(([name, plugintype, content, used, total]) => ({ type: "storage", id: `storage/atlas/${name}`, storage: name, node: "atlas", plugintype, content, status: "available", disk: used * GB, maxdisk: total * GB, shared: 0 })),
     ]);
     if (path === "/cluster/status") return send([{ type: "node", name: "atlas", online: 1, local: 1, id: "node/atlas" }]);
@@ -61,7 +69,9 @@ const pve = https.createServer(tls, (q, s) => {
     if (path === "/nodes/atlas/network") return send([{ iface: "vmbr0", type: "bridge", active: 1, cidr: "10.0.10.2/24", gateway: "10.0.10.1", bridge_ports: "eno1" }]);
     if (path === "/cluster/tasks") return send([{ node: "atlas", user: "root@pam", type: "vzdump", id: "", status: "OK", starttime: now - 9 * 3600, endtime: now - 8 * 3600 }]);
     if (path === "/cluster/backup") return send([{ id: "nightly", enabled: 1, all: 1, exclude: "121,122", schedule: "02:00", storage: "backup", mode: "snapshot" }]);
-    if (path === "/access/permissions") return send({ "/": { "VM.Audit": 1, "Datastore.Audit": 1, "Sys.Audit": 1, "VM.Backup": 1, "Datastore.Allocate": 1 }, "/storage/backup": { "Datastore.Allocate": 1, "Datastore.Audit": 1 } });
+    const only = new URL(q.url, "https://x").searchParams.get("path");
+    if (path === "/access/permissions" && only) return send({ [only]: { "VM.Audit": 1, "VM.PowerMgmt": 1, "VM.Config.Disk": 1, "VM.Allocate": 1, "Datastore.Audit": 1, "Datastore.AllocateSpace": 1 } });
+    if (path === "/access/permissions") return send({ "/": { "VM.Audit": 1, "VM.PowerMgmt": 1, "VM.Config.Disk": 1, "VM.Allocate": 1, "Datastore.Audit": 1, "Datastore.AllocateSpace": 1, "Sys.Audit": 1, "VM.Backup": 1, "Datastore.Allocate": 1 }, "/storage/backup": { "Datastore.Allocate": 1, "Datastore.Audit": 1 } });
     if (path === "/nodes/atlas/status") return send({ cpuinfo: { cpus: 32, sockets: 2, model: "Intel(R) Xeon(R) CPU E5-2640 v3 @ 2.60GHz" }, loadavg: [String(cpuNow(t).toFixed(2)), "3.1", "2.9"], memory: { used: mem, total: 128 * GB, available: 128 * GB - mem }, swap: { used: 0, total: 8 * GB }, rootfs: { used: 41 * GB, total: 94 * GB }, pveversion: "pve-manager/9.0.11/demo", kversion: "Linux 6.14.11-4-pve", wait: 0.004 });
     if (path === "/nodes/atlas/apt/update") return send(Array.from({ length: 12 }, (_, i) => ({ Package: `package-${i}`, Version: "2", OldVersion: "1", Origin: "Debian" })));
     if (path === "/nodes/atlas/disks/list") return send(DISKS.map(([devpath, model, type, size], i) => ({ devpath, model, type, size, serial: `DEMO${1000 + i}`, health: "PASSED", wearout: type === "nvme" ? 96 : "N/A", used: type === "nvme" ? "ZFS" : "ZFS" })));
@@ -71,7 +81,7 @@ const pve = https.createServer(tls, (q, s) => {
     if (pool) return send({ name: pool[1], state: "ONLINE", errors: "No known data errors", scan: "scrub repaired 0B in 05:12:44 with 0 errors on Sun Dec 14 05:36:45 2026", children: [{ name: pool[1], state: "ONLINE", leaf: 0, children: DISKS.filter((d) => (pool[1] === "ssd") === (d[2] === "nvme")).map((d) => ({ name: d[0], state: "ONLINE", leaf: 1, read: 0, write: 0, cksum: 0 })) }] });
     if (path === "/nodes/atlas/storage/backup/content") return send(GUESTS.filter((g) => g[0] < 121).flatMap((g) => [0, 1, 2].map((i) => ({ vmid: g[0], ctime: now - 8 * 3600 - i * DAY - g[0] * 60, size: g[7] * GB * 0.3 }))));
     const cfg = /^\/nodes\/atlas\/(qemu|lxc)\/(\d+)\/config$/.exec(path);
-    if (cfg) return send({ onboot: ["112", "106"].includes(cfg[2]) ? 0 : 1, ...(cfg[1] === "qemu" ? { agent: cfg[2] === "112" ? 0 : 1 } : {}) });
+    if (cfg) return send({ onboot: ["112", "106"].includes(cfg[2]) ? 0 : 1, ...(cfg[1] === "qemu" ? { agent: cfg[2] === "112" ? 0 : 1, scsi0: `ssd:vm-${cfg[2]}-disk-0`, smbios1: `uuid=00000000-0000-4000-8000-${cfg[2].padStart(12, "0")}` } : {}) });
     const snap = /^\/nodes\/atlas\/(?:qemu|lxc)\/(\d+)\/snapshot$/.exec(path);
     if (snap) return send(snap[1] === "103" ? [{ name: "before-31", snaptime: now - 74 * DAY, description: "before the update to 31" }, { name: "current" }] : [{ name: "current" }]);
     const ip = /^\/nodes\/atlas\/lxc\/(\d+)\/interfaces$/.exec(path);
@@ -217,6 +227,9 @@ await stop();
 await start();
 await api("POST", "/api/auth/login", { username: USER, password: PASS });
 for (let i = 0; i < 80; i++) { const l = await api("GET", "/api/instances"); if (l.length === 6 && l.every((x) => x.data)) break; await sleep(500); }
+
+// a server that is only needed for the summer
+await api("PUT", "/api/instances/Homelab/guests/112/limit", { amount: 3, unit: "months", graceAmount: 30, graceUnit: "days", note: "Summer world, Sam" });
 
 if (!SHOTS) {
   console.log(`\nOpen http://localhost:${PORT}\nLook around without signing in, or sign in as ${USER} with the password ${PASS}.\nCtrl+C stops it and removes everything.`);

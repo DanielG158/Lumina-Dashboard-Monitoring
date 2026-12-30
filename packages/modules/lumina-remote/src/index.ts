@@ -17,7 +17,7 @@ export interface RemoteDevice { name: string; moduleId: string; status: string; 
 /** A device of the other Lumina with everything its own card needs; only present when the token allows full detail. */
 export interface RemoteInstance { instanceId: string; moduleId: string; status: string; enabled: boolean; error: string | null; at: number | null; intervalMs: number; data: unknown }
 
-export interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number; rev?: string; acknowledged?: boolean; goneAt?: number }
+export interface RemoteAlert { instanceId: string; key: string; severity: "critical" | "warning" | "info"; title: string; detail: string | null; since: number; rev?: string; acknowledged?: boolean; goneAt?: number; tell?: "warning" | "critical" }
 
 /** One line about a device on the other Lumina, in the same words that Lumina's own cards use. */
 export function describe(i: Obj): string {
@@ -64,7 +64,7 @@ export function digest(instances: Obj[], alerts: Obj): { devices: RemoteDevice[]
   const devices = own.map((i) => ({ name: String(i.instanceId), moduleId: String(i.moduleId), status: String(i.status), line: describe(i), level: levelOf(i) }));
   const list = ((alerts?.active ?? []) as Obj[])
     .filter((a) => !a.suppressed && !skip.has(String(a.instanceId)))
-    .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0, ...(typeof a.rev === "string" ? { rev: a.rev } : {}), ...(a.acknowledged ? { acknowledged: true } : {}), ...(typeof a.goneAt === "number" ? { goneAt: a.goneAt } : {}) }));
+    .map((a) => ({ instanceId: String(a.instanceId), key: String(a.key), severity: (a.severity === "critical" ? "critical" : a.severity === "info" ? "info" : "warning") as RemoteAlert["severity"], title: String(a.title ?? ""), detail: a.detail ? String(a.detail) : null, since: Number(a.since) || 0, ...(typeof a.rev === "string" ? { rev: a.rev } : {}), ...(a.acknowledged ? { acknowledged: true } : {}), ...(typeof a.goneAt === "number" ? { goneAt: a.goneAt } : {}), ...(a.tell === "warning" || a.tell === "critical" ? { tell: a.tell } : {}) }));
   // Not listed here, but not fixed either: told by another alert there, held back by maintenance there, or muted there.
   const quiet = [...((alerts?.covered ?? []) as Obj[]), ...((alerts?.active ?? []) as Obj[]).filter((a) => a.suppressed)];
   const covered = quiet.filter((c) => !skip.has(String(c.instanceId))).map((c) => ({ instanceId: String(c.instanceId), key: String(c.key) }));
@@ -171,7 +171,7 @@ export default defineModule<Config>({
           // "Office · Prox-4: Drive in bay 3 is wearing out": two servers there can have a bay 3
           const place = a.title.includes(a.instanceId) ? d.label : `${d.label} · ${a.instanceId}`;
           out.push({
-            key: `remote:${a.instanceId}:${a.key}`, severity: a.severity, title: `${place}: ${a.title}`, detail: a.detail ?? undefined, rev: a.rev,
+            key: `remote:${a.instanceId}:${a.key}`, severity: a.severity, title: `${place}: ${a.title}`, detail: a.detail ?? undefined, rev: a.rev, ...(a.tell ? { tell: a.tell } : {}),
             origin: { site: d.label, device: a.instanceId, title: a.title, ...(a.acknowledged ? { acknowledged: true } : {}), ...(a.goneAt ? { goneAt: a.goneAt } : {}) },
           });
         }

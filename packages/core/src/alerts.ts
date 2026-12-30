@@ -33,6 +33,8 @@ export interface ActiveAlert {
   goneAt: number | null;
   /** passed on by another Lumina: the device there, and the problem in its own words */
   origin?: AlertOrigin;
+  /** a planned step: sent to whoever gets messages of this severity, however mild it is shown (see AlertCondition.tell) */
+  tell?: Severity;
 }
 
 /** A problem nobody has said anything about yet: not held back, not acknowledged (here or where it comes from), and there right now. */
@@ -466,6 +468,7 @@ export class AlertEngine {
         // a detail can move with every poll ("37% done"): open pages hear about that now and then, not each time
         else if (existing.detail !== (c.detail ?? null) && nowS - this.detailSentAt >= 30) { this.detailSentAt = nowS; changed = true; }
         existing.origin = c.origin;
+        existing.tell = c.tell;
         existing.severity = c.severity;
         existing.title = c.title;
         existing.detail = c.detail ?? null;
@@ -489,7 +492,7 @@ export class AlertEngine {
         const a: Tracked = {
           id: eventId, instanceId, key: c.key, severity: c.severity, title: c.title, detail: c.detail ?? null, since: nowS, absent: 0, notified: !quiet, rev: c.rev,
           notifiedAt: quiet ? null : (before?.notifiedAt ?? nowS), heldBy: maint ? null : anc, holdUntil: !maint && checkFirst ? nowS + this.deps.graceSec(instanceId) : null, inMaint: maint !== null,
-          ...f, goneAt: null, absentSince: null, peak: existing && RANK[existing.peak] > RANK[c.severity] ? existing.peak : c.severity, ...(c.origin ? { origin: c.origin } : {}),
+          ...f, goneAt: null, absentSince: null, peak: existing && RANK[existing.peak] > RANK[c.severity] ? existing.peak : c.severity, ...(c.origin ? { origin: c.origin } : {}), ...(c.tell ? { tell: c.tell } : {}),
           told: c.severity, rising: 0, milderSince: null, ...(worse && RANK[existing!.told] < RANK[c.severity] ? { was: existing!.told } : {}),
         };
         this.firing.set(id, a);
@@ -586,6 +589,7 @@ export class AlertEngine {
 
   /** How often this one comes up, in words: it helps to decide whether to get up for it. */
   private habitNote(a: Tracked): string | undefined {
+    if (a.tell) return undefined; // it was planned
     if (a.flaps) return `It keeps coming and going: ${a.flaps} times in the last ${a.flapDay ? "day" : "hour"}. The next message comes when it has been quiet for ${quietText(a.dayCount)}.`;
     const h = this.store.events.habit(a.instanceId, a.key, Math.floor(Date.now() / 1000) - HABIT_DAYS * 86400);
     if (h.times < 3) return undefined;
@@ -599,8 +603,9 @@ export class AlertEngine {
     for (const a of resolved) notes.set(a, a.flaps ? `It came and went; it has now been quiet for ${quietText(a.dayCount)}.` : undefined);
     const line = (a: Tracked) => `- ${a.title}${a.detail ? ` (${a.detail})` : ""}`;
     const many = (list: Tracked[]) => [...list.slice(0, 10).map(line), ...(list.length > 10 ? [`...and ${list.length - 10} more`] : [])];
-    const worst = (list: Tracked[]): Severity => (list.some((a) => a.severity === "critical") ? "critical" : list.some((a) => a.severity === "warning") ? "warning" : "info");
-    const item = (a: Tracked) => ({ key: a.key, severity: a.severity, title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId, ...(notes.get(a) ? { note: notes.get(a) } : {}) });
+    const sent = (a: Tracked): Severity => (a.tell && RANK[a.tell] > RANK[a.severity] ? a.tell : a.severity);
+    const worst = (list: Tracked[]): Severity => list.reduce<Severity>((w, a) => (RANK[sent(a)] > RANK[w] ? sent(a) : w), "info");
+    const item = (a: Tracked) => ({ key: a.key, severity: sent(a), title: a.title, detail: a.detail, since: a.since, instanceId: a.instanceId, ...(notes.get(a) ? { note: notes.get(a) } : {}) });
     const behind = fired.some((a) => a.key === UNREACHABLE) ? this.dependents(instanceId) : [];
     const behindLine = behind.length
       ? [`Also behind it: ${behind.slice(0, 8).join(", ")}${behind.length > 8 ? ` and ${behind.length - 8} more` : ""}. Their alerts are held back while ${instanceId} is down.`]

@@ -46,6 +46,8 @@ export interface NotifierDeps {
   /** quiet hours hold this back right now */
   blocks(severity: Severity): boolean;
   timezone(): string | null;
+  /** the people this channel writes to have had a mail of their own about it */
+  told?(ch: ChannelRow, n: Notification): boolean;
 }
 
 /**
@@ -165,7 +167,7 @@ export function createNotifier(store: Store, log: { warn: (o: object, m: string)
 
   return {
     /** ordinary alerts: every channel except the ones kept for escalations only, and the phones and browsers that signed up */
-    send: async (n: Notification) => { await Promise.all([...channels((ch) => ch.route !== "escalation"), ...devices()].map((t) => hand(t, n))); },
+    send: async (n: Notification) => { await Promise.all([...channels((ch) => ch.route !== "escalation" && !deps.told?.(ch, n)), ...devices()].map((t) => hand(t, n))); },
     /** nobody acknowledged a problem in time: the channels chosen for escalations */
     escalate: async (n: Notification) => { await Promise.all(channels((ch) => ch.route !== "normal").map((t) => hand(t, n))); },
     /** one message for one channel only (the daily reminder) */
