@@ -2,6 +2,20 @@
 
 Lumina uses version numbers like `1.23.0`: the middle number goes up when a release adds something new, the last number when it only fixes things. The versions before 1.23.0 were numbered afterwards from the release history.
 
+## 1.40.0 — 2027-01-02
+
+**The right date and time when a VM wakes up**
+- A suspended VM used to go on with the date and time it was suspended at. Now its clock is set right when it wakes up. This also happens when somebody starts it in Proxmox, or when it comes up with its server.
+- It takes the QEMU guest agent in the VM. The dialog of the time limit says whether it works for this VM, and if not, what to do about it.
+- Proxmox 9.3 and newer do it themselves, and Lumina asks for it. On older versions Lumina does it with one command in the VM. That takes one more right for its token, which the dialog offers as a choice of its own, with what else that right allows.
+- The VM's details show what came of it, and the audit log has an entry each time Lumina set a clock. When it could not be set, an alert says how far the clock is behind and why. Without a guest agent, a note asks you to check the clock.
+- It can be switched off for each VM, for example for one that is meant to have another date.
+
+**Also**
+- "Wake up" on the Proxmox card sets the clock too, also for a VM that was suspended by hand.
+- Fixed: in the first half minute after a suspended VM was started again, its alert said that it "is off".
+- Fixed: a VM that somebody paused in Proxmox was reported as one that stopped by itself.
+
 ## 1.39.0 — 2026-12-31
 
 **Time limits for VMs**

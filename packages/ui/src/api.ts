@@ -244,7 +244,13 @@ export interface LimitView extends TimeSpan {
   problem: string | null;
   /** why its owner does not get the mails */
   mailProblem: string | null;
+  /** its clock is set right when it is woken (always so before 1.40) */
+  clock?: boolean;
 }
+/** What came of the clock of a VM that was woken (see the Proxmox module's GuestClock). */
+export interface GuestClock { state: "setting" | "right" | "wrong" | "unseen" | "held"; behind: number | null; slept: number | null; why: string | null }
+/** What to run on the server: without or with the optional rights, for deleting it and for setting its clock. */
+export interface SetupText { plain: string; remove: string; clock: string; both: string }
 /** The mails about time limits: through which e-mail channel, and which admins get a copy. */
 export interface LimitMail { channels: { id: number; name: string }[]; channel: number | null; admins: string[]; /** entered here, instead of whoever the channel writes to */ own: boolean; waiting: number; error: string | null; /** an admin's address that the mail server does not take */ refused: string | null }
 /** What a VM needs before it can have a time limit (see the server's GuestCheck). */
@@ -252,7 +258,9 @@ export interface LimitCheck {
   check: {
     vmid: number; name: string; node: string; running: boolean; suspended: boolean; blockers: string[]; rights: { suspend: boolean; store: boolean; remove: boolean };
     room: { storage: string; need: number; free: number | null }; startsWithHost: boolean; account: string;
-    setup: { owner: string | null; one: { plain: string; remove: string }; all: { plain: string; remove: string } } | null;
+    /** who sets its clock when it wakes up, the guest agent that takes, and the right that is missing for it */
+    clock: { by: "server" | "lumina"; agent: "ready" | "off" | "silent" | "refuses" | "unknown"; right: string | null };
+    setup: { owner: string | null; one: SetupText; all: SetupText } | null;
   };
   obstacle: string | null;
   protected: boolean;
@@ -504,7 +512,7 @@ export const api = {
   deleteWindow: (id: number) => req(`/maintenance/${id}`, { method: "DELETE" }),
 
   limitCheck: (id: string, vmid: number) => req<LimitCheck>(`/instances/${enc(id)}/guests/${vmid}/limit`),
-  setLimit: (id: string, vmid: number, b: (TimeSpan & { note: string | null; owner: string | null }) | { keep: true; graceAmount: number; graceUnit: SpanUnit; note: string | null; owner: string | null } | { permanent: true }) => req<{ limit: LimitView | null; woken: boolean }>(`/instances/${enc(id)}/guests/${vmid}/limit`, json("PUT", b)),
+  setLimit: (id: string, vmid: number, b: (TimeSpan & { note: string | null; owner: string | null; clock: boolean }) | { keep: true; graceAmount: number; graceUnit: SpanUnit; note: string | null; owner: string | null; clock: boolean } | { permanent: true }) => req<{ limit: LimitView | null; woken: boolean }>(`/instances/${enc(id)}/guests/${vmid}/limit`, json("PUT", b)),
   suspendGuest: (id: string, vmid: number) => req<{ limit: LimitView }>(`/instances/${enc(id)}/guests/${vmid}/limit/suspend`, { method: "POST" }),
   keepGuest: (id: string, vmid: number) => req<{ limit: LimitView }>(`/instances/${enc(id)}/guests/${vmid}/limit/keep`, { method: "POST" }),
   deleteGuest: (id: string, vmid: number, name: string) => req<{ done: boolean }>(`/instances/${enc(id)}/guests/${vmid}/limit/delete`, json("POST", { name })),

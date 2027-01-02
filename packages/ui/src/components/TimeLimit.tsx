@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, type LimitCheck, type LimitMail, type LimitView, type SpanUnit, type TimeSpan } from "../api";
+import { api, type GuestClock, type LimitCheck, type LimitMail, type LimitView, type SpanUnit, type TimeSpan } from "../api";
 import { useLumina } from "../context";
 import { confirmTyped } from "../confirm";
 import { clockTime } from "../format";
@@ -15,8 +15,11 @@ export interface LimitGuest {
   /** its memory is on disk and it is switched off */
   suspended?: boolean;
   limit?: LimitView;
-  /** what Lumina's account in Proxmox may do with it (admins; null: not known) */
-  may?: { suspend: boolean; remove: boolean } | null;
+  /** what Lumina's account in Proxmox may do with it (admins; null: not known); `clock`: it can be set, by Proxmox or by Lumina */
+  may?: { suspend: boolean; remove: boolean; clock?: boolean | null } | null;
+  setup?: { agent?: boolean | null } | null;
+  /** what came of its clock after it was woken */
+  clock?: GuestClock | null;
   lastBackup?: number | null; backupKnown?: "files" | "history" | null; backupCovered?: boolean;
   snapshots?: unknown[] | null;
 }
@@ -75,6 +78,24 @@ function words(g: LimitGuest): { head: string; next: string } {
       next: `${l.woke ? "It was started again after its time was over. " : ""}It is suspended ${inDays(l.endsAt)}, and ${grace} later Lumina asks whether to delete it.`,
     };
   }
+}
+
+const howLong = (s: number) => { const [n, u] = s >= 2 * 86_400 ? [s / 86_400, "days"] : s >= 2 * 3600 ? [s / 3600, "hours"] : s >= 120 ? [s / 60, "minutes"] : [s, Math.round(s) === 1 ? "second" : "seconds"]; return `${Math.round(n)} ${u}`; };
+const STALE = "Check its clock afterwards: it goes on from the time it was suspended.";
+/** What came of its clock after it was woken. */
+function ClockLine({ g }: { g: LimitGuest }) {
+  const c = g.clock;
+  if (!c) return null;
+  const good = c.state === "right" || c.state === "setting";
+  return (
+    <div className={`sub${good ? "" : " warn"}`}>
+      {c.state === "setting" ? "Its clock is being set right."
+        : c.state === "right" ? (c.behind ? `Its clock was ${howLong(c.behind)} behind and was set right.` : "Its clock shows the right time.")
+        : c.state === "held" ? "It is paused. Lumina set its clock, and Proxmox does not let it go on yet. Lumina keeps asking; Resume in Proxmox does the same."
+        : c.state === "wrong" ? `Its clock is ${howLong(c.behind ?? 0)} behind, and Lumina could not set it: ${c.why}.`
+        : `Check its clock: it may still go on from the time it was suspended. Lumina can neither see nor set it: ${c.why}.`}
+    </div>
+  );
 }
 
 export interface LimitActions { edit: (g: LimitGuest, forDeleting?: boolean) => void; suspend: (g: LimitGuest) => void; keep: (g: LimitGuest) => void; remove: (g: LimitGuest) => void }
@@ -141,6 +162,7 @@ export function LimitBlock({ g, act, busy }: { g: LimitGuest; act: LimitActions 
       <div>{w.head}</div>
       {w.next && <div className="sub">{w.next}</div>}
       {l?.problem && <div className="sub warn">{l.problem}{/[.?!]$/.test(l.problem) ? "" : "."}</div>}
+      <ClockLine g={g} />
       {l?.mailProblem && <div className="sub warn">Its owner does not get the mails: {l.mailProblem}</div>}
       {l?.note && <div className="sub">Project: {l.note}</div>}
       {l?.owner && <div className="sub">Owner: {l.owner}</div>}
@@ -155,32 +177,38 @@ export function LimitBlock({ g, act, busy }: { g: LimitGuest; act: LimitActions 
 const MOST: Record<SpanUnit, number> = { days: 3650, months: 120, years: 10 };
 
 /** What Lumina's token in Proxmox still has to be allowed, with the commands that allow it. */
-function Needs({ c, forDeleting, again, busy }: { c: LimitCheck["check"]; forDeleting: boolean; again: () => void; busy: boolean }) {
+function Needs({ c, forDeleting = false, forClock = false, again, busy }: { c: LimitCheck["check"]; forDeleting?: boolean; forClock?: boolean; again: () => void; busy: boolean }) {
   const [all, setAll] = useState(false);
   const [remove, setRemove] = useState(forDeleting);
+  const [clock, setClock] = useState(forClock);
   const [copied, setCopied] = useState(false);
   const pre = useRef<HTMLPreElement>(null);
-  const text = c.setup?.[all ? "all" : "one"][remove ? "remove" : "plain"] ?? "";
+  const text = c.setup?.[all ? "all" : "one"][remove ? (clock ? "both" : "remove") : clock ? "clock" : "plain"] ?? "";
+  const enough = c.rights.suspend && c.rights.store && (!remove || c.rights.remove) && (!clock || !c.clock.right);
   const items: [boolean, string, string][] = [
     [c.rights.suspend, "Suspend it and wake it up", "VM.PowerMgmt, VM.Config.Disk"],
     [c.rights.store, `Write its memory to storage ${c.room.storage}`, "Datastore.AllocateSpace"],
     [c.rights.remove, "Delete it, if an admin decides so after the grace period", "VM.Allocate, optional"],
+    // where Proxmox sets the clock itself no right is needed for it
+    ...(c.clock.by === "lumina" ? [[!c.clock.right, "Set its clock right when it wakes up", `${c.clock.right}, optional`] as [boolean, string, string]] : []),
   ];
   return (
     <div className="limit-needs">
-      <b>{c.rights.suspend && c.rights.store ? "To delete it from here, Lumina needs a higher role in Proxmox" : "Lumina needs a higher role in Proxmox first"}</b>
+      <b>{!c.rights.suspend || !c.rights.store ? "Lumina needs a higher role in Proxmox first" : forClock ? "To set its clock, Lumina needs one more right in Proxmox" : "To delete it from here, Lumina needs a higher role in Proxmox"}</b>
       <ul>
         {items.map(([ok, what, name]) => <li key={what}><span className={`dot ${ok ? "up" : "warning"}`} aria-hidden="true" /><span>{what} <span className="sub">{ok ? "allowed" : `missing: ${name}`}</span></span></li>)}
       </ul>
+      <div className="row">
+        <div className="seg" role="group" aria-label="Which VMs" style={{ marginBottom: 0 }}>
+          <button type="button" className={all ? "" : "on"} aria-pressed={!all} onClick={() => { setAll(false); setCopied(false); }}>Only this VM</button>
+          <button type="button" className={all ? "on" : ""} aria-pressed={all} onClick={() => { setAll(true); setCopied(false); }}>Every VM here</button>
+        </div>
+        <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={remove} onChange={(e) => { setRemove(e.target.checked); setCopied(false); }} /> Deleting too</label>
+        {c.clock.right && <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={clock} onChange={(e) => { setClock(e.target.checked); setCopied(false); }} /> Setting the clock too</label>}
+      </div>
+      {clock && c.clock.right && <div className="sub">Know what you allow: with {c.clock.right}, Lumina's token may run any command {all ? "in every VM here that has a guest agent" : "in this VM, through its guest agent"}. Lumina only uses it to set the clock. Proxmox 9.3 and newer do that without this right.</div>}
       {text ? (
         <>
-          <div className="row">
-            <div className="seg" role="group" aria-label="Which VMs" style={{ marginBottom: 0 }}>
-              <button type="button" className={all ? "" : "on"} aria-pressed={!all} onClick={() => { setAll(false); setCopied(false); }}>Only this VM</button>
-              <button type="button" className={all ? "on" : ""} aria-pressed={all} onClick={() => { setAll(true); setCopied(false); }}>Every VM here</button>
-            </div>
-            <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={remove} onChange={(e) => { setRemove(e.target.checked); setCopied(false); }} /> Deleting too</label>
-          </div>
           <div>Run this once on <b>{c.node}</b> as root (in Proxmox: the server, then <b>Shell</b>):</div>
           <div className="ssh-setup" style={{ marginTop: 0 }}>
             <pre ref={pre} tabIndex={0} aria-label="Commands for the server">{text}</pre>
@@ -194,9 +222,21 @@ function Needs({ c, forDeleting, again, busy }: { c: LimitCheck["check"]; forDel
           </div>
           <div className="sub">It adds a role of its own for <b>{c.account}</b> and leaves what that token may do already as it is. With it, Lumina can also start and stop {all ? "every VM on this Proxmox" : "this VM"}.{c.setup?.owner ? ` If it still does not work after that, give the user ${c.setup.owner} the same role: a token never may do more than its user.` : ""}</div>
         </>
-      ) : <div>Give <b>{c.account}</b> these rights in Proxmox under Datacenter, Permissions, then check again. <button type="button" className="btn sm" disabled={busy} onClick={again}>{busy ? "Checking…" : "Check again"}</button></div>}
+      ) : enough ? <div role="status">Nothing is missing for that.</div> : <div>Give <b>{c.account}</b> these rights in Proxmox under Datacenter, Permissions, then check again. <button type="button" className="btn sm" disabled={busy} onClick={again}>{busy ? "Checking…" : "Check again"}</button></div>}
     </div>
   );
+}
+
+/** Who sets its clock when it wakes up, or what is in the way of that. */
+function ClockHint({ k, on, open, onHow }: { k: LimitCheck["check"]["clock"]; on: boolean; open: boolean; onHow: () => void }) {
+  if (!on) return <div className="hint">Its clock then goes on from the time it was suspended.</div>;
+  if (k.agent === "off") return <div className="hint warn">That takes the guest agent, and this VM has none yet. Install qemu-guest-agent in it, switch on QEMU Guest Agent in its Options in Proxmox, then shut it down and start it once.</div>;
+  if (k.right) return <div className="hint warn">Lumina's token on this Proxmox needs one more right for that. {!open && <button type="button" className="btn sm" style={{ marginLeft: 6 }} onClick={onHow}>Show how</button>}</div>;
+  if (k.agent === "silent") return <div className="hint warn">The guest agent is switched on in Proxmox, but it does not answer in this VM. Install qemu-guest-agent in it and start it.</div>;
+  if (k.agent === "refuses") return k.by === "server"
+    ? <div className="hint warn">The guest agent in this VM is set up so that Proxmox may not set its clock.</div>
+    : <div className="hint warn">The guest agent in this VM takes no commands, as is usual on Red Hat, Rocky and Alma Linux. Let its own time service do it: in /etc/chrony.conf change the line to <code>makestep 1 -1</code> and restart chronyd. Proxmox 9.3 and newer can do it without that.</div>;
+  return <div className="hint">{k.by === "server" ? "Proxmox does that, through the guest agent in the VM." : "Lumina does that, with a command through the guest agent in the VM."}</div>;
 }
 
 type Choice = SpanUnit | "permanent" | "keep";
@@ -233,6 +273,8 @@ export function LimitDialog({ instanceId, guest: g, forDeleting = false, onClose
   const [graceUnit, setGraceUnit] = useState<SpanUnit>(was?.graceUnit ?? "days");
   const [note, setNote] = useState(was?.note ?? "");
   const [owner, setOwner] = useState(was?.owner ?? "");
+  const [clock, setClock] = useState(was?.clock ?? true);
+  const [clockHow, setClockHow] = useState(false);
   const [dates, setDates] = useState<{ endsAt: number; askAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -262,13 +304,15 @@ export function LimitDialog({ instanceId, guest: g, forDeleting = false, onClose
   const needs = !!k && !stuck && (missing || (forDeleting && !k.rights.remove)), form = !!k && !stuck && !forDeleting && (!missing || !!was);
   const ready = !!k && (permanent ? !!was : !!span && (!!was || c.obstacle === null));
   const tight = k && k.room.free !== null && k.room.free < k.room.need;
+  /** once it wakes up, somebody sets its clock */
+  const timed = !!k && (permanent ? was?.clock ?? true : clock) && k.clock.agent !== "off" && !k.clock.right;
 
   async function save(e: FormEvent) {
     e.preventDefault();
     if (!ready) return;
     setBusy(true); setError(null);
     try {
-      const about = { note: note.trim() || null, owner: owner.trim() || null };
+      const about = { note: note.trim() || null, owner: owner.trim() || null, clock };
       const r = await api.setLimit(instanceId, g.vmid, permanent ? { permanent: true } : same ? { keep: true, graceAmount: span!.graceAmount, graceUnit: span!.graceUnit, ...about } : { ...span!, ...about });
       onDone(same ? `Saved. The time of ${g.name} stays as it was` : `${g.name} ${r.limit ? `runs until ${date(r.limit.endsAt)}` : "is permanent: it is never suspended"}${r.woken ? ". It is waking up" : ""}`, r.woken);
     } catch (x) { setError(err(x)); setBusy(false); }
@@ -301,13 +345,20 @@ export function LimitDialog({ instanceId, guest: g, forDeleting = false, onClose
                     : c!.mail.admins.length ? <>The admins ({c!.mail.admins.join(", ")}) are reminded by mail. With an address here its owner is too, and can answer to ask for more time.</> : "With an address here its owner is reminded by mail."}</div>}
               </div>
             )}
+            {!permanent && (
+              <div className="stack" style={{ gap: 4 }}>
+                <label className="row" style={{ gap: 8 }}><input type="checkbox" checked={clock} onChange={(e) => setClock(e.target.checked)} /> Set its clock right when it wakes up</label>
+                <ClockHint k={k!.clock} on={clock} open={clockHow} onHow={() => setClockHow(true)} />
+                {clock && clockHow && k!.clock.right && !needs && <Needs c={k!} forClock again={() => void look()} busy={asking} />}
+              </div>
+            )}
             <div className="limit-plan" aria-live="polite">
               {permanent ? <>It is never suspended.{was ? "" : " That is how every VM starts, so there is nothing to save."}</>
                 : !span ? "Type a number of days, months or years, ten years at most."
                 : dates && same && asleep(was) ? <>It stays {g.suspended ? "suspended" : "off"}. {was!.state === "kept" ? "It was decided to keep it, so nobody is asked again." : <>On <b>{date(dates.askAt)}</b> Lumina asks whether to delete it.</>}</>
                 : dates ? <>It runs until <b>{date(dates.endsAt)}, {clockTime(dates.endsAt)}</b>{same ? ", as before" : ""}. {warnedText(dates.endsAt, !!owner.trim() && c!.mail.ready)}Then its memory is written to disk and it is switched off; everything in it is kept. On <b>{date(dates.askAt)}</b> Lumina asks whether to delete it.</>
                 : "…"}
-              {sleeping && !same && " Saving wakes it up. Check its clock afterwards: it goes on from the time it was suspended."}
+              {sleeping && !same && (timed ? " Saving wakes it up, and its clock is set right." : ` Saving wakes it up. ${STALE}`)}
             </div>
             {(c!.protected || tight || !c!.told || k!.startsWithHost || g.backupCovered) && !permanent && (
               <ul className="limit-notes">
@@ -332,7 +383,10 @@ export function LimitDialog({ instanceId, guest: g, forDeleting = false, onClose
 }
 
 /** Before somebody starts a VM whose time is over: what will happen to it. */
-export const confirmWake = (g: LimitGuest) => ask({ title: `Wake up ${vm(g)}?`, body: <span>It carries on where it was. Its time limit is over, so Lumina suspends it again after 7 days, unless an admin gives it more time. Check its clock afterwards: it goes on from the time it was suspended.</span>, confirm: "Wake up" });
+export const confirmWake = (g: LimitGuest) => {
+  const timed = g.limit?.clock !== false && g.may?.clock !== false && g.setup?.agent !== false;
+  return ask({ title: `Wake up ${vm(g)}?`, body: <span>It carries on where it was{timed ? ", and its clock is set right" : ""}. Its time limit is over, so Lumina suspends it again after 7 days, unless an admin gives it more time.{timed ? "" : ` ${STALE}`}</span>, confirm: "Wake up" });
+};
 export const isAsleep = (g: LimitGuest) => asleep(g.limit);
 
 // ---- the mails -------------------------------------------------------------------------------------------------------------
@@ -410,7 +464,7 @@ export function LimitList() {
                     <td><span className={`dot ${warn ? "warning" : g.status === "running" ? "running" : "idle"}`} title={g.status === "running" ? "running" : g.suspended ? "suspended" : "off"} /></td>
                     <td><button className="linkish" onClick={() => L.show(instanceId, String(g.vmid))}>{g.name}</button> <span className="sub">{g.vmid}</span></td>
                     <td data-label="On">{instanceId}</td>
-                    <td style={{ whiteSpace: "normal", minWidth: 240 }}><div>{w.head}</div><div className="sub">{w.next}</div>{l.problem && <div className="sub warn">{l.problem}</div>}{l.mailProblem && <div className="sub warn">Its owner does not get the mails: {l.mailProblem}</div>}</td>
+                    <td style={{ whiteSpace: "normal", minWidth: 240 }}><div>{w.head}</div><div className="sub">{w.next}</div>{l.problem && <div className="sub warn">{l.problem}</div>}<ClockLine g={g} />{l.mailProblem && <div className="sub warn">Its owner does not get the mails: {l.mailProblem}</div>}</td>
                     <td className="sub" style={{ whiteSpace: "normal" }}>{l.note}{l.owner && <div style={{ overflowWrap: "break-word" }}>{l.owner}</div>}{!l.note && !l.owner && "—"}</td>
                     {L.can.admin && <td><div className="actions"><LimitButtons g={g} act={actions(instanceId)} /></div></td>}
                   </tr>

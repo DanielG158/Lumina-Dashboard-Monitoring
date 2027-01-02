@@ -28,7 +28,7 @@ const hook = http.createServer((q, s) => { let b = ""; q.on("data", (c) => (b +=
 await new Promise((r) => hook.on("listening", r));
 const titles = (u) => (hooks[u] ?? []).map((m) => m.title ?? m.text ?? JSON.stringify(m));
 
-const fake = await powerPve({ vms: [{ vmid: 104, name: "web-dev" }, { vmid: 105, name: "db-prod" }, { vmid: 106, name: "batch" }], access: viewOnly(), taskMs: 600 });
+const fake = await powerPve({ vms: [{ vmid: 104, name: "web-dev" }, { vmid: 105, name: "db-prod" }, { vmid: 106, name: "batch" }, { vmid: 107, name: "timed", agent: {} }], access: viewOnly(), taskMs: 600 });
 const dir = mkdtempSync(join(tmpdir(), "lumina-lima-"));
 class Server {
   constructor(name, port) { this.port = port; this.data = join(dir, name); this.base = `http://127.0.0.1:${port}`; this.log = ""; }
@@ -80,7 +80,8 @@ check("an admin is reminded that the token needs a higher role, with the command
 check("the secret of the token is not in the answer", !JSON.stringify(r.data).includes("secret-secret"));
 r = await S.api("PUT", L, { j: admin, body: good }); check("without the role there is no limit", r.status === 409 && !(await guest(104)).limit, r.data?.error);
 fake.state.access.pveum((await S.api("GET", L, { j: admin })).data.check.setup.all.remove);
-r = await S.api("GET", L, { j: admin }); check("after running them on the server it is ready", r.data.obstacle === null && r.data.check.setup === null && r.data.limit === null);
+r = await S.api("GET", L, { j: admin }); check("after running them on the server it is ready", r.data.obstacle === null && r.data.check.setup.one.remove === "" && r.data.limit === null);
+check("only setting its clock is still missing something on this version, and nothing waits for that", r.data.check.clock.by === "lumina" && r.data.check.clock.right === "VM.Monitor" && /VM\.Monitor/.test(r.data.check.setup.one.clock));
 check("nonsense is refused with a readable reason", (await S.api("PUT", L, { j: admin, body: { ...good, amount: 0 } })).status === 400 && (await S.api("PUT", L, { j: admin, body: { ...good, unit: "weeks" } })).status === 400 && (await S.api("PUT", "/api/instances/Prox/guests/abc/limit", { j: admin, body: good })).status === 400 && (await S.api("PUT", "/api/instances/Nope/guests/104/limit", { j: admin, body: good })).status === 404);
 // ---- mail --------------------------------------------------------------------------------------------------------------------------------
 r = await S.api("GET", "/api/limit-mail", { j: admin }); check("without an e-mail channel Lumina says that it cannot send mail", r.data.channel === null && (await S.api("GET", L, { j: admin })).data.mail.ready === false && (await S.api("POST", "/api/limit-mail/test", { j: admin, body: {} })).status === 409);
@@ -148,6 +149,24 @@ await until(() => smtp.mails.length === 2); smtp.mails.length = 0;
 S.sql("UPDATE guest_limits SET set_at = 1, ends_at = ?, mailed = '[]' WHERE vmid = 106", now() + 3 * 86400);
 check("an admin who also gets warnings by mail gets one mail about it, not two", await until(() => smtp.mails.length === 1) && !!(await sleep(9000), smtp.mails.length === 1) && /Reminder: batch will be suspended in 3 days/.test(smtp.mails[0].subject), subjects().join(" | "));
 await S.api("PUT", "/api/instances/Prox/guests/106/limit", { j: admin, body: { permanent: true } });
+
+// ---- its clock, when it wakes up --------------------------------------------------------------------------------------------------------
+{
+  const C = "/api/instances/Prox/guests/107/limit", sleeps = () => until(async () => (await guest(107))?.limit?.state === "suspended" && (await guest(107)).suspended);
+  fake.state.access.pveum((await S.api("GET", C, { j: admin })).data.check.setup.all.clock);
+  r = await S.api("PUT", C, { j: admin, body: { ...good, amount: 1, unit: "days", owner: null, clock: false } }); check("the choice about its clock is stored", r.data.limit.clock === false && (await S.api("GET", C, { j: admin })).data.limit.clock === false);
+  r = await S.api("PUT", C, { j: admin, body: { ...good, amount: 1, unit: "days", owner: null } }); check("without a word about it, it is set", r.data.limit.clock === true);
+  S.sql("UPDATE guest_limits SET set_at = ?, ends_at = ? WHERE vmid = 107", now() - 86400, now() - 60); await sleeps(); S.sql("UPDATE guest_limits SET slept_at = ? WHERE vmid = 107", now() - 3600);
+  fake.sleptLonger(107, 45 * 86400); fake.start(107);
+  check("somebody starts it in Proxmox after 45 days: its clock is set, here with a command in the VM", await until(() => Math.abs(fake.behind(107)) < 2, 40000) && fake.state.ran.length === 1, `${fake.behind(107)} s`);
+  check("signed-in people see what came of it, visitors do not", await until(async () => (await guest(107, op)).clock?.state === "right") && Math.round((await guest(107, op)).clock.behind / 86400) === 45 && (await guest(107, anon)).clock === undefined, JSON.stringify((await guest(107)).clock));
+  const e = (await S.api("GET", "/api/audit?limit=50", { j: admin })).data.find((x) => x.action === "guest-clock");
+  check("and the audit log says that Lumina did it, and how", e?.user === "Lumina" && e.target === "Prox/107" && /^timed: its clock was 45 days behind and was set right with a command in the VM$/.test(e.detail), JSON.stringify(e));
+  await S.api("POST", `${C}/suspend`, { j: admin }); await sleeps(); fake.sleptLonger(107, 5 * 86400);
+  r = await S.api("POST", "/api/instances/Prox/actions/start", { j: op, body: { node: "pve", type: "qemu", vmid: 107, clock: true } });
+  check("\"Wake up\" on the card by an operator: the same", r.status === 200 && await until(() => fake.vm(107).status === "running" && Math.abs(fake.behind(107)) < 2, 40000) && fake.state.ran.length === 2, `${r.status} ${fake.behind(107)} s`);
+  await S.api("PUT", C, { j: admin, body: { permanent: true } });
+}
 
 // ---- a restart in the middle, a rename, a removal ------------------------------------------------------------------------------------
 fake.state.taskMs = 4000;

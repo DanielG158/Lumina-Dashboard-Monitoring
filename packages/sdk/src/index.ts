@@ -12,6 +12,8 @@ export interface ModuleContext {
   emit: (event: string, payload: unknown) => void;
   /** Small notes this instance keeps across restarts (they follow a rename and go when the instance is removed). */
   memory?: ModuleMemory;
+  /** For the history of changes: something was done to a part of this device without anybody pressing a button for it. */
+  note?: (action: string, about: string, detail: string) => void;
 }
 
 export interface ModuleMemory {
@@ -114,21 +116,32 @@ export interface GuestCheck {
   /** the account Lumina uses there */
   account: string;
   /**
-   * What to run on the server to give it the missing rights, for this guest or for all of them, without or with deleting (empty: it
-   * cannot be worked out). `owner`: the user the token belongs to, when nobody could say what that one may do. Null: nothing is missing.
+   * Its clock. One that slept goes on from the time it was suspended until somebody sets it: the server while it wakes the guest, or
+   * Lumina with a command in it (`by`). Both take the guest agent: it answers, it is switched off for this guest, it is switched on but
+   * does not answer, it takes no commands, or it cannot be asked now. `right`: what Lumina's account lacks for it (null: nothing).
    */
-  setup: { owner: string | null; one: { plain: string; remove: string }; all: { plain: string; remove: string } } | null;
+  clock: { by: "server" | "lumina"; agent: "ready" | "off" | "silent" | "refuses" | "unknown"; right: string | null };
+  /**
+   * What to run on the server to give it the missing rights, for this guest or for all of them, without or with the optional ones (empty:
+   * it cannot be worked out). `owner`: the user the token belongs to, when nobody could say what that one may do. Null: nothing is missing.
+   */
+  setup: { owner: string | null; one: GuestSetupText; all: GuestSetupText } | null;
 }
+/** The optional rights are for deleting it and for setting its clock; `both` is with the two of them. */
+export interface GuestSetupText { plain: string; remove: string; clock: string; both: string }
 
 /** Guests that Lumina can put to sleep when their time is over. Whether it should is decided by the core (time limits, Protect, maintenance). */
 export interface GuestControl {
   check: (vmid: number) => Promise<GuestCheck>;
   /** These start something and answer with the number of the task. `uid` is the guest that is meant: another one with its number is left alone. */
   suspend: (vmid: number, uid: string | null) => Promise<string>;
-  wake: (vmid: number, uid: string | null) => Promise<string>;
+  /** `clock`: its clock is set right too. What comes of that is in the device's data and alerts. */
+  wake: (vmid: number, uid: string | null, clock: boolean) => Promise<string>;
   remove: (vmid: number, uid: string | null) => Promise<string>;
   /** how a task ended; null while it is still running */
   outcome: (task: string) => Promise<{ ok: boolean; said: string } | null>;
+  /** It carried on from its saved memory without Lumina having woken it: its clock is looked after from now on, or (`want` false) not any more. */
+  clock: (vmid: number, uid: string | null, want: boolean) => void;
 }
 
 /** It cannot be done right now, but later: a backup of the guest is running, or it was switched off a moment ago. */

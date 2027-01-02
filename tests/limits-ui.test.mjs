@@ -19,7 +19,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await sleep(200); } return false; };
 const now = () => Math.floor(Date.now() / 1000), DAY = 86400;
 const names = ["portal-dev", "portal-test", "billing-dev", "old-crm", "demo-may", "db-prod", "mail-prod", "web-prod"];
-const fake = await powerPve({ vms: [...names.map((name, i) => ({ vmid: 101 + i, name, conf: { onboot: name.endsWith("prod") ? 1 : 0 } })), { vmid: 200, name: "proxy", type: "lxc" }], access: viewOnly(), taskMs: 700, jobs: [{ id: "nightly", enabled: 1, schedule: "02:00", storage: "local", mode: "snapshot", vmid: "101,106,107,108" }] });
+const fake = await powerPve({ vms: [...names.map((name, i) => ({ vmid: 101 + i, name, ...(i === 0 ? { agent: {} } : {}), conf: { onboot: name.endsWith("prod") ? 1 : 0 } })), { vmid: 200, name: "proxy", type: "lxc" }], access: viewOnly(), taskMs: 700, jobs: [{ id: "nightly", enabled: 1, schedule: "02:00", storage: "local", mode: "snapshot", vmid: "101,106,107,108" }] });
 const dir = mkdtempSync(join(tmpdir(), "lumina-limu-")), PORT = 3994, base = `http://127.0.0.1:${PORT}`, data = join(dir, "data");
 const child = spawn("node", [ROOT + "/packages/core/dist/index.js"], { env: { ...process.env, PORT: String(PORT), LUMINA_DATA: data, LUMINA_TLS: "off", LUMINA_UI_DIR: ROOT + "/packages/ui/dist", LOG_LEVEL: "error", LUMINA_LIMIT_SECONDS: "1", LUMINA_CONFIRM_SECONDS: "0", LUMINA_CLEAR_SECONDS: "0", LUMINA_STARTUP_GRACE_SECONDS: "0" }, stdio: "ignore" });
 process.on("exit", () => child.kill()); // also when a check throws
@@ -83,6 +83,17 @@ check("checking again without having run them changes nothing", /needs a higher 
 fake.state.access.pveum(commands);
 await dialog(p).getByRole("button", { name: "Check again" }).click();
 check("after running them the way is free", await until(async () => !/higher role/.test(await dialog(p).innerText()) && (await saveButton.count()) === 1 && !(await saveButton.isDisabled())));
+
+// ---- its clock ----------------------------------------------------------------------------------------------------------------------
+const clock = () => dialog(p).getByLabel("Set its clock right when it wakes up");
+check("its clock is set when it wakes up, if nobody objects; what is missing for that here is said", (await clock().isChecked()) && /needs one more right for that/.test(await dialog(p).innerText()) && !/VM\.Monitor/.test(await dialog(p).innerText()));
+await dialog(p).getByRole("button", { name: "Show how" }).click(); await sleep(200); text = await dialog(p).innerText();
+check("with the commands for it, and what else that right would allow", /To set its clock, Lumina needs one more right in Proxmox/.test(text) && /Know what you allow: with VM\.Monitor, Lumina's token may run any command in this VM, through its guest agent/.test(text) && /VM\.Monitor/.test(await dialog(p).locator("pre").innerText()) && /acl modify \/vms\/101 /.test(await dialog(p).locator("pre").innerText()), text.slice(0, 900).replace(/\n/g, " / "));
+await shot(p, "2b-dialog-clock", false);
+await dialog(p).getByText("Setting the clock too").click(); await sleep(100); check("without it nothing is missing", /Nothing is missing for that/.test(await dialog(p).innerText()) && (await dialog(p).locator("pre").count()) === 0);
+await dialog(p).getByText("Setting the clock too").click(); fake.state.access.pveum(await dialog(p).locator("pre").innerText()); await dialog(p).getByRole("button", { name: "Check again" }).click();
+check("after running them Lumina says that it does it", await until(async () => /Lumina does that, with a command through the guest agent in the VM\./.test(await dialog(p).innerText())) && (await dialog(p).locator("pre").count()) === 0 && (await saveButton.count()) === 1);
+await clock().uncheck(); check("whoever does not want it is told what happens then", /Its clock then goes on from the time it was suspended\./.test(await dialog(p).innerText())); await clock().check();
 
 // ---- setting it ---------------------------------------------------------------------------------------------------------------------
 const amount = dialog(p).getByLabel(/^Suspend it after: how many/), unit = dialog(p).getByLabel(/^Suspend it after: unit/);
@@ -187,20 +198,33 @@ await until(async () => /may delete this VM now/.test(await dialog(a).innerText(
 check("once it may, it goes on to the question", /for good\?/.test(await dialog(a).innerText())); await dialog(a).locator("input").fill("old-crm"); await dialog(a).getByRole("button", { name: "Delete", exact: true }).click();
 check("with the name typed it is deleted, and it disappears from the page", await until(async () => !fake.vm(104) && /old-crm was deleted/.test(await a.locator("body").innerText()) && (await row(a, "old-crm").count()) === 0));
 
-fake.state.access.pveum((await api("GET", "/api/instances/Prox-dev/guests/101/limit", { j: admin })).data.check.setup?.all.remove ?? "");
+fake.state.access.pveum((await api("GET", "/api/instances/Prox-dev/guests/101/limit", { j: admin })).data.check.setup?.all.both ?? "");
+await api("GET", "/api/instances/Prox-dev/guests/101/limit", { j: admin }); await until(async () => (await guests()).find((g) => g.vmid === 101)?.may?.clock === true); await sleep(1500);
 // ---- suspend now, wake up ------------------------------------------------------------------------------------------------------------------
 more = under(p, "portal-dev");
 await more.getByRole("button", { name: "Suspend now" }).click(); await dialog(p).locator("input").fill("portal-dev"); await dialog(p).getByRole("button", { name: "Suspend now" }).click();
 check("Suspend now asks for the name, and the page says when it is done", await until(async () => fake.vm(101).lock === "suspended" && /portal-dev is suspended/.test(await p.locator("body").innerText()), 30000));
+fake.sleptLonger(101, 45 * DAY);
 await row(p, "portal-dev").getByRole("button", { name: "Wake up" }).click();
 check("waking one whose time is over says that it is suspended again after 7 days", /suspends it again after 7 days/.test(await dialog(p).innerText()));
+check("and that its clock is set", /It carries on where it was, and its clock is set right\./.test(await dialog(p).innerText()) && !/Check its clock/.test(await dialog(p).innerText()), (await dialog(p).innerText()).replace(/\n/g, " / "));
 await dialog(p).getByRole("button", { name: "Wake up" }).click();
 check("it runs again", await until(async () => fake.vm(101).status === "running" && /portal-dev is running again/.test(await p.locator("body").innerText()), 30000));
 check("and its details say so", await until(async () => /started again/i.test(await more.innerText())), (await more.innerText()).slice(-260).replace(/\n/g, " / "));
+check("what came of its clock is shown there too", await until(async () => /Its clock was 45 days behind and was set right\./.test(await more.innerText()), 30000) && Math.abs(fake.behind(101)) < 2, (await more.innerText()).slice(-300).replace(/\n/g, " / "));
+await shot(p, "7c-clock-set", false);
 await (await details(p, "demo-may")).getByRole("button", { name: "Give it more time" }).click(); await until(async () => /It runs until/.test(await dialog(p).innerText()));
+check("a VM without a guest agent: what it takes to have its clock set, and that somebody should check it", /That takes the guest agent, and this VM has none yet\./.test(await dialog(p).innerText()) && /Saving wakes it up\. Check its clock afterwards/.test(await dialog(p).innerText()));
+await shot(p, "7d-no-agent", false);
 check("more time for a sleeping one: the dialog says that saving wakes it", /Saving wakes it up/.test(await dialog(p).innerText()) && (await dialog(p).getByRole("button", { name: "Save and wake it up" }).count()) === 1);
 await dialog(p).getByRole("button", { name: "Save and wake it up" }).click();
 check("and it does", await until(async () => fake.vm(105).status === "running"));
+{
+  const k = await open(admin, "alerts"); await until(async () => /Check the clock of demo-may/.test(await k.locator("body").innerText()), 30000);
+  await k.locator("tr", { hasText: "Check the clock of demo-may (VM 105)" }).locator(".a-where .link").click();
+  check("without a guest agent a note asks to check its clock, and leads to the VM", await until(async () => /Check its clock: it may still go on from the time it was suspended\. Lumina can neither see nor set it: its guest agent is not switched on in Proxmox\./.test(await k.locator("tr.guest-more").innerText())), (await k.locator("tr.guest-more").innerText()).slice(-260).replace(/\n/g, " / "));
+  await shot(k, "7e-check-clock", false); await k.close();
+}
 
 // ---- a VM that cannot be suspended -----------------------------------------------------------------------------------------------------------
 fake.vm(107).conf.hostpci0 = "0000:01:00.0";

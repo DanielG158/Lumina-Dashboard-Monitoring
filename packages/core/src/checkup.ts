@@ -103,8 +103,8 @@ function proxmox(i: InstanceState, d: Obj, store: Store, nowS: number): Advice[]
   const blind = running.filter((g) => g.setup?.agent === false);
   add("agent", {
     weight: 1, title: `${count(blind.length, "VM runs", "VMs run")} without the guest agent`,
-    why: "Without it, Proxmox and Lumina cannot see addresses and disk use, a shutdown may not be clean, and a backup can catch a file half written.",
-    how: "Install qemu-guest-agent in the VM (on Windows: the virtio-win guest tools), then switch on QEMU Guest Agent under Options and restart the VM.", items: blind.map((g) => guest(g)),
+    why: "Without it, Proxmox and Lumina cannot see addresses and disk use, a shutdown may not be clean, a backup can catch a file half written, and its clock cannot be set right after it was suspended.",
+    how: "Install qemu-guest-agent in the VM (on Windows: the virtio-win guest tools), then switch on QEMU Guest Agent under Options, shut the VM down and start it once.", items: blind.map((g) => guest(g)),
   });
 
   const leftover = guests.filter((g) => g.setup?.leftover?.length);

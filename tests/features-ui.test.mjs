@@ -180,8 +180,9 @@ check("Energy page: usage, cost, projection and data-quality tiles", /ENERGY USE
 check("Energy page: shows where the power goes (server vs everything else)", /Where the power goes/.test(t) && /Everything else on the UPS/.test(t));
 check("Energy page: explains how it is measured", /How this is measured/.test(t) && /estimate/i.test(t));
 const byDay = () => page.locator('svg[aria-label$="per day"], svg[aria-label$="per hour"]');
+const soFar = Math.max(1, Math.min(3, new Date().getDate() - 1)); // on the first days of a month there are not three yet
 const toCome = (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() - d.getDate(); })();
-check("Energy page: bars for the days so far, and an outline for each one still to come", (await byDay().locator("rect.ebar:not(.expected)").count()) >= 3 && Math.abs((await byDay().locator("rect.ebar.expected").count()) - toCome) <= 1, `${await byDay().locator("rect.ebar:not(.expected)").count()} so far, ${await byDay().locator("rect.ebar.expected").count()} of ${toCome} to come`);
+check("Energy page: bars for the days so far, and an outline for each one still to come", (await byDay().locator("rect.ebar:not(.expected)").count()) >= soFar && Math.abs((await byDay().locator("rect.ebar.expected").count()) - toCome) <= 1, `${await byDay().locator("rect.ebar:not(.expected)").count()} so far, ${await byDay().locator("rect.ebar.expected").count()} of ${toCome} to come`);
 await page.getByRole("button", { name: "Yesterday" }).click(); await page.waitForTimeout(1200);
 t = await text(page);
 check("Yesterday: 2.40 kWh and a flat Rp 3,986 cost (Indonesian number format)", /2\.40/.test(t) && /Rp 3\.986/.test(t), (t.match(/ENERGY USED[\s\S]{0,60}/i) || [""])[0].replace(/\n/g, " "));

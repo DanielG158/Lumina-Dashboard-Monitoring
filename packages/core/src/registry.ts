@@ -1,6 +1,6 @@
 import type { Server } from "socket.io";
 import type { FastifyBaseLogger as Logger } from "fastify";
-import type { AlertCondition, DeviceHistory, GuestControl, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
+import type { AlertCondition, DeviceHistory, GuestControl, ModuleContext, ModuleDefinition, ModuleInstance, ModuleMemory, ModuleStatus, Reading } from "@lumina/sdk";
 
 export interface InstanceOptions {
   intervalMs?: number | null;
@@ -91,6 +91,8 @@ export class ModuleRegistry {
   isProtected: (instanceId: string) => boolean = () => false;
   /** Set by the core: where an instance keeps what it must remember across restarts. */
   memoryOf: (instanceId: string) => ModuleMemory | undefined = () => undefined;
+  /** Set by the core: where a module writes down what it did without anybody pressing a button for it. */
+  noteOf: (instanceId: string) => ModuleContext["note"] = () => undefined;
   /** Set by the core: puts what Lumina itself knows (the time limits of VMs) next to what a device said. */
   enrich: (instanceId: string, moduleId: string, data: unknown) => unknown = (_id, _module, data) => data;
   onPoll: (info: PollInfo) => void = () => undefined;
@@ -160,6 +162,7 @@ export class ModuleRegistry {
       },
       emit: (event, payload) => this.io.emit(`module:${instanceId}:${event}`, payload),
       memory: this.memoryOf(instanceId),
+      note: this.noteOf(instanceId),
     });
 
     await this.stop(instanceId);
@@ -364,6 +367,7 @@ export class ModuleRegistry {
       },
       emit: (event, payload) => this.io.emit(`module:${instanceId}:${event}`, payload),
       memory: this.memoryOf(instanceId),
+      note: this.noteOf(instanceId),
     });
     void this.tick(entry);
     return result;

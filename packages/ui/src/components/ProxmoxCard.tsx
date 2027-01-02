@@ -29,7 +29,7 @@ interface PveNode {
   details?: NodeDetails;
 }
 interface PveGuestBackup { lastBackup: number | null; backupCount: number; backupCovered: boolean; backupExcluded: boolean; backupKnown?: "files" | "history" | null }
-interface PveGuest extends Partial<PveGuestBackup>, Pick<LimitGuest, "suspended" | "limit" | "may"> {
+interface PveGuest extends Partial<PveGuestBackup>, Pick<LimitGuest, "suspended" | "limit" | "may" | "setup" | "clock"> {
   vmid: number; name: string; type: "qemu" | "lxc"; status: string; node: string; cpu: number; mem: number; maxmem: number;
   maxdisk: number; uptime: number; template: boolean;
   /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
@@ -523,7 +523,7 @@ export function ProxmoxCard(props: CardProps) {
       <span>It has been running for {span(g.uptime)}. {op === "stop" ? "Stopping cuts it off without shutting its system down, and it stays off until someone starts it." : "It is unavailable while it restarts."}</span>))) return;
     setPending(`${g.vmid}:${op}`);
     try {
-      await api.action(instance.instanceId, op, { node: g.node, type: g.type, vmid: g.vmid });
+      await api.action(instance.instanceId, op, { node: g.node, type: g.type, vmid: g.vmid, ...(op === "start" && g.suspended && g.limit?.clock !== false ? { clock: true } : {}) });
       if (op === "start" && g.suspended) { notify(`${g.name} is waking up`); wakes(g); return; }
       notify(`${op} sent to ${g.name}`);
       const find = (d: unknown) => ((d as ProxmoxData | null)?.guests ?? []).find((x) => x.vmid === g.vmid && x.node === g.node);

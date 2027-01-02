@@ -58,7 +58,7 @@ export function markWords(mark: string): string {
 }
 
 /** The guest an alert is about, so that a click on the alert leads to it. */
-export const guestOf = (a: ActiveAlert): string | undefined => /^(?:guest-stopped|guest-disk|backup-stale|backup-missing|limit):(\d+)(?::|$)/.exec(a.key)?.[1];
+export const guestOf = (a: ActiveAlert): string | undefined => /^(?:guest-stopped|guest-disk|guest-clock|guest-held|backup-stale|backup-missing|limit):(\d+)(?::|$)/.exec(a.key)?.[1];
 
 /** The device it is about, which can be one behind another Lumina. */
 export const deviceOf = (a: ActiveAlert) => a.origin?.device ?? a.instanceId;

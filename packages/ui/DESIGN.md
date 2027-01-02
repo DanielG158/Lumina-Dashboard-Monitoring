@@ -298,6 +298,7 @@ A sheet of paper over the page (Ctrl K): one input without a box, a hairline, ro
 ### Time limits
 - In a VM's details: the state as one line, what comes next in muted text under it, then the buttons. In the list a tag says the same in two or three words; it is amber only when somebody has to do something.
 - One step at a time: while something is missing (a role in Proxmox), the dialog shows only that, in an amber outline with a 6% tint: what is allowed and what is not (mark and word), the commands wrapped so that all of them can be read, *Copy* and *Check again*. The form comes after it.
+- A tick box is followed by one muted line that says who does it. In amber, that line says what is in the way, and a small button opens the steps in the same outline as above. A right that allows more than it is needed for says so, before the commands.
 - Before anything is saved, the dates it leads to stand in one sentence between two rules, and under the owner's address who gets which mail. Opened again, the time stays as it is until another one is chosen.
 
 ### Plain words

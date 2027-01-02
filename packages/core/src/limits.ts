@@ -35,8 +35,8 @@ const Amount = z.number().int().min(1, "Give it at least one day");
 const TooLong = { message: "That is more than ten years. Choose \"permanent\" for a VM that is never suspended" };
 export const SpanQuery = z.object({ amount: z.coerce.number().pipe(Amount), unit: Unit, graceAmount: z.coerce.number().pipe(Amount), graceUnit: Unit, /** its time stays, and is over then (seconds) */ over: z.coerce.number().int().positive().optional() })
   .refine((b) => b.amount <= MOST[b.unit] && b.graceAmount <= MOST[b.graceUnit], TooLong);
-/** What goes with a limit besides its time: the project it is for, and who is reminded by mail. */
-const Around = { graceAmount: Amount, graceUnit: Unit, note: z.string().trim().max(200).nullable().default(null), owner: z.string().trim().max(600).nullable().default(null) };
+/** What goes with a limit besides its time: the project it is for, who is reminded by mail, and whether its clock is set right when it wakes up. */
+const Around = { graceAmount: Amount, graceUnit: Unit, note: z.string().trim().max(200).nullable().default(null), owner: z.string().trim().max(600).nullable().default(null), clock: z.boolean().default(true) };
 export const LimitBody = z.union([
   z.object({ permanent: z.literal(true) }).strict(),
   /** its time stays as it is, and only what is around it changes */
@@ -87,13 +87,19 @@ export interface LimitView {
   problem: string | null;
   /** why its owner does not get the mails */
   mailProblem: string | null;
+  /** its clock is set right when it is woken */
+  clock: boolean;
 }
 
 export interface SeenGuest {
   vmid: number; name?: string; status?: string; suspended?: boolean; uptime?: number;
   /** seconds: since when it is off (0: for longer than Lumina knows) */
   offSince?: number | null;
-  setup?: { onboot: boolean; uid?: string | null } | null;
+  setup?: { onboot: boolean; uid?: string | null; agent?: boolean | null } | null;
+  /** seconds: when it was seen to carry on from its saved memory; null: it was started afresh */
+  woke?: number | null;
+  /** somebody could set its clock after that: Proxmox itself, or Lumina where its account may */
+  may?: { clock?: boolean | null } | null;
   lastBackup?: number | null; backupKnown?: string | null;
   /** how long its server has been up (seconds) */
   hostUp?: number | null;
@@ -134,6 +140,8 @@ const DAY_S = 86_400;
 const people = (owner: string | null) => { try { return parseAddresses(owner); } catch { return []; } };
 const keyOf = (vmid: number, k: string) => `limit:${vmid}:${k}`;
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** switched off without its memory on disk; one that runs again is neither (that is noticed half a minute later) */
+const onlyOff = (g: SeenGuest | undefined) => g !== undefined && !g.suspended && g.status !== "running";
 
 export class Limits {
   private ticking = false;
@@ -223,7 +231,10 @@ export class Limits {
     }
   }
 
-  private post(r: LimitRow, kind: LetterKind, who: "owner" | "both" | "admins", now: number, g?: SeenGuest, o: { woken?: boolean; to?: string[] } = {}) {
+  /** It goes on with the clock it had when it was suspended, and nobody sets that: whoever works on it should know. */
+  private stale = (r: LimitRow, g: SeenGuest | undefined) => !!g?.woke && (!r.clock || g.may?.clock === false || g.setup?.agent === false);
+
+  private post(r: LimitRow, kind: LetterKind, who: "owner" | "both" | "admins", now: number, g?: SeenGuest, o: { woken?: boolean; stale?: boolean; to?: string[] } = {}) {
     const admins = this.d.mail.admins();
     if (!admins) return;
     const owner = who === "admins" ? [] : o.to ?? people(r.owner), copy = who === "owner" ? [] : admins.filter((a) => !owner.some((x) => x.toLowerCase() === a.toLowerCase()));
@@ -236,7 +247,7 @@ export class Limits {
       instanceId: r.instanceId, vmid: r.vmid, to, cc: owner.length ? copy : [],
       letter: limitLetter(kind, {
         name: r.name, vmid: r.vmid, device: r.instanceId, project: r.note, endsAt: r.endsAt, sleptAt: r.sleptAt, askAt, days: Math.round((Date.parse(until) - Date.parse(today)) / 86_400_000),
-        warned: WARN_DAYS.filter((n) => atHour(addDays(end, -n), MORNING, tz) > now), off: r.sleptAt !== null && g !== undefined && !g.suspended, woken: o.woken,
+        warned: WARN_DAYS.filter((n) => atHour(addDays(end, -n), MORNING, tz) > now), off: r.sleptAt !== null && onlyOff(g), woken: o.woken, stale: o.stale ?? this.stale(r, g),
         reason: kind === "failed" ? r.error : kind === "soon" && r.setAt === 0 ? r.waiting : null, lastBackup: !g || (!g.lastBackup && !g.backupKnown) ? undefined : g.lastBackup ?? null,
         answer: admins.length > 0, owner: owner.length > 0, admins: copy.length > 0,
       }, this.date, (s) => long.format(s * 1000).replace(",", ""), `${String(EVENING).padStart(2, "0")}:00`),
@@ -300,6 +311,7 @@ export class Limits {
         if (withHost) r.endsAt = this.nextEvening(now + 3600);
         else { r.endsAt = atHour(addDays(dayOf(now * 1000, tz), WOKEN_DAYS), EVENING, tz); r.askAt = null; r.kept = false; r.mailed = []; }
         this.audit(r, "guest-woken", withHost ? "its server was restarted" : `started again without more time; suspended again on ${this.date(r.endsAt)}`);
+        if (r.clock && g.woke) this.d.control(r.instanceId)?.clock(r.vmid, r.uid, true);
         changed = true;
       }
     } else if (now >= r.endsAt && g.status === "stopped" && typeof g.offSince === "number" && now - g.offSince >= OFF_S) {
@@ -365,7 +377,7 @@ export class Limits {
     const state = r.task ? (r.task.kind === "delete" ? "deleting" : "suspending") : r.sleptAt === null ? "running" : r.kept ? "kept" : now >= (r.askAt ?? Infinity) ? "ask" : "suspended";
     return {
       state, endsAt: r.endsAt, sleptAt: r.sleptAt, askAt: r.askAt, woke: r.wokeAt !== null, amount: r.amount, unit: r.unit, graceAmount: r.graceAmount, graceUnit: r.graceUnit,
-      note: r.note, owner: r.owner, by: r.createdBy, problem: r.error ?? r.waiting, mailProblem: r.mailError,
+      note: r.note, owner: r.owner, by: r.createdBy, problem: r.error ?? r.waiting, mailProblem: r.mailError, clock: r.clock,
     };
   }
 
@@ -387,7 +399,7 @@ export class Limits {
       const day = dayOf(r.endsAt * 1000, tz), left = Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000);
       const when = left <= 0 ? "today" : left === 1 ? "tomorrow" : `in ${left} days`, at = `${String(EVENING).padStart(2, "0")}:00`;
       // somebody had switched it off before its time was over: then there is no saved memory to speak of
-      const g = guests.find((x) => x.vmid === r.vmid), off = g !== undefined && !g.suspended;
+      const g = guests.find((x) => x.vmid === r.vmid), off = onlyOff(g);
       if (state === "running") {
         const stage = this.stage(r, now);
         if (r.error && now >= r.endsAt) raise("failed", { severity: "warning", title: `${who} could not be suspended`, detail: `${r.error}. The VM keeps running, and Lumina tries again every evening.${note}` });
@@ -445,11 +457,12 @@ export class Limits {
       const c = await this.check(instanceId, vmid), stop = this.obstacle(c);
       if (old?.uid && c.uid && old.uid !== c.uid) { await this.stranger(old, c.name, now); throw refuse(409, `VM ${vmid} is another VM now, so its old time limit was dropped. Look again`); }
       if (!old && stop) throw refuse(409, stop);
-      const wake = old !== undefined && old.sleptAt !== null && c.suspended;
+      const wake = old !== undefined && old.sleptAt !== null && c.suspended, clock = "permanent" in b ? old!.clock : b.clock;
+      const stale = !clock || c.clock.right !== null || c.clock.agent === "off";
       if (wake) {
         const control = this.controlOf(instanceId);
         try {
-          const task = await control.wake(vmid, old.uid);
+          const task = await control.wake(vmid, old.uid, clock);
           // what goes wrong (too little memory left on the server) goes wrong at once; then nothing has changed
           for (const until = Date.now() + 6000; Date.now() < until; await pause(400)) {
             const end = await control.outcome(task).catch(() => null);
@@ -457,20 +470,20 @@ export class Limits {
             if (end) break;
           }
         } catch (err) { if (!(err instanceof GuestBusy)) throw refuse(502, `It could not be woken up: ${plain(err)}`); }
-      }
+      } else if (old) this.clockTo(old, clock);
       let row: LimitRow | null = null;
       this.d.mail.drop(instanceId, vmid);
-      if ("permanent" in b) { this.post(old!, "permanent", "owner", now, undefined, { woken: wake }); this.forget(old!, now); }
+      if ("permanent" in b) { this.post(old!, "permanent", "owner", now, undefined, { woken: wake, stale }); this.forget(old!, now); }
       else {
         row = {
-          instanceId, vmid, uid: c.uid, name: c.name, amount: b.amount, unit: b.unit, graceAmount: b.graceAmount, graceUnit: b.graceUnit, note: b.note || null, owner, createdBy: by.user,
+          instanceId, vmid, uid: c.uid, name: c.name, amount: b.amount, unit: b.unit, graceAmount: b.graceAmount, graceUnit: b.graceUnit, note: b.note || null, owner, clock, createdBy: by.user,
           setAt: now, endsAt: limitDates(nowMs, b, this.d.tz()).endsAt, sleptAt: null, askAt: null, kept: false, wokeAt: null, wokeWithHost: false, task: null, triedAt: null, error: null, waiting: null,
           mailed: [], mailError: owner === old?.owner ? old?.mailError ?? null : null,
         };
         this.d.store.limits.add(row);
         this.d.close(instanceId, keyOf(vmid, ""));
         const [known, fresh] = this.owners(row, old);
-        if (known.length) this.post(row, "changed", "owner", now, undefined, { woken: wake, to: known });
+        if (known.length) this.post(row, "changed", "owner", now, undefined, { woken: wake, stale, to: known });
         if (fresh.length) this.post(row, "given", "owner", now, undefined, { to: fresh });
       }
       this.audit(row ?? old!, row ? (old ? "limit-changed" : "limit-set") : "limit-removed", row ? `suspended on ${this.date(row.endsAt)}${wake ? ", woken up" : ""}` : wake ? "permanent, woken up" : "permanent", by.user, by.ip);
@@ -479,21 +492,25 @@ export class Limits {
     });
   }
 
+  /** What was chosen about its clock counts at once, also for one that woke up before that. */
+  private clockTo(old: LimitRow, want: boolean) { if (want !== old.clock) this.d.control(old.instanceId)?.clock(old.vmid, old.uid, want && old.wokeAt !== null && !!this.seen(old)?.woke); }
+
   /** Its owners now: those who know about it already, and those who are new to it. */
   private owners(r: LimitRow, old: LimitRow | undefined): [string[], string[]] {
     const before = people(old?.owner ?? null).map((a) => a.toLowerCase()), all = people(r.owner);
     return [all.filter((a) => before.includes(a.toLowerCase())), all.filter((a) => !before.includes(a.toLowerCase()))];
   }
 
-  /** Its time stays as it is: only the grace period, the project or who is reminded has changed. */
-  private around(old: LimitRow, b: { graceAmount: number; graceUnit: SpanUnit; note: string | null; owner: string | null }, owner: string | null, by: { user: string; ip: string | null }, now: number): LimitView {
-    const r: LimitRow = { ...old, graceAmount: b.graceAmount, graceUnit: b.graceUnit, note: b.note || null, owner, mailError: owner === old.owner ? old.mailError : null };
+  /** Its time stays as it is: only the grace period, the project, its clock or who is reminded has changed. */
+  private around(old: LimitRow, b: { graceAmount: number; graceUnit: SpanUnit; note: string | null; owner: string | null; clock: boolean }, owner: string | null, by: { user: string; ip: string | null }, now: number): LimitView {
+    const r: LimitRow = { ...old, graceAmount: b.graceAmount, graceUnit: b.graceUnit, note: b.note || null, owner, clock: b.clock, mailError: owner === old.owner ? old.mailError : null };
     if (r.sleptAt !== null && (r.graceAmount !== old.graceAmount || r.graceUnit !== old.graceUnit)) {
       r.askAt = this.asksAt(r, r.sleptAt);
       r.mailed = r.mailed.filter((k) => k !== "grace" && k !== "ask");
     }
     this.d.store.limits.add(r);
-    this.audit(r, "limit-changed", [r.note !== old.note ? "project" : "", owner !== old.owner ? `owner ${owner ?? "none"}` : "", r.askAt !== old.askAt || r.graceAmount !== old.graceAmount || r.graceUnit !== old.graceUnit ? `grace period ${spanText(r.graceAmount, r.graceUnit)}` : ""].filter(Boolean).join(", ") || "nothing new", by.user, by.ip);
+    this.clockTo(old, r.clock);
+    this.audit(r, "limit-changed", [r.note !== old.note ? "project" : "", r.clock !== old.clock ? (r.clock ? "its clock is set when it wakes up" : "its clock is left alone") : "", owner !== old.owner ? `owner ${owner ?? "none"}` : "", r.askAt !== old.askAt || r.graceAmount !== old.graceAmount || r.graceUnit !== old.graceUnit ? `grace period ${spanText(r.graceAmount, r.graceUnit)}` : ""].filter(Boolean).join(", ") || "nothing new", by.user, by.ip);
     const fresh = this.owners(r, old)[1], state = this.view(r, now).state;
     if (fresh.length) this.post(r, state === "running" ? "given" : state === "kept" ? "kept" : state === "ask" ? "ask" : "suspended", "owner", now, this.seen(r), { to: fresh });
     this.d.changed(r.instanceId);

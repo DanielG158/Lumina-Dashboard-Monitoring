@@ -1,3 +1,4 @@
+import { agentOn } from "./clock.js";
 import { guestUid } from "./limits.js";
 
 /**
@@ -15,6 +16,10 @@ export interface GuestNote {
   boot?: 1;
   /** it has been up since its host was started a moment ago: if it goes off now, that is news at once */
   ran?: 1;
+  /** seconds: since when its memory has been on disk */
+  asleep?: number;
+  /** (while it runs) it carried on from that memory: since when it had slept, and when it was first seen awake */
+  woke?: [number, number];
 }
 export type GuestBook = Record<string, GuestNote>;
 
@@ -46,15 +51,17 @@ export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task
   for (const g of guests) {
     if (g.template === 1 || typeof g.vmid !== "number") continue;
     const old = book?.[g.vmid];
-    // a backup in "stop" mode switches the guest off and on again by itself; "unknown" means its node does not answer
-    const running = g.status === "running" || g.lock === "backup";
+    // a backup in "stop" mode switches the guest off and on again by itself; a VM that somebody paused is not off; "unknown" means its node does not answer
+    const running = g.status === "running" || g.status === "paused" || g.lock === "backup";
     if (g.status === "unknown" && old) { next[g.vmid] = old; continue; }
     const up = g.node ? uptime[g.node] : undefined, starting = up !== undefined && up < HOST_START_S;
     // It ran until the host went down, or was shut down along with it: now it is starting. Not one that has been seen up since.
     const wentAlong = old && !old.ran && (old.off === null || (up !== undefined && old.off > 0 && old.off <= nowS - up + 30 && old.off >= nowS - up - NEAR_S));
-    if (!running && starting && wentAlong) { next[g.vmid] = { off: null, boot: 1 }; if (!old.boot) changed = true; continue; }
+    // one that slept before Lumina kept count of it: since it went off
+    const asleep = g.lock === "suspended" ? { asleep: old?.asleep ?? (old?.off || nowS) } : {};
+    if (!running && starting && wentAlong) { next[g.vmid] = { off: null, boot: 1, ...asleep }; if (!old.boot) changed = true; continue; }
     let note: GuestNote;
-    if (running) note = starting ? { off: null, ran: 1 } : { off: null };
+    if (running) note = { off: null, ...(starting ? { ran: 1 as const } : {}), ...(old?.asleep ? { woke: [old.asleep, nowS] as [number, number] } : old?.woke ? { woke: old.woke } : {}) };
     else if (!old) note = { off: book === null ? 0 : nowS };
     else if (old.off === null) note = meant.has(g.vmid) ? { off: nowS } : { off: nowS, seen: 1, ...(old.boot ? { boot: 1 } : {}) };
     else note = { ...old };
@@ -62,6 +69,7 @@ export function trackGuests(book: GuestBook | null, guests: Guest[], tasks: Task
       const who = stoppedBy(tasks, g.vmid, note.off);
       if (who) note.by = who;
     }
+    if (!running) { delete note.asleep; Object.assign(note, asleep); }
     if (JSON.stringify(note) !== JSON.stringify(old)) changed = true;
     next[g.vmid] = note;
   }
@@ -91,7 +99,7 @@ export function guestSetup(type: string | undefined, c: Record<string, unknown>)
   const cd = Object.keys(c).filter((k) => /^(ide|sata|scsi)\d+$/.test(k)).map(text).find((v) => /media=cdrom/.test(v) && !/^none\b/.test(v) && !/cloudinit/.test(v));
   return {
     onboot: text("onboot") === "1",
-    agent: type === "qemu" ? /^(1|enabled=1)(,|$)/.test(text("agent")) || /(^|,)enabled=1(,|$)/.test(text("agent")) : null,
+    agent: type === "qemu" ? agentOn(c.agent) : null,
     leftover: Object.keys(c).filter((k) => /^unused\d+$/.test(k)).map((k) => text(k).split(",")[0]),
     cdrom: cd ? cd.split(",")[0] : null,
     ...(type === "qemu" ? { uid: guestUid(c) } : {}),

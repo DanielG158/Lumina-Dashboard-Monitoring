@@ -22,6 +22,8 @@ export interface About {
   off: boolean;
   /** it was woken up by what is told here */
   woken?: boolean;
+  /** its clock goes on from the time it was suspended, and nobody sets it */
+  stale?: boolean;
   /** an earlier sentence that belongs in front, or why it did not work */
   reason?: string | null;
   /** seconds; null: none was found; undefined: nobody knows */
@@ -42,16 +44,17 @@ export function limitLetter(kind: LetterKind, a: About, day: (s: number) => stri
   const ask = (what: string) => (a.answer ? `${what} Answer this mail` : `${what} Tell an admin`);
   const kept = "Everything in it is kept the way it was.";
   const later = `If nobody asks for it, it may be deleted after ${day(a.askAt)}.`;
+  const clock = "Check its clock: it goes on from the time it was suspended.", up = a.woken ? [`It was woken up and carries on where it was.${a.stale ? ` ${clock}` : ""}`] : [];
   const backup = a.lastBackup === undefined ? [] : a.lastBackup ? [`Its last backup is from ${day(a.lastBackup)}.`] : ["No backup of it was found, so nothing would be left of it."];
   const l: Record<LetterKind, () => Pick<Letter, "subject" | "heading" | "body" | "tone"> & { link?: boolean }> = {
     given: () => ({ subject: `${n} runs until ${day(a.endsAt)}`, heading: `${n} runs until ${day(a.endsAt)}`, tone: "info", body: [
       `This server was given a time limit. Its time is over on ${when}. Then it is suspended: it is switched off. ${kept}`,
       ...(a.warned.length ? [`You are reminded ${nice(a.warned)} before.`] : []), `${ask("Do you need it longer?")}, and an admin can give it more time. That is also possible after it was suspended.`, later] }),
     changed: () => ({ subject: `${n} now runs until ${day(a.endsAt)}`, heading: `${n} now runs until ${day(a.endsAt)}`, tone: "info", body: [
-      ...(a.woken ? ["It was woken up and carries on where it was. Check its clock: it goes on from the time it was suspended."] : []), `An admin changed the time limit of this server. Its time is over on ${when}. Then it is suspended: it is switched off. ${kept}`,
+      ...up, `An admin changed the time limit of this server. Its time is over on ${when}. Then it is suspended: it is switched off. ${kept}`,
       ...(a.warned.length ? [`You are reminded ${nice(a.warned)} before.`] : [])] }),
     permanent: () => ({ subject: `${n} has no time limit any more`, heading: `${n} has no time limit any more`, tone: "info", body: [
-      ...(a.woken ? ["It was woken up and carries on where it was. Check its clock: it goes on from the time it was suspended."] : []), "An admin took the time limit off this server. It is not suspended any more."] }),
+      ...up, "An admin took the time limit off this server. It is not suspended any more."] }),
     soon: () => ({ subject: `Reminder: ${n} will be suspended ${ins}, on ${day(a.endsAt)}`, heading: `${n} will be suspended ${ins}`, tone: "warning", body: [
       ...(a.reason ? [sentence(a.reason)] : []), `Its time is over on ${when}. Then it is switched off, and what runs on it can no longer be reached. ${kept}`,
       `${ask("Do you still need it?")} before then, and an admin can give it more time.`, later] }),
@@ -59,7 +62,7 @@ export function limitLetter(kind: LetterKind, a: About, day: (s: number) => stri
       a.off ? "Its time is over. It was switched off already, and it stays that way." : `Its time is over, so it was switched off on ${long(a.sleptAt ?? a.endsAt)}. ${kept}`,
       `${ask("Do you need it again?")}: an admin can wake it up${a.off ? "" : ", and it carries on where it was"}.`, `If nobody asks for it, it may be deleted after ${long(a.askAt)}.`] }),
     woke: () => ({ subject: `${n} was started again and runs until ${day(a.endsAt)}`, heading: `${n} was started again`, tone: "warning", body: [
-      `Its time was over, but somebody started it without giving it more time. It is suspended again on ${when}.`, `${ask("Do you need it longer?")}, and an admin can give it more time.`] }),
+      `Its time was over, but somebody started it without giving it more time. It is suspended again on ${when}.`, ...(a.stale ? [clock] : []), `${ask("Do you need it longer?")}, and an admin can give it more time.`] }),
     grace: () => ({ subject: `Reminder: ${n} may be deleted ${ins}`, heading: `${n} may be deleted ${ins}`, tone: "warning", body: [
       `It has been ${a.off ? "off" : "suspended"} since ${day(a.sleptAt ?? a.endsAt)}. Its grace period ends on ${long(a.askAt)}. After that an admin decides whether it is deleted.`, ...backup,
       `${ask("Do you need it, or anything on it?")} before then.`] }),

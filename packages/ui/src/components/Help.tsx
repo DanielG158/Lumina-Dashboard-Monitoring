@@ -12,7 +12,7 @@ const PAGES: Record<string, [string, string[]]> = {
   instances: ["Devices", [
     "Each card is one thing Lumina watches. Open a card for the details.",
     "Pause stops checking a device and takes it out of the health status. Protect switches off every stop, restart and delete action for it.",
-    "A VM can have a time limit: open it on its Proxmox card. When its time is over it is suspended with everything in it kept, and after a grace period Lumina asks whether to delete it.",
+    "A VM can have a time limit: open it on its Proxmox card. When its time is over it is suspended with everything in it kept, and after a grace period Lumina asks whether to delete it. When it wakes up, its clock is set right.",
   ]],
   alerts: ["Alerts", [
     "Acknowledge says you know about a problem: daily reminders skip it and it stays listed.",

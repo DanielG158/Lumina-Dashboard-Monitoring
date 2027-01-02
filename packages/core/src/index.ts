@@ -142,6 +142,7 @@ const audit = (req: FastifyRequest, action: string, target: string | null = null
 
 const registry = new ModuleRegistry(io, app.log);
 registry.memoryOf = (id) => ({ get: (key) => store.memory.get(id, key), set: (key, value) => { store.memory.set(id, key, value); } });
+registry.noteOf = (id) => (action, about, detail) => { store.audit.add("Lumina", action, `${id}/${about}`, detail.slice(0, 300), null); };
 for (const mod of [proxmox, apcupsd, ilo4, cloudflare, uptimeKuma, luminaRemote, netcheck, snmpModule, omada, tplinkRouter, iloSnmp]) registry.register(mod);
 registry.redact = redactState;
 

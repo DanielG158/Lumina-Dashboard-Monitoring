@@ -72,6 +72,8 @@ export interface LimitRow {
   /** who is reminded by mail: addresses, separated by commas */
   owner: string | null;
   createdBy: string | null;
+  /** its clock is set right when it is woken */
+  clock: boolean;
   /** when it was given its time (0: warn about the end in any case) */
   setAt: number;
   /** when it is suspended */
@@ -325,6 +327,7 @@ export function openDb(path: string) {
       owner          TEXT,
       mailed         TEXT NOT NULL DEFAULT '[]',
       mail_error     TEXT,
+      clock          INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (instance_id, vmid)
     );
     -- Mails about them that the mail server has not taken yet.
@@ -391,6 +394,9 @@ export function openDb(path: string) {
   if (!tokenCols.includes("detail")) db.exec("ALTER TABLE api_tokens ADD COLUMN detail INTEGER NOT NULL DEFAULT 0");
   if (!tokenCols.includes("expires_at")) db.exec("ALTER TABLE api_tokens ADD COLUMN expires_at INTEGER");
 
+  const limitCols = (db.prepare("PRAGMA table_info(guest_limits)").all() as { name: string }[]).map((c) => c.name);
+  if (!limitCols.includes("clock")) db.exec("ALTER TABLE guest_limits ADD COLUMN clock INTEGER NOT NULL DEFAULT 1");
+
   const eventCols = (db.prepare("PRAGMA table_info(events)").all() as { name: string }[]).map((c) => c.name);
   if (!eventCols.includes("notified")) db.exec("ALTER TABLE events ADD COLUMN notified INTEGER NOT NULL DEFAULT 1");
 
@@ -446,12 +452,12 @@ export function openDb(path: string) {
 
   type RawLimit = {
     instance_id: string; vmid: number; uid: string | null; name: string; amount: number; unit: SpanUnit; grace_amount: number; grace_unit: SpanUnit; note: string | null; created_by: string | null;
-    set_at: number; ends_at: number; slept_at: number | null; ask_at: number | null; kept: number; woke_at: number | null; woke_with_host: number; task: string | null; tried_at: number | null; error: string | null; waiting: string | null; owner: string | null; mailed: string; mail_error: string | null;
+    set_at: number; ends_at: number; slept_at: number | null; ask_at: number | null; kept: number; woke_at: number | null; woke_with_host: number; task: string | null; tried_at: number | null; error: string | null; waiting: string | null; owner: string | null; mailed: string; mail_error: string | null; clock: number;
   };
   const toLimit = (r: RawLimit): LimitRow => ({
     instanceId: r.instance_id, vmid: r.vmid, uid: r.uid, name: r.name, amount: r.amount, unit: r.unit, graceAmount: r.grace_amount, graceUnit: r.grace_unit, note: r.note, createdBy: r.created_by,
     setAt: r.set_at, endsAt: r.ends_at, sleptAt: r.slept_at, askAt: r.ask_at, kept: r.kept === 1, wokeAt: r.woke_at, wokeWithHost: r.woke_with_host === 1,
-    task: r.task ? (JSON.parse(r.task) as LimitRow["task"]) : null, triedAt: r.tried_at, error: r.error, waiting: r.waiting, owner: r.owner, mailed: JSON.parse(r.mailed) as string[], mailError: r.mail_error,
+    task: r.task ? (JSON.parse(r.task) as LimitRow["task"]) : null, triedAt: r.tried_at, error: r.error, waiting: r.waiting, owner: r.owner, mailed: JSON.parse(r.mailed) as string[], mailError: r.mail_error, clock: r.clock === 1,
   });
 
   type RawChannel = { id: number; name: string; type: string; config: string; enabled: number; min_severity: ChannelRow["minSeverity"]; route: string | null; last_error: string | null; last_sent_at: number | null };
@@ -897,9 +903,9 @@ export function openDb(path: string) {
         return r && toLimit(r);
       },
       add: (l: LimitRow) =>
-        db.prepare(`INSERT OR REPLACE INTO guest_limits (instance_id, vmid, uid, name, amount, unit, grace_amount, grace_unit, note, created_by, set_at, ends_at, slept_at, ask_at, kept, woke_at, woke_with_host, task, tried_at, error, waiting, owner, mailed, mail_error)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(l.instanceId, l.vmid, l.uid, l.name, l.amount, l.unit, l.graceAmount, l.graceUnit, l.note, l.createdBy, l.setAt, l.endsAt, l.sleptAt, l.askAt, l.kept ? 1 : 0, l.wokeAt, l.wokeWithHost ? 1 : 0, l.task ? JSON.stringify(l.task) : null, l.triedAt, l.error, l.waiting, l.owner, JSON.stringify(l.mailed), l.mailError),
+        db.prepare(`INSERT OR REPLACE INTO guest_limits (instance_id, vmid, uid, name, amount, unit, grace_amount, grace_unit, note, created_by, set_at, ends_at, slept_at, ask_at, kept, woke_at, woke_with_host, task, tried_at, error, waiting, owner, mailed, mail_error, clock)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(l.instanceId, l.vmid, l.uid, l.name, l.amount, l.unit, l.graceAmount, l.graceUnit, l.note, l.createdBy, l.setAt, l.endsAt, l.sleptAt, l.askAt, l.kept ? 1 : 0, l.wokeAt, l.wokeWithHost ? 1 : 0, l.task ? JSON.stringify(l.task) : null, l.triedAt, l.error, l.waiting, l.owner, JSON.stringify(l.mailed), l.mailError, l.clock ? 1 : 0),
       /** Only an entry that is still there: its device may have been removed or renamed while Proxmox was working. */
       save: (l: LimitRow) =>
         db.prepare(`UPDATE guest_limits SET name = ?, set_at = ?, ends_at = ?, slept_at = ?, ask_at = ?, kept = ?, woke_at = ?, woke_with_host = ?, task = ?, tried_at = ?, error = ?, waiting = ?, mailed = ? WHERE instance_id = ? AND vmid = ?`)

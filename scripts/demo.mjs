@@ -56,8 +56,12 @@ const pve = https.createServer(tls, (q, s) => {
       if (g && vm[2] === "suspend") { asleep.add(g[0]); g[3] = 0; } else if (g && vm[2] === "start") { asleep.delete(g[0]); g[3] = 1; } else if (g && q.method === "DELETE") GUESTS.splice(GUESTS.indexOf(g), 1);
       return send("UPID:atlas:demo");
     }
-    if (g && vm[2] === "current") return send({ status: g[3] ? "running" : "stopped", ...(asleep.has(g[0]) ? { lock: "suspended" } : {}) });
+    if (g && vm[2] === "current") return send({ status: g[3] ? "running" : "stopped", qmpstatus: g[3] ? "running" : "stopped", ...(asleep.has(g[0]) ? { lock: "suspended" } : {}) });
     if (path.startsWith("/nodes/atlas/tasks/")) return send({ status: "stopped", exitstatus: "OK" });
+    if (path === "/version") return send({ version: "9.3.1", release: "9.3" });
+    // the guest agent: enough of it to show that a VM wakes up with the right time
+    const ask = /^\/nodes\/atlas\/qemu\/(\d+)\/agent\/(info|get-time)$/.exec(path);
+    if (ask && ask[1] !== "112") return send({ result: ask[2] === "info" ? { version: "10.0.2", supported_commands: [{ name: "guest-set-time", enabled: true }, { name: "guest-exec", enabled: true }] } : Date.now() * 1e6 });
     const mem = GUESTS.reduce((a, g) => a + (g[3] ? g[5] * 0.62 * GB : 0), 14 * GB), up = 47 * DAY;
     if (path === "/nodes") return send([{ node: "atlas", status: "online", cpu: cpuNow(t) / 32, mem, maxmem: 128 * GB, disk: 41 * GB, maxdisk: 94 * GB, uptime: up }]);
     if (path === "/cluster/resources") return send([
@@ -72,7 +76,7 @@ const pve = https.createServer(tls, (q, s) => {
     const only = new URL(q.url, "https://x").searchParams.get("path");
     if (path === "/access/permissions" && only) return send({ [only]: { "VM.Audit": 1, "VM.PowerMgmt": 1, "VM.Config.Disk": 1, "VM.Allocate": 1, "Datastore.Audit": 1, "Datastore.AllocateSpace": 1 } });
     if (path === "/access/permissions") return send({ "/": { "VM.Audit": 1, "VM.PowerMgmt": 1, "VM.Config.Disk": 1, "VM.Allocate": 1, "Datastore.Audit": 1, "Datastore.AllocateSpace": 1, "Sys.Audit": 1, "VM.Backup": 1, "Datastore.Allocate": 1 }, "/storage/backup": { "Datastore.Allocate": 1, "Datastore.Audit": 1 } });
-    if (path === "/nodes/atlas/status") return send({ cpuinfo: { cpus: 32, sockets: 2, model: "Intel(R) Xeon(R) CPU E5-2640 v3 @ 2.60GHz" }, loadavg: [String(cpuNow(t).toFixed(2)), "3.1", "2.9"], memory: { used: mem, total: 128 * GB, available: 128 * GB - mem }, swap: { used: 0, total: 8 * GB }, rootfs: { used: 41 * GB, total: 94 * GB }, pveversion: "pve-manager/9.0.11/demo", kversion: "Linux 6.14.11-4-pve", wait: 0.004 });
+    if (path === "/nodes/atlas/status") return send({ cpuinfo: { cpus: 32, sockets: 2, model: "Intel(R) Xeon(R) CPU E5-2640 v3 @ 2.60GHz" }, loadavg: [String(cpuNow(t).toFixed(2)), "3.1", "2.9"], memory: { used: mem, total: 128 * GB, available: 128 * GB - mem }, swap: { used: 0, total: 8 * GB }, rootfs: { used: 41 * GB, total: 94 * GB }, pveversion: "pve-manager/9.3.1/demo", kversion: "Linux 6.14.11-4-pve", wait: 0.004 });
     if (path === "/nodes/atlas/apt/update") return send(Array.from({ length: 12 }, (_, i) => ({ Package: `package-${i}`, Version: "2", OldVersion: "1", Origin: "Debian" })));
     if (path === "/nodes/atlas/disks/list") return send(DISKS.map(([devpath, model, type, size], i) => ({ devpath, model, type, size, serial: `DEMO${1000 + i}`, health: "PASSED", wearout: type === "nvme" ? 96 : "N/A", used: type === "nvme" ? "ZFS" : "ZFS" })));
     if (path === "/nodes/atlas/disks/smart") return send(/nvme/.test(p) ? { health: "PASSED", type: "text", text: "Percentage Used: 4%\nPower On Hours: 9,120\nTemperature: 41 Celsius\nMedia and Data Integrity Errors: 0" } : { health: "PASSED", type: "ata", attributes: [{ id: "  5", name: "Reallocated_Sector_Ct", raw: "0", value: 100, worst: 100, threshold: 5 }, { id: "  9", name: "Power_On_Hours", raw: "21840", value: 70, worst: 70, threshold: 0 }, { id: "194", name: "Temperature_Celsius", raw: "36", value: 64, worst: 50, threshold: 0 }] });

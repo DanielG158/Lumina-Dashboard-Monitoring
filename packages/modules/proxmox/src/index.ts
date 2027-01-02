@@ -3,6 +3,7 @@ import { Agent, request } from "node:https";
 import { countHistory, defineModule, describeRise, diskIds, driveAge, driveWear, pinnedAgent, riseRev, twinVolumes, type AlertCondition, type CountTrend } from "@lumina/sdk";
 import { backupHistory, has, seesBackupFiles, seesJobHistory, updateNoJob, type NoJob, type NoJobMemory } from "./backups.js";
 import { guestSetup, type GuestSetup, CRASH_NEWS_S, STOP_NEWS_S, trackGuests, type GuestBook } from "./guests.js";
+import { clockWay, howLong, type GuestClock } from "./clock.js";
 import { NEED, failedGuests, guestControl, onlyAsleep } from "./limits.js";
 
 const ConfigSchema = z.object({
@@ -351,6 +352,8 @@ const GuestTarget = z.object({
   vmid: z.number().int(),
 });
 
+/** `clock`: one that slept gets its clock set right as well */
+const StartInput = GuestTarget.extend({ clock: z.boolean().optional() });
 const SnapshotInput = GuestTarget.extend({
   name: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/, "Use letters, digits, - and _, starting with a letter (max 40)").optional(),
   description: z.string().max(200).optional(),
@@ -486,7 +489,14 @@ export default defineModule<Config>({
     /** guests Lumina itself was asked to stop or reboot just now: that is not "it stopped by itself" */
     const meant = new Map<number, number>();
     // writing a lot of memory to a slow storage can take an hour or more
-    const control = guestControl(pve, config.tokenId, { expect: (vmid) => { meant.set(vmid, Date.now() + 2 * 3600_000); }, forget: (vmid) => { meant.delete(vmid); } }, () => { cache.delete("perms"); });
+    const { control, clocks } = guestControl(pve, config.tokenId, {
+      news: { expect: (vmid) => { meant.set(vmid, Date.now() + 2 * 3600_000); }, forget: (vmid) => { meant.delete(vmid); } },
+      fresh: () => { cache.delete("perms"); },
+      slept: (vmid) => guestBook?.[vmid]?.asleep ?? guestBook?.[vmid]?.woke?.[0] ?? null,
+      memory: ctx.memory,
+      note: (vmid, what) => { ctx.log.info(what); ctx.note?.("guest-clock", String(vmid), what); },
+      warn: (what) => ctx.log.warn(what),
+    });
     /** backup jobs that failed only because some of their guests are suspended, by task: a finished job never changes */
     const asleepJobs = new Map<string, boolean>();
 
@@ -567,6 +577,8 @@ export default defineModule<Config>({
         const guests = resources.filter((r) => r.type === "qemu" || r.type === "lxc");
         // Proxmox renews who is running only every ten seconds or so, but knows at once that a VM was suspended: that one is off.
         for (const g of guests) if (g.lock === "suspended" && g.status === "running") Object.assign(g, { status: "stopped", uptime: 0, cpu: 0, mem: 0 });
+        // it may also still say "paused" of one that Lumina paused for an instant, to set its clock
+        for (const g of guests) if (g.status === "paused" && clocks.justPaused(g.vmid as number)) g.status = "running";
         refreshDetails(guests);
         // Proxmox does not back up a suspended VM, and calls the whole job failed for it. The log says whether that was all.
         const lately = tasks.filter((t) => t.type === "vzdump" && t.endtime && t.endtime > Date.now() / 1000 - 86400 && t.status !== "OK" && !t.status?.startsWith("WARNINGS"));
@@ -583,7 +595,11 @@ export default defineModule<Config>({
           if (t.changed) ctx.memory?.set("guests", guestBook);
           // it sleeps, as it was meant to: from now on a stop is news again
           for (const g of guests) if (g.lock === "suspended") meant.delete(g.vmid as number);
+          clocks.work();
         }
+        // who could set the clock of a VM that slept: Proxmox itself, or Lumina where its account may
+        const ways = new Map(perNode.map((n) => [n.node, clockWay(n.status.pveversion?.split("/")[1], n.versions)]));
+        const mayClock = (all: Record<string, Record<string, number>>, g: PveResource) => { const w = ways.get(String(g.node)); return w ? w.sets || has(all, `/vms/${g.vmid}`, w.right) : null; };
         for (const g of guests) {
           const k = `${g.node}/${g.vmid}`;
           if (g.status !== "running" || typeof g.diskread !== "number") { ioPrev.delete(k); ioRate.delete(k); continue; }
@@ -732,7 +748,11 @@ export default defineModule<Config>({
             /** its memory is on disk: it is off, and carries on where it was when it is started */
             suspended: g.lock === "suspended",
             /** what the token may do with this VM, for its time limit (null: not known) */
-            may: g.type === "qemu" && perms ? { suspend: NEED.suspend.every((p) => has(perms, `/vms/${g.vmid}`, p)), remove: NEED.remove.every((p) => has(perms, `/vms/${g.vmid}`, p)) } : null,
+            may: g.type === "qemu" && perms ? { suspend: NEED.suspend.every((p) => has(perms, `/vms/${g.vmid}`, p)), remove: NEED.remove.every((p) => has(perms, `/vms/${g.vmid}`, p)), clock: mayClock(perms, g) } : null,
+            /** (a VM) seconds: when it was first seen to carry on from its saved memory; null: it was started afresh */
+            woke: g.type === "qemu" && g.status === "running" ? (guestBook?.[g.vmid as number]?.woke?.[1] ?? null) : undefined,
+            /** what came of its clock after that */
+            clock: g.type === "qemu" && (g.status === "running" || g.status === "paused") ? clocks.of(g.vmid as number) : undefined,
             uptime: g.uptime ?? 0,
             /** seconds: since when it is off (0: since before Lumina first looked); null while it runs */
             offSince: guestBook?.[g.vmid as number]?.off ?? null,
@@ -930,6 +950,15 @@ export default defineModule<Config>({
           else if (g.offBoot) out.push({ key, severity: "warning", title: `${who} did not start again`, detail: `It ran before ${g.node} was restarted and has not come back.${g.setup && !g.setup.onboot ? " It is not set to start with the server." : ""}` });
           else out.push({ key, severity: "warning", title: `${who} stopped`, detail: `On ${g.node}. It was running, and Proxmox has no record of anyone stopping it: it shut down from inside, or crashed` });
         }
+        for (const g of d.guests ?? []) {
+          if (g.type !== "qemu" || g.template) continue;
+          const c = g.clock as GuestClock | null | undefined, key = `guest-clock:${g.vmid}`, who = `${g.name} (VM ${g.vmid})`;
+          if (c?.state === "held") out.push({ key: `guest-held:${g.vmid}`, severity: "critical", title: `${who} is paused`, detail: `Lumina paused it for a moment to set its clock, and Proxmox does not let it go on. Lumina keeps asking; "Resume" in Proxmox does the same` });
+          if (c?.state === "wrong") out.push({ key, severity: "warning", title: `The clock of ${who} is ${howLong(c.behind ?? 0)} behind`, detail: `It went on from the time it was suspended, and Lumina could not set it: ${c.why}. Set it in the VM. Lumina looks again every ten minutes` });
+          else if (c?.state === "unseen") out.push({ key, severity: "info", tell: "warning", title: `Check the clock of ${who}`, detail: `It was woken up${c.slept ? ` after ${howLong(c.slept)}` : ""}, and its clock goes on from the time it was suspended until something sets it. Lumina can neither see nor set it: ${c.why}` });
+          // off again, or nobody knows any more: no reason to say that it was fixed
+          else if (c?.state !== "right") covered.push(key);
+        }
         const maxAge = d.backupPolicy?.maxAgeDays ?? 0;
         const notKnown: string[] = [];
         // its host has just been started: neither lost nor back
@@ -978,7 +1007,7 @@ export default defineModule<Config>({
         if (d.backupPolicy?.listOk === false && (d.backupPolicy?.maxAgeDays ?? 0) > 0) unknown.push("backup-stale:", "backup-missing:", "backup-nojob");
         if (!nj && maxAge > 0) unknown.push("backup-nojob");
         if (d.zfsPartial) unknown.push("zfs:", "zfs-data:");
-        if (d.listed === false) unknown.push("guest-stopped:", "backup-stale:", "backup-missing:", "backup-nojob", "storage-full:", "storage-unavailable:", "guest-disk:");
+        if (d.listed === false) unknown.push("guest-stopped:", "guest-clock:", "guest-held:", "backup-stale:", "backup-missing:", "backup-nojob", "storage-full:", "storage-unavailable:", "guest-disk:");
         for (const node of (d.disksUnknown ?? []) as string[]) unknown.push(`disk-health:${node}:`, `disk-defects:${node}:`, `disk-growth:${node}:`, `disk-wear:${node}:`);
         return { conditions: out, unknown, covered };
       },
@@ -1030,9 +1059,10 @@ export default defineModule<Config>({
         schedulable: true,
         label: `${op[0].toUpperCase()}${op.slice(1)} guest`,
         dangerous: op !== "start",
-        input: GuestTarget,
-        async run(t: z.infer<typeof GuestTarget>) {
+        input: op === "start" ? StartInput : GuestTarget,
+        async run(t: z.infer<typeof StartInput>) {
           ctx.log.info(`${op} ${t.type}/${t.vmid} on ${t.node}`);
+          if (op === "start" && t.clock && t.type === "qemu") return control.wake(t.vmid, null, true);
           if (op !== "start") meant.set(t.vmid, Date.now());
           return pve.power(t.node, t.type, t.vmid, op);
         },
